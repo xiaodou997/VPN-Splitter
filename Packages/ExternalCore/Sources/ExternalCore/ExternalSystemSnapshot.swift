@@ -119,40 +119,60 @@ public struct ExternalSystemSnapshotReader: Sendable {
         let output = Pipe(); process.standardOutput = output
         process.standardError = FileHandle.nullDevice
         process.standardInput = FileHandle.nullDevice
+        let exited = DispatchSemaphore(value: 0)
+        process.terminationHandler = { _ in exited.signal() }
         do { try process.run() } catch { throw ExternalError.readFailed }
         try? output.fileHandleForWriting.close()
         defer {
-            if process.isRunning { process.terminate() }
-            // Only this read-only child may be killed; never touch a VPN process.
-            let stopAt = ProcessInfo.processInfo.systemUptime + 0.2
-            while process.isRunning && ProcessInfo.processInfo.systemUptime < stopAt { Thread.sleep(forTimeInterval: 0.01) }
-            if process.isRunning { _ = Darwin.kill(process.processIdentifier, SIGKILL) }
-            process.waitUntilExit(); try? output.fileHandleForReading.close()
+            try? output.fileHandleForReading.close()
+            if process.isRunning {
+                // Only this fixed read-only child is terminated on failure.
+                process.terminate()
+                if exited.wait(timeout: .now() + .milliseconds(200)) == .timedOut, process.isRunning {
+                    _ = Darwin.kill(process.processIdentifier, SIGKILL)
+                    process.waitUntilExit()
+                }
+            }
         }
-        let fd = output.fileHandleForReading.fileDescriptor
+        let deadline = DispatchTime.now() + .seconds(3)
+        let bytes = try Self.readTablePipe(output.fileHandleForReading.fileDescriptor, deadline: deadline)
+        // Pipe EOF may precede exit. A termination callback avoids a second
+        // Foundation run-loop wait after the child has already been reaped.
+        while true {
+            guard !Task.isCancelled, DispatchTime.now() < deadline else { throw ExternalError.readFailed }
+            if exited.wait(timeout: min(deadline, .now() + .milliseconds(20))) == .success { break }
+        }
+        guard !Task.isCancelled, process.terminationReason == .exit, process.terminationStatus == 0 else {
+            throw ExternalError.readFailed
+        }
+        return bytes
+    }
+
+    /// Internal for synthetic pipe tests. The caller owns the descriptor.
+    static func readTablePipe(_ fd: Int32, deadline: DispatchTime) throws -> Data {
         let flags = fcntl(fd, F_GETFL)
         guard flags >= 0, fcntl(fd, F_SETFL, flags | O_NONBLOCK) == 0 else { throw ExternalError.readFailed }
-        let deadline = ProcessInfo.processInfo.systemUptime + 3
-        var bytes = Data(); var buffer = [UInt8](repeating: 0, count: 32_768)
+        var bytes = Data()
+        var buffer = [UInt8](repeating: 0, count: 32_768)
         while true {
-            guard !Task.isCancelled, ProcessInfo.processInfo.systemUptime < deadline else { throw ExternalError.readFailed }
-            let readCount = buffer.withUnsafeMutableBytes { Darwin.read(fd, $0.baseAddress, $0.count) }
-            if readCount == 0 { break }
-            if readCount > 0 {
-                guard readCount <= ExternalRouteTable.maximumBytes - bytes.count else { throw ExternalError.limitExceeded }
-                bytes.append(contentsOf: buffer.prefix(readCount))
-            } else if errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR {
-                Thread.sleep(forTimeInterval: 0.01)
-            } else { throw ExternalError.readFailed }
+            let now = DispatchTime.now()
+            guard !Task.isCancelled, now < deadline else { throw ExternalError.readFailed }
+            let n = buffer.withUnsafeMutableBytes { Darwin.read(fd, $0.baseAddress, $0.count) }
+            if n == 0 { return bytes }
+            if n > 0 {
+                guard n <= ExternalRouteTable.maximumBytes - bytes.count else { throw ExternalError.limitExceeded }
+                bytes.append(buffer, count: n)
+                continue
+            }
+            if errno == EINTR { continue }
+            guard errno == EAGAIN || errno == EWOULDBLOCK else { throw ExternalError.readFailed }
+            // Wake on data or EOF. The finite slice bounds cancellation latency.
+            var event = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
+            let remaining = (deadline.uptimeNanoseconds - now.uptimeNanoseconds) / 1_000_000
+            let ready = Darwin.poll(&event, 1, Int32(min(10, remaining + 1)))
+            if ready < 0 && errno != EINTR { throw ExternalError.readFailed }
+            if event.revents & Int16(POLLERR | POLLNVAL) != 0 { throw ExternalError.readFailed }
         }
-        // EOF can precede exit. Keep waiting bounded instead of waitUntilExit on an
-        // otherwise still-running child; the defer reaps only after termination.
-        while process.isRunning {
-            guard !Task.isCancelled, ProcessInfo.processInfo.systemUptime < deadline else { throw ExternalError.readFailed }
-            Thread.sleep(forTimeInterval: 0.01)
-        }
-        guard process.terminationReason == .exit, process.terminationStatus == 0 else { throw ExternalError.readFailed }
-        return bytes
     }
 }
 #endif
