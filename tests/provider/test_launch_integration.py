@@ -89,7 +89,7 @@ class LaunchIntegrationTests(unittest.TestCase):
                                         timeout=120, env=env)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 return result
-            for module in ("NetworkExtension", "os", "PolicyCore", "ProviderConfiguration"):
+            for module in ("NetworkExtension", "TestLogging", "PolicyCore", "ProviderConfiguration"):
                 source = (ROOT / "Packages/ProviderConfiguration/Sources/ProviderConfiguration/ManagedLaunch.swift"
                           if module == "ProviderConfiguration" else FIXTURES / (module + ".swift"))
                 run([swiftc, "-swift-version", "6", "-warnings-as-errors", "-emit-library", "-emit-module",
@@ -97,6 +97,9 @@ class LaunchIntegrationTests(unittest.TestCase):
             # Exactly one explicit replacement supplies a bundle ID to the test executable.
             # It is NOT evidence of Bundle.main or real signed extension identity validation.
             source = (ROOT / "apps/macos/PacketTunnel/PacketTunnelProvider.swift").read_text()
+            # A module named os has special compiler requirements on macOS.
+            self.assertEqual(source.count("import os"), 1)
+            source = source.replace("import os", "import TestLogging")
             self.assertEqual(source.count("Bundle.main.bundleIdentifier"), 1)
             # Force this legacy metadata-only harness to stay metadata-only on Mac too.
             # This is a test COPY; production macOS branches are never removed.
@@ -106,7 +109,7 @@ class LaunchIntegrationTests(unittest.TestCase):
                 "Bundle.main.bundleIdentifier", 'Optional("test.vpnsplitter.provider")'))
             executable = build / "launch-harness"
             run([swiftc, "-swift-version", "6", "-warnings-as-errors", "-parse-as-library",
-                 "-I", str(build), "-L", str(build), "-lNetworkExtension", "-los", "-lPolicyCore",
+                 "-I", str(build), "-L", str(build), "-lNetworkExtension", "-lTestLogging", "-lPolicyCore",
                  "-lProviderConfiguration", str(ROOT / "apps/macos/App/ManagedTunnelLaunchClient.swift"),
                  str(build / "PacketTunnelProvider.swift"), str(FIXTURES / "LaunchHarness.swift"),
                  "-o", str(executable)])

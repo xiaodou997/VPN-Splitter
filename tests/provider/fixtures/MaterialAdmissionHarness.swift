@@ -14,16 +14,19 @@ struct SyntheticReceivedMaterial {
         try body(configuration, policy)
     }
 }
+struct SyntheticReceivedConfiguration {
+    let material: SyntheticReceivedMaterial
+}
 @MainActor
 final class ManagedExtensionRuntime {
     static var shared: ManagedExtensionRuntime?
     var material: SyntheticReceivedMaterial?
     var consumed = 0
-    func consume(_ launch: CheckedManagedLaunch, ownerUID: UInt32) throws -> SyntheticReceivedMaterial {
+    func consume(_ launch: CheckedManagedLaunch, ownerUID: UInt32) throws -> SyntheticReceivedConfiguration {
         // Merely an injected source, NOT an authentication/replay implementation.
         guard ownerUID == 501, let value = material else { throw ManagedTransferError.deliveryMissing }
         material = nil; consumed += 1
-        return value
+        return SyntheticReceivedConfiguration(material: value)
     }
     func discard() { material = nil }
 }

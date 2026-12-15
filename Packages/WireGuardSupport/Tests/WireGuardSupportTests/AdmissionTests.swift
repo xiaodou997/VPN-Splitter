@@ -184,11 +184,11 @@ private func revision() -> SplitterRuntimeRevision {
     @Test func deinitReleasesDuplicateWithoutClosingSource() throws {
         try source { fd in
             var object: SplitterTunnelDescriptorLease? = try lease(fd)
-            weak var weakObject = object
+            let weakObject = { [weak object] in object }
             var copy: Int32 = -1
             try object?.withFileDescriptor(for: object!.owner) { copy = $0 }
             object = nil
-            #expect(weakObject == nil && fcntl(copy, F_GETFD) == -1)
+            #expect(weakObject() == nil && fcntl(copy, F_GETFD) == -1)
             #expect(fcntl(fd, F_GETFD) >= 0)
         }
     }

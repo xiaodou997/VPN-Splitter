@@ -477,8 +477,20 @@ func credentialsDeleteFailureRemainsVisibleAndRetryable(_ error: CredentialError
     #expect(!text.contains("privateKey") && !text.contains(Data(repeating: 71, count: 32).base64EncodedString()))
 }
 
+/// macOS Foundation can rewrite /private/var to the /var symlink even after
+/// resolvingSymlinksInPath(). Exercise the lock itself under a physical parent.
+private func leaseFixtureDirectory() throws -> URL {
+    #if os(macOS)
+    let root = try FileManager.default.url(for: .cachesDirectory, in: .userDomainMask,
+                                            appropriateFor: nil, create: false)
+    #else
+    let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath()
+    #endif
+    return root.appendingPathComponent("VPN-Splitter-lease-test-" + UUID().uuidString)
+}
+
 @Test func credentialsLeasePreventsConcurrentWriterAndReleasesOnDeinit() throws {
-    let dir = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)
+    let dir = try leaseFixtureDirectory()
     defer { try? FileManager.default.removeItem(at: dir) }
     var first: WorkspaceLease? = try WorkspaceLease(directory: dir)
     #expect(first != nil)
@@ -489,7 +501,7 @@ func credentialsDeleteFailureRemainsVisibleAndRetryable(_ error: CredentialError
 }
 
 @Test func credentialsLeaseRejectsLinkedLockWithoutChangingTarget() throws {
-    let dir = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)
+    let dir = try leaseFixtureDirectory()
     defer { try? FileManager.default.removeItem(at: dir) }
     try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
     let target = dir.appendingPathComponent("do-not-change"); let data = Data("sentinel".utf8); try data.write(to: target)

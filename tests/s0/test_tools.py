@@ -161,7 +161,7 @@ class CaptureTests(unittest.TestCase):
         self.assertEqual(set(modes.values()), {0o600})
 
     def test_nonzero(self):
-        p, files, _ = self.run_capture("/bin/false")
+        p, files, _ = self.run_capture(BASH, "--noprofile", "--norc", "-c", "exit 1")
         self.assertEqual(p.returncode, 0)  # capture completed, command did not succeed
         self.assertEqual(files["commands.tsv"], "sample\tFAILED\t1\n")
 

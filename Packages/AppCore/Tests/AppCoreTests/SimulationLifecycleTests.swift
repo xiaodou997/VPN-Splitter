@@ -438,11 +438,11 @@ private final class ManualSimulationScheduler: SimulationScheduling {
 @Test @MainActor func driverReleasedOwnerReceivesNoLateEvents() throws {
     let scheduler = ManualSimulationScheduler(), session = try startedSession()
     var driver: SimulationDriver? = SimulationDriver(scheduler: scheduler)
-    weak var weakDriver = driver
+    let weakDriver = { [weak driver] in driver }
     var received: [SimulationSignal] = []
     driver?.start(try #require(session.connection.attempt), scenario: .success) { _, signal in received.append(signal) }
     driver = nil
-    #expect(weakDriver == nil)
+    #expect(weakDriver() == nil)
     scheduler.fire(0, includingCancelled: true); scheduler.fire(1, includingCancelled: true)
     #expect(received.isEmpty)
 }

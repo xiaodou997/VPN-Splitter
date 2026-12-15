@@ -97,24 +97,11 @@ open class NEPacketTunnelProvider {
  open func stopTunnel(with reason: NEProviderStopReason, completionHandler: @escaping () -> Void) {}
 }
 ''')
-            (build / 'os.swift').write_text('''// TEST DOUBLE: no Apple logging/privacy behavior.
-public struct Logger: Sendable {
- public init(subsystem: String, category: String) {}
- public func notice(_ message: Message) {}
-}
-public struct Message: ExpressibleByStringLiteral, ExpressibleByStringInterpolation {
- public init(stringLiteral value: String) {}
- public init(stringInterpolation: StringInterpolation) {}
- public struct StringInterpolation: StringInterpolationProtocol {
-  public enum Privacy { case `public` }
-  public init(literalCapacity: Int, interpolationCount: Int) {}
-  public mutating func appendLiteral(_ literal: String) {}
-  public mutating func appendInterpolation(_ value: String, privacy: Privacy) {}
- }
-}
-''')
-            for name in ['NetworkExtension', 'os']: library(name, [build / (name + '.swift')])
+            library('NetworkExtension', [build / 'NetworkExtension.swift'])
+            library('TestLogging', [ROOT / 'tests/provider/fixtures/TestLogging.swift'])
             source = read('apps/macos/PacketTunnel/PacketTunnelProvider.swift')
+            self.assertEqual(source.count('import os'), 1)
+            source = source.replace('import os', 'import TestLogging')
             self.assertEqual(source.count('#if os(macOS)'), 5)
             self.assertEqual(source.count('Bundle.main.bundleIdentifier'), 1)
             # Enable the ACTUAL macOS admission/stop bodies in this explicit test copy.
@@ -124,7 +111,7 @@ public struct Message: ExpressibleByStringLiteral, ExpressibleByStringInterpolat
             (build / 'PacketTunnelProvider.swift').write_text(source)
             executable = build / 'material-provider-harness'
             run([swiftc, '-swift-version', '6', '-warnings-as-errors', '-D', 'MATERIAL_ADMISSION_TEST', '-parse-as-library',
-                 '-I', str(build), '-L', str(build), '-lNetworkExtension', '-los', '-lPolicyCore', '-lAppCore', '-lProviderConfiguration',
+                 '-I', str(build), '-L', str(build), '-lNetworkExtension', '-lTestLogging', '-lPolicyCore', '-lAppCore', '-lProviderConfiguration',
                  str(build / 'PacketTunnelProvider.swift'), str(ROOT / 'tests/provider/fixtures/MaterialAdmissionHarness.swift'), '-o', str(executable)])
             env = dict(os.environ)
             env['DYLD_LIBRARY_PATH' if sys.platform == 'darwin' else 'LD_LIBRARY_PATH'] = str(build)
