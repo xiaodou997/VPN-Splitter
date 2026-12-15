@@ -48,6 +48,8 @@ public struct ExternalFlowPolicy: Sendable {
         let matcher: Matcher
     }
     private let rules: [Rule]
+    private enum HostUse: Sendable { case none, domain, keyword }
+    private let hostUse: HostUse
 
     public init(profile: ExternalSavedProfile, applicationBindings: [ExternalApplicationBinding] = []) throws {
         let profile = try profile.validated()
@@ -61,16 +63,20 @@ public struct ExternalFlowPolicy: Sendable {
             bindings[binding.ruleID] = value
         }
         var compiled: [Rule] = []
+        var usage = HostUse.none
         for rule in profile.rules where rule.enabled {
             switch rule.kind {
             case .ipCIDR:
                 guard let cidr = try? IPv4CIDR(rule.target) else { throw ExternalFlowCompileError.invalidProfile }
                 compiled.append(.init(id: rule.id, matcher: .ip(cidr)))
             case .domain:
+                if usage == .none { usage = .domain }
                 compiled.append(.init(id: rule.id, matcher: .domain(rule.target)))
             case .domainSuffix:
+                if usage == .none { usage = .domain }
                 compiled.append(.init(id: rule.id, matcher: .suffix(rule.target)))
             case .domainKeyword:
+                usage = .keyword
                 compiled.append(.init(id: rule.id, matcher: .keyword(rule.target)))
             case .application:
                 let signing = rule.applicationIdentifier ?? bindings[rule.id]
@@ -82,10 +88,12 @@ public struct ExternalFlowPolicy: Sendable {
             }
         }
         self.rules = compiled
+        hostUse = usage
     }
 
     public func evaluate(_ flow: ExternalFlowDescriptor) -> ExternalFlowDecision {
-        let host = Self.normalizedObservedHostname(flow.remoteHostname)
+        let host = hostUse == .none ? nil : Self.normalizedObservedHostname(flow.remoteHostname)
+        let ascii = hostUse == .keyword && host?.utf8.allSatisfy { $0 < 128 } == true
         for rule in rules {
             let matched: Bool
             switch rule.matcher {
@@ -94,9 +102,13 @@ public struct ExternalFlowPolicy: Sendable {
             case .domain(let value):
                 matched = host == value
             case .suffix(let value):
-                matched = host == value || host.map { $0.hasSuffix("." + value) } == true
+                matched = host.map { $0 == value || ($0.hasSuffix(value) && $0.hasSuffix("." + value)) } == true
             case .keyword(let value):
-                matched = host?.contains(value) == true
+                // Keywords are validated ASCII. Preserve canonical String semantics
+                // on observed Unicode names, including combining characters.
+                if let name = host {
+                    matched = ascii ? Self.asciiContains(name, value) : name.contains(value)
+                } else { matched = false }
             case .application(let signing):
                 matched = flow.sourceAppSigningIdentifier == signing
             }
@@ -105,9 +117,25 @@ public struct ExternalFlowPolicy: Sendable {
         return .systemDefault
     }
 
+    /// Both inputs are nonempty, bounded ASCII. No C-string conversion:
+    /// an embedded NUL in observed metadata must not truncate the search.
+    private static func asciiContains(_ host: String, _ keyword: String) -> Bool {
+        guard host.utf8.count >= keyword.utf8.count else { return false }
+        return host.utf8.withContiguousStorageIfAvailable { text in
+            keyword.utf8.withContiguousStorageIfAvailable { key in
+                memmem(text.baseAddress, text.count, key.baseAddress, key.count) != nil
+            } ?? host.contains(keyword)
+        } ?? host.contains(keyword)
+    }
+
     private static func normalizedObservedHostname(_ value: String?) -> String? {
-        guard var value else { return nil }
-        value = value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard var value, let first = value.utf8.first, let last = value.utf8.last else { return nil }
+        // Printable ASCII endpoints cannot be trimmed. All other inputs use
+        // Foundation's full Unicode whitespace and newline semantics.
+        if !(33...126).contains(first) || !(33...126).contains(last) {
+            value = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        value = value.lowercased()
         while value.hasSuffix(".") { value.removeLast() }
         guard !value.isEmpty, value.utf8.count <= 253 else { return nil }
         return value

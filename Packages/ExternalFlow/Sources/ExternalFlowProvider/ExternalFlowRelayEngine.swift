@@ -104,6 +104,7 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
     /// over and closed immediately instead of being relayed or handed back.
     func handle(_ flow: NEAppProxyTCPFlow, counters: ProbeCounters) -> Bool {
         let (policy, paused, interface) = state.withLock { ($0.policy, $0.paused, $0.interface) }
+        guard let policy else { return false } // Probe counters were already recorded.
         let signingIdentifier = flow.metaData.sourceAppSigningIdentifier
         let descriptor = ExternalFlowDescriptor(
             sourceAppSigningIdentifier: signingIdentifier.isEmpty ? nil : signingIdentifier,
@@ -137,6 +138,7 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
     /// as for TCP.
     func handle(_ flow: NEAppProxyUDPFlow, counters: ProbeCounters) -> Bool {
         let (policy, paused, interface) = state.withLock { ($0.policy, $0.paused, $0.interface) }
+        guard let policy else { return false } // Probe counters were already recorded.
         let signingIdentifier = flow.metaData.sourceAppSigningIdentifier
         let descriptor = ExternalFlowDescriptor(
             sourceAppSigningIdentifier: signingIdentifier.isEmpty ? nil : signingIdentifier,

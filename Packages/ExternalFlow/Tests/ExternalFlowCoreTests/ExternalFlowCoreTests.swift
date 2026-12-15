@@ -27,6 +27,24 @@ final class ExternalFlowCoreTests: XCTestCase {
                        .direct(ruleID: ip.id))
     }
 
+    func testHostnameFastPathMatchesStringSemanticsAndRuleOrder() throws {
+        let rules = [ExternalSavedRule(kind: .domainSuffix, target: "example.com"),
+                     ExternalSavedRule(kind: .domainKeyword, target: "foo"),
+                     ExternalSavedRule(kind: .domainKeyword, target: "oo")]
+        let policy = try ExternalFlowPolicy(profile: .init(name: "bench", rules: rules))
+        for raw in ["foo.example.com", "notexample.com", "fooEXAMPLE.com.", "foo", "ooo", "a.b.example.com",
+                    " EXAMPLE.COM... ", "\u{a0}example.com.\u{3000}", "\tfoo.org\n", "FOO.test", "网.foo.test", "foo\u{301}.org", "foo\u{0}.org", ""] {
+            var host = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            while host.hasSuffix(".") { host.removeLast() }
+            let expected = rules.first { rule in
+                rule.kind == .domainSuffix ? host == rule.target || host.hasSuffix("." + rule.target)
+                                           : host.contains(rule.target)
+            }
+            let decision = policy.evaluate(.init(sourceAppSigningIdentifier: nil, remoteHostname: raw, destinationIPv4: nil))
+            XCTAssertEqual(decision, expected.map { .direct(ruleID: $0.id) } ?? .systemDefault)
+        }
+    }
+
     func testMissingHostnameDoesNotPretendDomainMatch() throws {
         let domain = ExternalSavedRule(kind: .domainKeyword, target: "google")
         let policy = try ExternalFlowPolicy(profile: .init(name: "x", rules: [domain]))
