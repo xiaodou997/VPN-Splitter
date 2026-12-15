@@ -59,7 +59,7 @@ open apps/macos/VPN-Splitter.xcodeproj
 /usr/bin/log stream --style compact --level info --predicate 'subsystem == "io.github.xiaodou997.VPNSplitter.S1"'
 ```
 
-在 App 按顺序操作：激活扩展 -> 系统设置批准 -> 保存测试配置 -> 勾选其他 VPN 已断开和本地授权 -> 测试 Provider 启动。`S1_EXTENSION_PROCESS_STARTED` 只表示进程进入；还要出现与 App 的 attempt UUID 对应的 `S1_PROVIDER_REACHED ... network_settings=NOT_APPLIED`，才证明 NE 调用了 Provider。
+在 App 中打开“设置 → 开发者工具”，按顺序操作：激活扩展 -> 系统设置批准 -> 保存测试配置 -> 勾选其他 VPN 已断开和本地授权 -> 测试 Provider 启动。`S1_EXTENSION_PROCESS_STARTED` 只表示进程进入；还要出现与 App 的 attempt UUID 对应的 `S1_PROVIDER_REACHED ... network_settings=NOT_APPLIED`，才证明 NE 调用了 Provider。
 
 App 保持“协议未实现”的文案；预期启动拒绝，而不是正常连通。系统可能包装错误域，因此不要只匹配界面错误码来判通过。日志未出现时按 NOT_RUN/BLOCKED/FAIL 记录真实观察。
 

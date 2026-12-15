@@ -84,6 +84,21 @@ class ProjectTests(unittest.TestCase):
         self.assertIn('m.isOnDemandEnabled = false',controller)
         self.assertIn('matches.count <= 1',controller)
         self.assertIn('throw SpikeError.foreignProfile',controller)
+    def test_task_oriented_tabs_and_settings_developer_tools(self):
+        app=read('apps/macos/App/VPNSplitterApp.swift')
+        self.assertIn('WindowGroup("VPN-Splitter")',app)
+        self.assertIn('Settings {',app);self.assertIn('DeveloperToolsView(model: model)',app)
+        self.assertNotIn('TabView',app)
+        for text in ('正式配置 / 交付','S1 签名测试'):
+            self.assertNotIn(text,app)
+        view=read('apps/macos/App/ManagedConfigurationView.swift')
+        self.assertIn('TabView(selection: $selectedTab)',view)
+        self.assertIn('@State private var selectedTab = 0',view)
+        for text in ('Label("连接"','Label("配置"','Label("分流规则"','Label("设置"',
+                     'Button("开启 VPN")','confirmationDialog("准备开启 VPN？"','confirmationDialog("保存这份配置？"'):
+            self.assertIn(text,view)
+        for text in ('正式配置与交付','App 私有 Keychain','检查凭据交付','provider-build'):
+            self.assertNotIn(text,view)
     def test_entrypoint_and_shared_scheme(self):
         self.assertIn('NEProvider.startSystemExtensionMode()',read('apps/macos/PacketTunnel/main.swift'))
         self.assertIn('dispatchMain()',read('apps/macos/PacketTunnel/main.swift'))

@@ -148,11 +148,11 @@ public final class ManagedAppWorkflow {
     public var runtimeAvailable: Bool { Bundle.main.object(forInfoDictionaryKey: "VPNPacketFlowRuntime") as? Bool == true }
     public var connectionStateText: String {
         switch store.submittedStatus {
-        case .connected: return "系统报告已连接；握手与分流出口尚未验证"
-        case .connecting: return "连接中：等待设置与引擎启动"
-        case .disconnecting: return "断开中：不能视为系统已恢复"
-        case .reasserting: return "系统重新协调中：本版本不会自动重连"
-        default: return "未连接；路由与 DNS 恢复未独立核查"
+        case .connected: return "系统显示已连接；VPN 和分流尚未验证成功"
+        case .connecting: return "正在连接，请稍候"
+        case .disconnecting: return "正在断开；请等待网络恢复"
+        case .reasserting: return "连接状态发生变化；本版本不会自动重连"
+        default: return "尚未连接；停止后请确认网络已经恢复"
         }
     }
     /// Old callers remain check-only. Only the distinct explicit action sends run-v2.
