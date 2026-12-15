@@ -397,6 +397,110 @@ final class ExternalLeaseRefreshTests: XCTestCase {
                                         now: { clock.now }, uptime: { 101 }, cancelled: { clock.cancelled },
                                         refreshableDestinations: Set(refreshable.map { try! IPv4CIDR($0) }))
     }
+    private func answers(_ hosts: [String]) throws -> ExternalDomainExpansion {
+        let ips = try hosts.map(IPv4Address.init)
+        return try ExternalDomainResolver.expand(domains: [.init(name: "test.example", suffixApex: false)],
+                                                  budget: 8, resolve: { _ in ips })
+    }
+
+    func testFailedResolutionKeepsCoverageButMalformedResultCannotWrite() throws {
+        let d = try Driver(), j = Journal()
+        let t = try sustained("198.51.100.4", ["198.51.100.4/32"], d, j)
+        t.start(consent: true)
+        t.refreshResolved(nil)
+        XCTAssertEqual(t.state, .active)
+        XCTAssertEqual(t.ownedCount, 1)
+        XCTAssertTrue(d.removes.isEmpty)
+        let invalid = try IPv4CIDR("203.0.113.0/24")
+        t.refreshResolved(.init(lines: [], sources: [:], destinations: [invalid], truncated: false))
+        XCTAssertEqual(t.state, .closed)
+        XCTAssertEqual(t.failure, .invalidState)
+        XCTAssertTrue(j.amends.isEmpty)
+        XCTAssertEqual(d.adds.count, 1)
+        XCTAssertEqual(d.removes, [1])
+    }
+
+    func testCapacityRefillsFromCommittedRoutesWhenAnAnswerDisappears() throws {
+        let d = try Driver(), j = Journal()
+        let fixed = (1...6).map { "198.51.100.\($0 * 2)" }
+        let a = "203.0.113.1", b = "203.0.113.3", c = "203.0.113.5"
+        let t = try sustained((fixed + [a]).joined(separator: "\n"), [a + "/32"], d, j)
+        t.start(consent: true)
+        t.refreshResolved(try answers([c, b, a]))
+        XCTAssertTrue(t.refreshTruncated)
+        XCTAssertEqual(t.ownedCount, 8)
+        XCTAssertEqual(d.adds.last, try route(b + "/32"))
+        t.refreshResolved(try answers([b, c]))
+        XCTAssertFalse(t.refreshTruncated)
+        XCTAssertEqual(d.adds.last, try route(c + "/32"))
+        XCTAssertEqual(t.ownedCount, 8)
+        XCTAssertEqual(d.removes, [7])
+        t.refreshResolved(try answers([c, b]))
+        XCTAssertEqual(d.adds.count, 9)
+        XCTAssertEqual(j.amends.count, 2)
+        t.stop()
+        XCTAssertEqual(t.state, .closed)
+        XCTAssertTrue(d.live.isEmpty)
+    }
+
+    func testPartialCoalescedAnswerDoesNotCreateAnotherReceiptOrRemoveStaticCoverage() throws {
+        let d = try Driver(), j = Journal()
+        let t = try sustained("198.51.100.4\n198.51.100.5\n203.0.113.8/31", ["198.51.100.4/31"], d, j)
+        t.start(consent: true)
+        for answersNow in [["198.51.100.5", "203.0.113.8"], ["198.51.100.4", "198.51.100.5"]] {
+            t.refreshResolved(try answers(answersNow))
+            XCTAssertEqual(t.state, .active)
+            XCTAssertEqual(d.adds.count, 2)
+            XCTAssertTrue(d.removes.isEmpty)
+        }
+        t.refreshResolved(try answers(["203.0.113.10"]))
+        XCTAssertEqual(d.removes, [1])
+        XCTAssertEqual(t.ownedCount, 2)
+        t.stop()
+        XCTAssertTrue(d.live.isEmpty)
+    }
+
+    func testBorrowedHostNeverBecomesOwnedAndConflictAbortsBeforeAmend() throws {
+        for flags in ["UGHS", "UGHIS", "UH"] {
+            let target = try IPv4CIDR("203.0.113.9/32")
+            var rows = try snapshot().routes
+            let borrowed = ExternalRoute(destination: target, gateway: "192.0.2.1",
+                                         interface: flags == "UH" ? "utun42" : "en7", flags: flags)
+            rows.insert(borrowed)
+            let base = try snapshot(rows: rows), d = try Driver(base), j = Journal()
+            let p = try ExternalLeasePlan.prepare(rules: "198.51.100.4", observation: base,
+                                                   uptime: 101, clock: 10, controlledLifetime: true)
+            let t = ExternalLeaseTransaction(plan: p, driver: d, journal: j, now: { 11 }, uptime: { 101 },
+                                             refreshableDestinations: [p.additions[0].destination])
+            t.start(consent: true)
+            t.refreshResolved(try answers(["203.0.113.7", "203.0.113.9"]))
+            if flags == "UGHS" {
+                XCTAssertEqual(t.state, .active)
+                XCTAssertEqual(t.ownedCount, 1)
+                XCTAssertEqual(d.adds.last, try route("203.0.113.7/32"))
+            } else {
+                XCTAssertEqual(t.state, .closed)
+                XCTAssertEqual(d.adds.count, 1)
+                XCTAssertTrue(j.amends.isEmpty)
+            }
+            t.stop()
+            XCTAssertTrue(d.rows.contains(borrowed))
+        }
+    }
+
+    func testRefreshRejectsWholeProtectedBatchBeforeFirstAddition() throws {
+        for ip in ["10.8.0.53", "10.8.0.2", "192.0.2.5", "192.0.2.9", "198.18.0.1", "127.0.0.1"] {
+            let d = try Driver(), j = Journal()
+            let t = try sustained("198.51.100.4", ["198.51.100.4/32"], d, j)
+            t.start(consent: true)
+            t.refreshRoutes(add: [try route("203.0.113.9/32"), try route(ip + "/32")], remove: [])
+            XCTAssertEqual(t.state, .closed, ip)
+            XCTAssertEqual(d.adds.count, 1, ip)
+            XCTAssertTrue(j.amends.isEmpty)
+            XCTAssertEqual(t.ownedCount, 0)
+        }
+    }
+
     func testSustainedRefreshAddsAndRemovesOnlyOwnedRefreshableRoutes() throws {
         let d = try Driver(), j = Journal()
         let t = try sustained("198.51.100.4", ["198.51.100.4/32"], d, j)

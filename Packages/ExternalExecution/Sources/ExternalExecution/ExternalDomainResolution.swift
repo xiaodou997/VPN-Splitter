@@ -94,42 +94,26 @@ public enum ExternalDomainResolver {
     }
 }
 
-public struct ExternalDomainDiff: Equatable, Sendable {
-    public let add: [IPv4CIDR]
-    public let remove: [IPv4CIDR]
-    public init(add: [IPv4CIDR], remove: [IPv4CIDR]) { self.add = add; self.remove = remove }
-    public var isEmpty: Bool { add.isEmpty && remove.isEmpty }
-}
-
-/// Sustained-session refresh bookkeeping. The blocking re-resolution runs off the
-/// caller's context; this value only decides when it is due and diffs the outcome.
-/// A failed re-resolution keeps the current set and retries after another interval.
+/// Only schedules resolution. Ownership lives exclusively in the transaction.
 public struct ExternalDomainRefresh: Equatable, Sendable {
     public static let interval: TimeInterval = 60
-    public private(set) var applied: Set<IPv4CIDR>
     public private(set) var lastRefresh: TimeInterval
-    public private(set) var inFlight = false
     private var beganAt: TimeInterval?
-    public init(applied: Set<IPv4CIDR>, startedAt: TimeInterval) {
-        self.applied = applied; self.lastRefresh = startedAt
-    }
+    public var inFlight: Bool { beganAt != nil }
+    public init(startedAt: TimeInterval) { lastRefresh = startedAt }
     public func due(at now: TimeInterval) -> Bool {
-        !inFlight && now.isFinite && now >= lastRefresh && now - lastRefresh >= Self.interval
+        !inFlight && now.isFinite && now - lastRefresh >= Self.interval
     }
-    @discardableResult public mutating func begin(at now: TimeInterval) -> Bool {
+    public mutating func begin(at now: TimeInterval) -> Bool {
         guard due(at: now) else { return false }
-        inFlight = true; beganAt = now
+        beganAt = now
         return true
     }
-    /// `resolved == nil` marks a failed re-resolution: the applied set is kept.
-    /// A completion older than its own begin (clock regression) is ignored.
-    @discardableResult public mutating func finish(at now: TimeInterval, resolved: Set<IPv4CIDR>?) -> ExternalDomainDiff? {
-        guard inFlight, let began = beganAt, now.isFinite, now >= began else { return nil }
-        inFlight = false; beganAt = nil; lastRefresh = now
-        guard let resolved else { return nil }
-        let diff = ExternalDomainDiff(add: resolved.subtracting(applied).sorted(),
-                                      remove: applied.subtracting(resolved).sorted())
-        applied = resolved
-        return diff
+    /// Even an unsuccessful lookup waits a full interval before retrying.
+    public mutating func finish(at now: TimeInterval) -> Bool {
+        guard let beganAt, now.isFinite, now >= beganAt else { return false }
+        self.beganAt = nil
+        lastRefresh = now
+        return true
     }
 }

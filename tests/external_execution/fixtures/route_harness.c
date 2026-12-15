@@ -273,7 +273,58 @@ static int netmask_scenarios(void) {
     scenarios++;
     return scenarios;
 }
+static void refresh_cycles(void) {
+    reset();
+    er_context *c = er_open();
+    uint64_t first = 0, previous = 0;
+    for (int i = 0; i < 1000; ++i) {
+        er_spec s = specimen();
+        s.destination += i < 3 ? i % 2 : i;
+        er_result r = er_add(c, s);
+        assert(r.status == 0 && er_owns(c, r.token));
+        if (i == 0) first = r.token;
+        else {
+            assert(!er_owns(c, first) && !er_owns(c, previous));
+            assert(er_remove(c, previous).status == 1 && table_count == 1);
+        }
+        assert(er_remove(c, r.token).status == 0 && table_count == 0);
+        assert(!er_owns(c, r.token));
+        previous = r.token;
+    }
+    assert(add_calls == 1000 && delete_calls == 1000);
+    er_close(c);
+
+    reset(); c = er_open();
+    uint64_t tokens[8];
+    for (int i = 0; i < 8; ++i) {
+        er_spec s = specimen(); s.destination += i;
+        er_result r = er_add(c, s);
+        assert(r.status == 0);
+        tokens[i] = r.token;
+    }
+    er_spec next = specimen(); next.destination += 8;
+    assert(er_add(c, next).status != 0 && add_calls == 8);
+    assert(er_remove(c, tokens[3]).status == 0);
+    er_result replacement = er_add(c, next);
+    assert(replacement.status == 0 && !er_owns(c, tokens[3]));
+    assert(er_remove(c, tokens[3]).status != 0 && table_count == 8);
+    tokens[3] = replacement.token;
+    for (int i = 0; i < 8; ++i) assert(er_remove(c, tokens[i]).status == 0);
+    assert(table_count == 0); er_close(c);
+
+    reset(); c = er_open();
+    er_result a = er_add(c, specimen());
+    enqueue(specimen(), RTM_CHANGE, 0, 777, 0, -1);
+    assert(er_drain(c) && !er_owns(c, a.token));
+    assert(er_add(c, specimen()).status != 0 && add_calls == 1);
+    assert(er_remove(c, a.token).status != 0 && delete_calls == 0);
+    er_close(c);
+    reset(); c = er_open(); c->sequence = INT_MAX - 2;
+    assert(er_add(c, specimen()).status != 0 && !add_calls);
+    er_close(c);
+}
 int main(void) {
+    refresh_cycles();
     int scenarios = 0;
     reset(); root = 0; assert(er_open() == NULL && sockets == 0); scenarios++;
     reset(); er_context *c = er_open(); assert(c);

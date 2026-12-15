@@ -113,16 +113,32 @@ public enum ExternalPlanner {
                 context: .init(sessionID: observation.id.uuidString, backendID: "external", generation: 1, networkEpoch: 1),
                 limits: .init(maxRules: 64))
         } catch { throw ExternalError.invalidRules }
+        let proposals = try review(plan.overrides.map(\.cidr), observation: observation, selected: selected)
+        return .init(observationID: observation.id, topology: selected, proposals: proposals, ruleEvaluations: plan.ruleEvaluations)
+    }
+
+    /// Review distinct DNS answers individually. Recompiling adjacent answers here
+    /// could widen a removal or change which receipt owns a pre-existing route.
+    public static func reviewDomainHosts(_ hosts: [IPv4CIDR], observation: ExternalObservation,
+                                         now: TimeInterval) throws -> [ExternalRouteProposal] {
+        guard (1...32).contains(hosts.count), Set(hosts).count == hosts.count,
+              hosts.allSatisfy({ $0.prefixLength == 32 }) else { throw ExternalError.invalidRules }
+        guard !hosts.contains(where: { isUnroutableForDirect($0.networkAddress) }) else {
+            throw ExternalError.protectedRange
+        }
+        return try review(hosts, observation: observation, selected: topology(observation, now: now))
+    }
+
+    private static func review(_ targets: [IPv4CIDR], observation: ExternalObservation,
+                               selected: ExternalTopology) throws -> [ExternalRouteProposal] {
         var protected = try reserved.map(IPv4CIDR.init)
         protected += observation.physicalPaths.flatMap(\.networks)
         protected += try (observation.interfaces.flatMap(\.addresses) + observation.observedDNSServers)
             .map { try IPv4CIDR(address: $0, prefixLength: 32) }
-        let proposals = try plan.overrides.map { route -> ExternalRouteProposal in
-            let target = route.cidr
+        return try targets.map { target -> ExternalRouteProposal in
             guard !protected.contains(where: { overlaps($0, target) }) else { throw ExternalError.protectedRange }
-            let overlapping = observation.routes.filter { overlaps($0.destination, target) }
             var already = false
-            for existing in overlapping {
+            for existing in observation.routes where overlaps(existing.destination, target) {
                 if existing.scoped {
                     // Broad scoped defaults don't prove the ordinary route lookup, but
                     // an equally/more-specific scoped row makes this proposal ambiguous.
@@ -143,7 +159,6 @@ public enum ExternalPlanner {
             return .init(destination: target, gateway: selected.physical.gateway, interface: selected.physical.interface,
                          disposition: already ? .alreadyDirectNoOwnership : .wouldAdd)
         }
-        return .init(observationID: observation.id, topology: selected, proposals: proposals, ruleEvaluations: plan.ruleEvaluations)
     }
     private static let reserved = ["0.0.0.0/8", "127.0.0.0/8", "169.254.0.0/16", "224.0.0.0/3"]
     private static func isReserved(_ ip: IPv4Address) -> Bool { reserved.contains { (try? IPv4CIDR($0))?.contains(ip) == true } }

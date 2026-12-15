@@ -28,6 +28,7 @@ private final class Lease: ExternalControlledLease {
         self.world = world; self.unsafeStop = unsafeStop; self.failingPoll = failingPoll; world.note("prepare")
     }
     func start() { world.note("start"); result = .init(.active, owned: 1) }
+    func monitor() { world.note("monitor"); poll() }
     func poll() { world.note("poll"); if failingPoll { result = .init(.recoveryRequired, code: "routeUncertain") } }
     func stop() {
         world.note("stop")
@@ -55,6 +56,37 @@ final class ExternalControlTests: XCTestCase, @unchecked Sendable {
     private func apply(_ prepare: ExternalControlRequest, _ reply: ExternalControlReply) -> ExternalControlRequest {
         .init(.apply, instance: reply.instance, profile: prepare.profile, revision: prepare.revision, ticket: reply.ticket)
     }
+    func testTruncationIsVisibleOnTheFirstPreparedReply() async {
+        let world = World(), peer = ExternalControlPeer(uid: 501)
+        let host = ExternalControlService(allowApply: true, now: { world.now() }, authorize: { world.authorized($0) },
+            factory: { _, _ in
+                let lease = Lease(world)
+                lease.result.diagnostic = "domain_rules=1 domain_routes=8 truncated=yes"
+                return lease
+            })
+        let (_, reply) = await prepared(host, peer)
+        XCTAssertEqual(reply.result.state, .prepared)
+        XCTAssertTrue(reply.result.diagnostic.contains("truncated=yes"))
+        XCTAssertNotNil(reply.ticket)
+        XCTAssertEqual(world.count("start"), 0)
+    }
+
+    func testOnlyTimerDrivesRefreshAndStopNeverPolls() async {
+        let world = World(), host = service(world), peer = ExternalControlPeer(uid: 501)
+        let (request, reply) = await prepared(host, peer)
+        _ = await host.handle(sequenced(apply(request, reply), peer), peer: peer)
+        let status = await host.handle(sequenced(.init(.status, instance: host.instance), peer), peer: peer)
+        XCTAssertEqual(status.result.state, .active)
+        XCTAssertEqual(world.count("poll"), 1)
+        XCTAssertEqual(world.count("monitor"), 0)
+        await host.tick()
+        XCTAssertEqual(world.count("monitor"), 1)
+        let stop = await host.handle(sequenced(.init(.stop, instance: host.instance), peer), peer: peer)
+        XCTAssertEqual(stop.result.state, .closed)
+        XCTAssertEqual(world.count("poll"), 2)
+        XCTAssertEqual(world.count("stop"), 1)
+    }
+
     func testExpiredIdlePeerNeedsFreshAuthenticatedHello() async {
         let world = World(); let host = service(world, trial: false)
         let old = ExternalControlPeer(uid: 501)

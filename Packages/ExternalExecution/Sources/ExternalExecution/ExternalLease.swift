@@ -95,6 +95,7 @@ public final class ExternalLeaseTransaction {
     /// First cleanup failure: fixed stage/category only, never error descriptions or route values.
     public private(set) var cleanupDiagnostic: String?
     public var ownedCount: Int { owned.count }
+    public private(set) var refreshTruncated = false
     private struct Owned { var index: Int; let token: UInt64; let route: ExternalLeaseRoute; var row: ExternalRoute?; let refreshable: Bool }
     private let plan: ExternalLeasePlan
     private let driver: any ExternalRouteOperating
@@ -131,31 +132,7 @@ public final class ExternalLeaseTransaction {
             try checkLive()
             deadline = plan.controlledLifetime ? nil : lastClock + plan.lifetime
             for (index, route) in plan.additions.enumerated() {
-                try checkLive()
-                guard driver.drainEvents() else { throw ExternalLeaseFailure.observationFailed }
-                try checkSnapshot(try driver.observe())
-                try note("willAdd", index)
-                try checkLive()
-                uncertainWrite = true // Until a matching, definitive kernel result exists.
-                switch driver.add(route) {
-                case .rejected: uncertainWrite = false; throw ExternalLeaseFailure.routeRejected
-                case .uncertain: throw ExternalLeaseFailure.routeUncertain
-                case .acknowledged(let token):
-                    guard token != 0, !owned.contains(where: { $0.token == token }) else {
-                        throw ExternalLeaseFailure.routeUncertain
-                    }
-                    owned.append(Owned(index: index, token: token, route: route, row: nil,
-                                       refreshable: refreshableDestinations.contains(route.destination)))
-                    uncertainWrite = false
-                    try note("addAcknowledged", index)
-                    guard driver.drainEvents(), driver.owns(token) else { throw ExternalLeaseFailure.readbackFailed }
-                    let observation = try driver.observe()
-                    let rows = observation.routes.filter { $0.destination == route.destination }
-                    guard rows.count == 1, let row = rows.first, route.matches(row) else { throw ExternalLeaseFailure.readbackFailed }
-                    owned[owned.count - 1].row = row
-                    try checkSnapshot(observation)
-                    try note("addReadback", index)
-                }
+                try install(route, index: index, refreshable: refreshableDestinations.contains(route.destination))
             }
             try checkLive()
             state = .active
@@ -181,22 +158,101 @@ public final class ExternalLeaseTransaction {
             stop()
         }
     }
-    /// Sustained sessions only: bounded in-place refresh of domain-derived routes.
-    /// Removals/additions keep the same ownership, readback and write-ahead journal
-    /// discipline as start/stop; any failure terminates the session like poll().
-    /// Static rule destinations are never accepted here.
-    public func refreshRoutes(add routes: [ExternalLeaseRoute], remove destinations: Set<IPv4CIDR>) {
+    /// Shared mutation boundary for initial and refreshed routes.
+    private func install(_ route: ExternalLeaseRoute, index: Int, refreshable: Bool) throws {
+        try checkLive()
+        guard driver.drainEvents() else { throw ExternalLeaseFailure.observationFailed }
+        let before = try driver.observe()
+        try checkSnapshot(before)
+        if refreshable && route.destination.prefixLength == 32 {
+            let checked = try reviewed([route], observation: before)
+            guard checked == [route] else { throw ExternalLeaseFailure.networkChanged }
+        }
+        try note("willAdd", index)
+        try checkLive()
+        uncertainWrite = true // Until a matching, definitive kernel result exists.
+        switch driver.add(route) {
+        case .rejected: uncertainWrite = false; throw ExternalLeaseFailure.routeRejected
+        case .uncertain: throw ExternalLeaseFailure.routeUncertain
+        case .acknowledged(let token):
+            guard token != 0, !owned.contains(where: { $0.token == token }) else {
+                throw ExternalLeaseFailure.routeUncertain
+            }
+            owned.append(Owned(index: index, token: token, route: route, row: nil,
+                               refreshable: refreshable))
+            uncertainWrite = false
+            try note("addAcknowledged", index)
+            guard driver.drainEvents(), driver.owns(token) else { throw ExternalLeaseFailure.readbackFailed }
+            let observation = try driver.observe()
+            let rows = observation.routes.filter { $0.destination == route.destination }
+            guard rows.count == 1, let row = rows.first, route.matches(row) else { throw ExternalLeaseFailure.readbackFailed }
+            owned[owned.count - 1].row = row
+            try checkSnapshot(observation)
+            try note("addReadback", index)
+        }
+    }
+
+    /// Static and borrowed coverage must never turn into a new refreshable receipt.
+    /// Use only committed rows, not the last resolver output, as the diff baseline.
+    public func refreshResolved(_ expansion: ExternalDomainExpansion?) {
+        // A failed lookup carries no new information. Do not revoke existing rows.
+        guard state == .active, plan.controlledLifetime, !refreshableDestinations.isEmpty, let expansion else { return }
+        let answers = expansion.destinations
+        guard !answers.isEmpty, answers.count <= ExternalDomainResolver.totalLimit,
+              answers.allSatisfy({ $0.prefixLength == 32 }) else {
+            failure = .invalidState
+            stop()
+            return
+        }
+        let removals = Set(owned.compactMap { item -> IPv4CIDR? in
+            let cidr = item.route.destination
+            return item.refreshable && !answers.contains(where: { cidr.contains($0.networkAddress) }) ? cidr : nil
+        })
+        let physical = plan.preview.topology.physical
+        let candidates = answers.sorted().compactMap { host -> ExternalLeaseRoute? in
+            if owned.contains(where: { $0.route.destination.contains(host.networkAddress) }) { return nil }
+            if plan.preview.proposals.contains(where: {
+                $0.disposition == .alreadyDirectNoOwnership && $0.destination.contains(host.networkAddress)
+            }) { return nil }
+            return .init(destination: host, gateway: physical.gateway, interface: physical.interface)
+        }
+        refreshTruncated = expansion.truncated
+        refreshRoutes(add: candidates, remove: removals, allowTruncation: true)
+    }
+
+    private func reviewed(_ routes: [ExternalLeaseRoute], observation: ExternalObservation) throws -> [ExternalLeaseRoute] {
+        guard !routes.isEmpty else { return [] }
+        let proposals = try ExternalPlanner.reviewDomainHosts(routes.map(\.destination),
+                                                              observation: observation, now: uptime())
+        guard proposals.map(ExternalLeaseRoute.init) == routes else { throw ExternalLeaseFailure.networkChanged }
+        return proposals.filter { $0.disposition == .wouldAdd }.map(ExternalLeaseRoute.init)
+    }
+
+    /// Validate all candidates before the first change, including over-budget answers.
+    func refreshRoutes(add routes: [ExternalLeaseRoute], remove destinations: Set<IPv4CIDR>,
+                       allowTruncation: Bool = false) {
         guard state == .active, plan.controlledLifetime, !routes.isEmpty || !destinations.isEmpty else { return }
         do {
             try checkLive()
             guard driver.drainEvents(), owned.allSatisfy({ driver.owns($0.token) }) else {
                 throw ExternalLeaseFailure.networkChanged
             }
-            try checkSnapshot(try driver.observe())
-            var removedAny = false
+            let snapshot = try driver.observe()
+            try checkSnapshot(snapshot)
+            let permitted = Set(owned.filter(\.refreshable).map(\.route.destination))
+            guard destinations.isSubset(of: permitted) else { throw ExternalLeaseFailure.invalidState }
+            let eligible = try reviewed(routes, observation: snapshot)
+            let available = 8 - owned.count + destinations.count
+            if eligible.count > available {
+                guard allowTruncation else { throw ExternalLeaseFailure.limit }
+                refreshTruncated = true
+            }
+            let additions = Array(eligible.prefix(available))
             for destination in destinations.sorted() {
                 try checkLive()
-                guard let position = owned.firstIndex(where: { $0.route.destination == destination }) else { continue }
+                guard let position = owned.firstIndex(where: { $0.route.destination == destination }) else {
+                    throw ExternalLeaseFailure.invalidState
+                }
                 let item = owned[position]
                 guard item.refreshable else { throw ExternalLeaseFailure.invalidState }
                 let observed = try driver.observe()
@@ -205,7 +261,6 @@ public final class ExternalLeaseTransaction {
                 if rows.isEmpty {
                     try note("alreadyAbsent", item.index)
                     owned.remove(at: position)
-                    removedAny = true
                     continue
                 }
                 guard rows.count == 1, let row = rows.first, item.route.matches(row),
@@ -221,47 +276,17 @@ public final class ExternalLeaseTransaction {
                 }
                 try note("removeReadback", item.index)
                 owned.remove(at: position)
-                removedAny = true
             }
             // Write-ahead: the marker names the post-refresh owned set before any ADD.
-            let additions = routes.filter { route in
-                !owned.contains(where: { $0.route.destination == route.destination })
-            }
-            if (removedAny || !additions.isEmpty), journalStarted, !owned.isEmpty || !additions.isEmpty {
+            if (!destinations.isEmpty || !additions.isEmpty), !owned.isEmpty || !additions.isEmpty {
+                guard journalStarted else { throw ExternalLeaseFailure.journalFailed }
                 let intended = owned.map(\.route) + additions
                 guard (1...8).contains(intended.count) else { throw ExternalLeaseFailure.limit }
                 try amend(intended)
                 for position in owned.indices { owned[position].index = position }
             }
             for route in additions {
-                guard owned.count < 8 else { break }
-                try checkLive()
-                guard driver.drainEvents() else { throw ExternalLeaseFailure.observationFailed }
-                try checkSnapshot(try driver.observe())
-                let index = owned.count // Position in the just-amended marker route list.
-                try note("willAdd", index)
-                try checkLive()
-                uncertainWrite = true // Until a matching, definitive kernel result exists.
-                switch driver.add(route) {
-                case .rejected: uncertainWrite = false; throw ExternalLeaseFailure.routeRejected
-                case .uncertain: throw ExternalLeaseFailure.routeUncertain
-                case .acknowledged(let token):
-                    guard token != 0, !owned.contains(where: { $0.token == token }) else {
-                        throw ExternalLeaseFailure.routeUncertain
-                    }
-                    owned.append(Owned(index: index, token: token, route: route, row: nil, refreshable: true))
-                    uncertainWrite = false
-                    try note("addAcknowledged", index)
-                    guard driver.drainEvents(), driver.owns(token) else { throw ExternalLeaseFailure.readbackFailed }
-                    let observation = try driver.observe()
-                    let rows = observation.routes.filter { $0.destination == route.destination }
-                    guard rows.count == 1, let row = rows.first, route.matches(row) else {
-                        throw ExternalLeaseFailure.readbackFailed
-                    }
-                    owned[owned.count - 1].row = row
-                    try checkSnapshot(observation)
-                    try note("addReadback", index)
-                }
+                try install(route, index: owned.count, refreshable: true)
             }
             try checkLive()
         } catch {
@@ -363,14 +388,14 @@ public final class ExternalLeaseTransaction {
         let interfacesChanged = Set(observed.interfaces) != Set(plan.baseline.interfaces)
         let physicalPathsChanged = Set(observed.physicalPaths) != Set(plan.baseline.physicalPaths)
         let dnsChanged = Set(observed.observedDNSServers) != Set(plan.baseline.observedDNSServers)
-        let routesAdded = rows.subtracting(plan.baseline.routes).count
-        let routesRemoved = plan.baseline.routes.subtracting(rows).count
         let epochRows = ExternalRouteEpoch.rows(rows)
         let epochBaseline = ExternalRouteEpoch.rows(plan.baseline.routes)
         guard !interfacesChanged, !physicalPathsChanged, !dnsChanged,
               epochRows == epochBaseline else {
+            let added = rows.subtracting(plan.baseline.routes)
+            let removed = plan.baseline.routes.subtracting(rows)
             snapshotChangeSummary = "interfaces_changed=\(interfacesChanged) physical_paths_changed=\(physicalPathsChanged) " +
-                "dns_changed=\(dnsChanged) routes_added=\(routesAdded) routes_removed=\(routesRemoved)"
+                "dns_changed=\(dnsChanged) routes_added=\(added.count) routes_removed=\(removed.count)"
             func shapes(_ values: Set<ExternalRoute>, limit: Int = 2) -> String {
                 let rendered = values.map { row in
                     let kind = row.interface.hasPrefix("utun") ? "utun" : (row.interface.hasPrefix("en") ? "en" : "other")
@@ -388,7 +413,7 @@ public final class ExternalLeaseTransaction {
                 })
             }
             let ifrefOnly = ignoringInterfaceReference(rows) == ignoringInterfaceReference(plan.baseline.routes)
-            snapshotRouteChangeShapes = "ifref_only=\(ifrefOnly);added=[\(shapes(rows.subtracting(plan.baseline.routes)))];removed=[\(shapes(plan.baseline.routes.subtracting(rows)))];epoch_added=[\(shapes(epochRows.subtracting(epochBaseline), limit: 4))];epoch_removed=[\(shapes(epochBaseline.subtracting(epochRows), limit: 4))]"
+            snapshotRouteChangeShapes = "ifref_only=\(ifrefOnly);added=[\(shapes(added))];removed=[\(shapes(removed))];epoch_added=[\(shapes(epochRows.subtracting(epochBaseline), limit: 4))];epoch_removed=[\(shapes(epochBaseline.subtracting(epochRows), limit: 4))]"
             throw ExternalLeaseFailure.networkChanged
         }
     }

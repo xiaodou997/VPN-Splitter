@@ -8,8 +8,8 @@ import ExternalExecution
 import PolicyCore
 import CExternalRoute
 
-/// Off-actor handoff for one bounded DNS re-resolution. The service actor never
-/// blocks on getaddrinfo; a completed result is applied by a later poll().
+/// Off-actor handoff for one bounded DNS re-resolution. Only the service
+/// monitor consumes completed refreshes. Initial preparation is synchronous.
 private final class ExternalResolutionBox: @unchecked Sendable {
     private let lock = NSLock()
     private var value: ExternalDomainExpansion??
@@ -35,8 +35,8 @@ final class ExternalHelperLease: ExternalControlledLease {
     private let domainRules: [ExternalDomainRule]
     private let resolutionBox = ExternalResolutionBox()
     private var domainRefresh: ExternalDomainRefresh?
-    /// Actual plan destinations derived from domain expansion (post-coalescing).
-    private var domainOwned: Set<IPv4CIDR> = []
+    /// Marks only the initially reviewed, wholly domain-derived proposals.
+    private var initialDomainRoutes: Set<IPv4CIDR> = []
     private var transaction: ExternalLeaseTransaction?
     private var driver: NativeExternalRouteDriver?
     private var journal: ExternalLeaseFileJournal?
@@ -79,16 +79,19 @@ final class ExternalHelperLease: ExternalControlledLease {
             // Only destinations fully covered by expansion results are domain-owned.
             // A coalesced route that also covers a static rule's IP is treated as
             // static: refresh never removes or recreates it.
+            let staticNetworks = try parsed.staticLines.map { try IPv4CIDR($0.contains("/") ? $0 : $0 + "/32") }
             let derived = Set(plan.additions.map(\.destination).filter { destination in
-                let addresses = Self.addresses(of: destination)
-                return !addresses.isEmpty && addresses.isSubset(of: expansion.destinations)
+                guard !staticNetworks.contains(where: {
+                    destination.contains($0.networkAddress) || $0.contains(destination.networkAddress)
+                }) else { return false }
+                let hits = expansion.destinations.count { destination.contains($0.networkAddress) }
+                return UInt64(hits) == destination.addressCount
             })
-            domainOwned = derived
+            initialDomainRoutes = derived
             #if EXTERNAL_HELPER_SUSTAINED
             // Only sustained sessions refresh; the 60-second trial never rewrites routes.
             if !derived.isEmpty {
-                domainRefresh = ExternalDomainRefresh(applied: expansion.destinations,
-                                                      startedAt: er_continuous_seconds())
+                domainRefresh = ExternalDomainRefresh(startedAt: er_continuous_seconds())
             }
             #endif
         }
@@ -115,7 +118,7 @@ final class ExternalHelperLease: ExternalControlledLease {
             let flag = cancellation
             let transaction = ExternalLeaseTransaction(plan: plan, driver: driver, journal: journal,
                 now: { er_continuous_seconds() }, cancelled: { flag.isCancelled },
-                refreshableDestinations: domainOwned)
+                refreshableDestinations: initialDomainRoutes)
             self.transaction = transaction
             transaction.start(consent: true) // Only reached after authenticated, one-shot apply.
             refresh()
@@ -125,19 +128,19 @@ final class ExternalHelperLease: ExternalControlledLease {
         }
     }
     func poll() {
-        transaction?.poll(); refresh()
-        guard transaction != nil, result.state == .active, var controller = domainRefresh else { return }
+        transaction?.poll()
+        refresh()
+    }
+
+    func monitor() {
+        poll()
+        guard let transaction, result.state == .active, var controller = domainRefresh else { return }
         let now = er_continuous_seconds()
         if let completed = resolutionBox.take() {
-            if let expansion = completed {
-                let diff = controller.finish(at: now, resolved: expansion.destinations)
-                domainRefresh = controller
-                if let diff, !diff.isEmpty { applyRefresh(diff, resolved: expansion.destinations) }
-            } else {
-                // Failed re-resolution: keep the current route set, retry next interval.
-                _ = controller.finish(at: now, resolved: nil)
-                domainRefresh = controller
-            }
+            guard controller.finish(at: now) else { stop(); return }
+            domainRefresh = controller
+            transaction.refreshResolved(completed)
+            refresh()
             return
         }
         if controller.begin(at: now) {
@@ -149,33 +152,6 @@ final class ExternalHelperLease: ExternalControlledLease {
             }
         }
     }
-    /// Applies one re-resolution outcome. `diff` is in resolved-/32 space; removals
-    /// map to the actual owned destinations (the compiler may have coalesced them).
-    /// An owned route disappears only when none of its addresses resolve any more.
-    private func applyRefresh(_ diff: ExternalDomainDiff, resolved: Set<IPv4CIDR>) {
-        guard let transaction else { return }
-        let removing = domainOwned.filter { destination in
-            !Self.addresses(of: destination).contains(where: { resolved.contains($0) })
-        }
-        // Keep the whole owned set within the fixed execution budget.
-        let capacity = max(0, 8 - result.owned + removing.count)
-        let additions = Array(diff.add.prefix(capacity))
-        let physical = plan.preview.topology.physical
-        let routes = additions.map {
-            ExternalLeaseRoute(destination: $0, gateway: physical.gateway, interface: physical.interface)
-        }
-        transaction.refreshRoutes(add: routes, remove: removing)
-        domainOwned.subtract(removing)
-        domainOwned.formUnion(additions)
-        refresh()
-    }
-    /// Expansion destinations are always /32; owned destinations stay within /24…/32.
-    private static func addresses(of cidr: IPv4CIDR) -> Set<IPv4CIDR> {
-        guard cidr.prefixLength >= 24 else { return [] }
-        return Set((0..<cidr.addressCount).compactMap { offset in
-            try? IPv4CIDR(address: IPv4Address(rawValue: cidr.networkAddress.rawValue + UInt32(offset)), prefixLength: 32)
-        })
-    }
     func stop() {
         cancellation.cancel()
         if let transaction { transaction.stop(); refresh() }
@@ -184,6 +160,7 @@ final class ExternalHelperLease: ExternalControlledLease {
     private func refresh() {
         guard let transaction else { return }
         var diagnostic = driver?.diagnosticSummary ?? ""
+        if transaction.refreshTruncated { diagnostic += "; domain_refresh_truncated=yes" }
         if let change = transaction.snapshotChangeSummary { diagnostic += "; snapshot_change=" + change }
         if let shapes = transaction.snapshotRouteChangeShapes { diagnostic += "; route_shapes=" + shapes }
         if let error = transaction.observationErrorCode { diagnostic += "; observation_error=" + error }
@@ -203,6 +180,6 @@ final class ExternalHelperLease: ExternalControlledLease {
             releaseResources()
         }
     }
-    private func releaseResources() { transaction = nil; driver = nil; journal = nil; domainRefresh = nil; domainOwned = [] }
+    private func releaseResources() { transaction = nil; driver = nil; journal = nil; domainRefresh = nil; initialDomainRoutes = [] }
 }
 #endif

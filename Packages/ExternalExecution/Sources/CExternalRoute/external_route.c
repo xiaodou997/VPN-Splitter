@@ -28,7 +28,7 @@
 #define ER_LIMIT 8
 #define ER_BYTES 65536
 #define ER_EVENTS 1024
-struct er_owned { er_spec spec; int live; };
+struct er_owned { er_spec spec; int receipt; };
 struct er_context {
     int fd, sequence, poisoned, used;
     pid_t pid;
@@ -176,7 +176,7 @@ static int separate_ipv6_event(const unsigned char *bytes, size_t length) {
     }
     return offset == length;
 }
-static void poison(er_context *c) { c->poisoned = 1; for (int i = 0; i < c->used; ++i) c->owned[i].live = 0; }
+static void poison(er_context *c) { c->poisoned = 1; for (int i = 0; i < c->used; ++i) c->owned[i].receipt = 0; }
 /* External writes to the same key revoke the receipt even if they restore identical
  * fields. Readback alone never reactivates a revoked receipt. Interface changes are
  * independently detected by the shared observer; they confer no new delete rights. */
@@ -193,7 +193,7 @@ static int event(er_context *c, const unsigned char *b, size_t n) {
             diagnose(c, ER_REASON_EVENT, m.decode_failure, 0); poison(c); return 0;
         }
         if (m.header.rtm_errno) return 1;
-        for (int i = 0; i < c->used; ++i) if (same_key(&m, c->owned[i].spec)) c->owned[i].live = 0;
+        for (int i = 0; i < c->used; ++i) if (same_key(&m, c->owned[i].spec)) c->owned[i].receipt = 0;
         return 1;
     }
     case RTM_GET: case RTM_MISS: case RTM_LOSING:
@@ -261,7 +261,7 @@ static int exchange(er_context *c, int type, er_spec s, struct er_message *reply
     if (!er_drain(c)) return 2;
     if (type == RTM_DELETE) {
         int owned = 0;
-        for (int i = 0; i < c->used; ++i) if (c->owned[i].live &&
+        for (int i = 0; i < c->used; ++i) if (c->owned[i].receipt &&
             c->owned[i].spec.destination == s.destination && c->owned[i].spec.prefix == s.prefix) owned = 1;
         if (!owned) { diagnose(c, ER_REASON_OWNERSHIP, 0, 0); return 1; } /* drain above may have revoked the checked receipt */
     }
@@ -331,9 +331,14 @@ static er_context *open_context(int writable) {
 er_context *er_open(void) { return open_context(1); }
 er_context *er_open_query(void) { return open_context(0); }
 void er_close(er_context *c) { if (c) { close(c->fd); memset(c, 0, sizeof(*c)); free(c); } }
-int32_t er_owns(er_context *c, uint64_t token) {
-    return c && !c->poisoned && token > 0 && token <= (uint64_t)c->used && c->owned[token - 1].live;
+/* Slots are reused, but an ADD request sequence never wraps on this socket.
+ * A revoked receipt is zero. Only a confirmed DELETE also clears the spec. */
+static int receipt_slot(const er_context *c, uint64_t token) {
+    if (!c || c->poisoned || !token || token > INT_MAX) return -1;
+    for (int i = 0; i < c->used; ++i) if (c->owned[i].receipt == (int)token) return i;
+    return -1;
 }
+int32_t er_owns(er_context *c, uint64_t token) { return receipt_slot(c, token) >= 0; }
 static int preflight(er_context *c, er_spec s) {
     struct er_message m;
     begin_stage(c, ER_STAGE_TARGET_GET);
@@ -362,38 +367,49 @@ er_result er_probe(er_context *c, er_spec s) {
 er_result er_add(er_context *c, er_spec s) {
     if (!c) return result(1, 0);
     if (!c->writable) { diagnose(c, ER_REASON_READ_ONLY, 0, 0); return result(3, 0); }
-    if (!spec_valid(s) || c->used >= ER_LIMIT || c->poisoned) return result(1, 0);
-    for (int i = 0; i < c->used; ++i) if (c->owned[i].spec.destination == s.destination && c->owned[i].spec.prefix == s.prefix) return result(1, 0);
+    if (!spec_valid(s) || c->poisoned) return result(1, 0);
+    int slot = c->used;
+    for (int i = 0; i < c->used; ++i) {
+        const er_spec old = c->owned[i].spec;
+        if (old.destination == s.destination && old.prefix == s.prefix) return result(1, 0);
+        if (!old.prefix) slot = i;
+    }
+    if (slot >= ER_LIMIT) return result(1, 0);
     // A failed GET is uncertain observation, NOT an uncertain ADD.
     if (preflight(c, s)) return result(3, 0);
     struct er_message m;
     const uint32_t before = c->mutation_attempts;
     begin_stage(c, ER_STAGE_ADD);
     /* Occupy the slot BEFORE ADD so any interleaved same-key event invalidates it. */
-    int slot = c->used++; c->owned[slot] = (struct er_owned){s, 1};
+    if (c->sequence == INT_MAX) return result(3, 0);
+    if (slot == c->used) ++c->used;
+    c->owned[slot] = (struct er_owned){s, c->sequence + 1};
     int r = exchange(c, RTM_ADD, s, &m);
-    if (r || !c->owned[slot].live || !matches(&m, s)) {
+    if (r || !c->owned[slot].receipt || !matches(&m, s)) {
         if (!r) diagnose(c, ER_REASON_OWNERSHIP, 0, 0);
-        c->owned[slot].live = 0;
+        c->owned[slot].receipt = 0;
         if (c->mutation_attempts == before) return result(3, 0);
         return result(r == 1 ? 1 : 2, 0);
     }
-    return result(0, (uint64_t)slot + 1);
+    return result(0, (uint64_t)c->owned[slot].receipt);
 }
 er_result er_remove(er_context *c, uint64_t token) {
     if (!c) return result(1, 0);
     if (!c->writable) { diagnose(c, ER_REASON_READ_ONLY, 0, 0); return result(1, 0); }
     begin_stage(c, ER_STAGE_REMOVE_GET);
-    if (!er_drain(c) || !er_owns(c, token)) return result(1, 0);
-    er_spec s = c->owned[token - 1].spec; struct er_message m;
+    if (!er_drain(c)) return result(1, 0);
+    int slot = receipt_slot(c, token);
+    if (slot < 0) return result(1, 0);
+    er_spec s = c->owned[slot].spec; struct er_message m;
     int r = exchange(c, RTM_GET, s, &m);
     if (r || !matches(&m, s) || !er_drain(c) || !er_owns(c, token)) return result(r == 2 ? 2 : 1, 0);
     /* No BSD CAS is available: the foreground trial requires a cooperative,
        controlled environment. A concurrent privileged replacement can still race. */
     begin_stage(c, ER_STAGE_DELETE);
     r = exchange(c, RTM_DELETE, s, &m);
-    if (r == 0 && !c->owned[token - 1].live) r = 2;
-    c->owned[token - 1].live = 0; /* No retry or second delete with this receipt. */
+    if (r == 0 && !er_owns(c, token)) r = 2;
+    if (r == 0) c->owned[slot].spec = (er_spec){0};
+    c->owned[slot].receipt = 0; /* No retry or second delete with this receipt. */
     return result(r, 0);
 }
 #else

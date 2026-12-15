@@ -8,7 +8,12 @@ public protocol ExternalControlledLease: AnyObject {
     var result: ExternalControlResult { get }
     func start()
     func poll()
+    func monitor()
     func stop()
+}
+
+public extension ExternalControlledLease {
+    func monitor() { poll() }
 }
 
 /// One service-wide reservation/session. IPC authentication is supplied by the
@@ -55,7 +60,7 @@ public actor ExternalControlService {
         self.authorize = authorize; self.factory = factory; self.recovery = recovery
     }
     public func handle(_ request: ExternalControlRequest, peer: ExternalControlPeer) -> ExternalControlReply {
-        tick()
+        checkSession(monitor: false)
         func reply(_ result: ExternalControlResult) -> ExternalControlReply {
             .init(requestID: request.id, instance: instance, canApply: allowApply, result: result)
         }
@@ -95,7 +100,16 @@ public actor ExternalControlService {
         }
         if request.action == .status {
             if let result = terminal[peer.id] { return reply(result) }
-            if let session, session.owner == peer.id { return reply(session.lease.result) }
+            if let value = session, value.owner == peer.id {
+                if value.started != nil {
+                    value.lease.poll()
+                    if value.lease.result.state != .active {
+                        finish()
+                        return reply(terminal[peer.id] ?? .init(.recoveryRequired))
+                    }
+                }
+                return reply(value.lease.result)
+            }
             return reply(.init(blocked ? .recoveryRequired : (session == nil ? .idle : .refused),
                                code: blocked ? "recoveryRequired" : (session == nil ? "none" : "busy")))
         }
@@ -136,11 +150,11 @@ public actor ExternalControlService {
                 guard session == nil else { return refused(.busy) }
                 let lease = try factory(request.rules!, peer.cancellation)
                 guard !peer.cancellation.isCancelled, authorize(peer.uid), now() - time < 15,
-                      !lease.proposals.isEmpty, lease.proposals.count <= 8 else { return refused(.expired) }
+                      lease.result.state == .prepared, !lease.proposals.isEmpty, lease.proposals.count <= 8 else { return refused(.expired) }
                 let value = Session(owner: peer.id, profile: request.profile!, revision: request.revision!,
                                     ticket: UUID(), made: time, cancellation: peer.cancellation, lease: lease)
                 session = value
-                var response = reply(.init(.prepared)); response.ticket = value.ticket; response.proposals = lease.proposals
+                var response = reply(lease.result); response.ticket = value.ticket; response.proposals = lease.proposals
                 return response
             case .apply:
                 guard allowApply else { return refused(.trialDisabled) }
@@ -163,8 +177,10 @@ public actor ExternalControlService {
             return reply(.init(.refused, code: code))
         }
     }
-    /// Called by a service-owned timer, not solely by GUI status polling.
-    public func tick() {
+    /// Only the service timer may schedule or commit DNS refreshes.
+    public func tick() { checkSession(monitor: true) }
+
+    private func checkSession(monitor: Bool) {
         let time = now()
         let clockFailed = !time.isFinite || time < lastClock
         if !clockFailed { lastClock = time }
@@ -174,8 +190,8 @@ public actor ExternalControlService {
             let heartbeatExpired = peer.map { time - $0.heartbeat >= 10 } ?? true
             let expired = value.started.map { !sustained && time - $0 >= 60 } ?? (time - value.made >= 15)
             if clockFailed || denied || heartbeatExpired || expired { finish() }
-            else if value.started != nil {
-                value.lease.poll()
+            else if monitor, value.started != nil {
+                value.lease.monitor()
                 if value.lease.result.state != .active { finish() }
             }
         }

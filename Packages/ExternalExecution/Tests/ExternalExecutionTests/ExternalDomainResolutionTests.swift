@@ -110,10 +110,8 @@ final class ExternalDomainResolverTests: XCTestCase {
 }
 
 final class ExternalDomainRefreshTests: XCTestCase {
-    private let a = try! IPv4CIDR("203.0.113.9/32")
-    private let b = try! IPv4CIDR("203.0.113.10/32")
     func testRefreshIsDueOnlyAfterSixtySecondsAndOnlyOnce() throws {
-        var refresh = ExternalDomainRefresh(applied: [a], startedAt: 100)
+        var refresh = ExternalDomainRefresh(startedAt: 100)
         XCTAssertFalse(refresh.due(at: 99))
         XCTAssertFalse(refresh.due(at: 159.9))
         XCTAssertFalse(refresh.due(at: .nan))
@@ -122,40 +120,22 @@ final class ExternalDomainRefreshTests: XCTestCase {
         XCTAssertFalse(refresh.due(at: 500)) // In flight: never a second concurrent resolution.
         XCTAssertFalse(refresh.begin(at: 500))
     }
-    func testSuccessfulRefreshDiffsSortedAdditionsAndRemovals() throws {
-        var refresh = ExternalDomainRefresh(applied: [a], startedAt: 100)
+    func testNextIntervalStartsOnCompletionRegardlessOfResult() {
+        var refresh = ExternalDomainRefresh(startedAt: 100)
         XCTAssertTrue(refresh.begin(at: 160))
-        let diff = refresh.finish(at: 165, resolved: [b])
-        XCTAssertEqual(diff, ExternalDomainDiff(add: [b], remove: [a]))
-        XCTAssertEqual(refresh.applied, [b])
+        XCTAssertTrue(refresh.finish(at: 165))
         XCTAssertFalse(refresh.inFlight)
         XCTAssertFalse(refresh.due(at: 224.9))
         XCTAssertTrue(refresh.due(at: 225))
     }
-    func testFailedRefreshKeepsTheAppliedSetAndRetriesNextInterval() throws {
-        var refresh = ExternalDomainRefresh(applied: [a], startedAt: 100)
+    func testNonMonotonicOrStaleCompletionIsIgnored() {
+        var refresh = ExternalDomainRefresh(startedAt: 100)
+        XCTAssertFalse(refresh.finish(at: 200))
         XCTAssertTrue(refresh.begin(at: 160))
-        XCTAssertNil(refresh.finish(at: 165, resolved: nil))
-        XCTAssertEqual(refresh.applied, [a])
-        XCTAssertFalse(refresh.inFlight)
-        XCTAssertFalse(refresh.due(at: 200))
-        XCTAssertTrue(refresh.due(at: 225))
-    }
-    func testNonMonotonicOrStaleCompletionIsIgnored() throws {
-        var refresh = ExternalDomainRefresh(applied: [a], startedAt: 100)
-        XCTAssertNil(refresh.finish(at: 200, resolved: [b])) // Never began.
-        XCTAssertEqual(refresh.applied, [a])
-        XCTAssertTrue(refresh.begin(at: 160))
-        XCTAssertNil(refresh.finish(at: 150, resolved: [b])) // Clock regression.
+        XCTAssertFalse(refresh.finish(at: 150))
+        XCTAssertFalse(refresh.finish(at: .nan))
         XCTAssertTrue(refresh.inFlight)
-        XCTAssertNotNil(refresh.finish(at: 161, resolved: [b]))
-    }
-    func testIdenticalResolutionProducesAnEmptyDiff() throws {
-        var refresh = ExternalDomainRefresh(applied: [a], startedAt: 100)
-        XCTAssertTrue(refresh.begin(at: 160))
-        let diff = refresh.finish(at: 161, resolved: [a])
-        XCTAssertEqual(diff, ExternalDomainDiff(add: [], remove: []))
-        XCTAssertTrue(diff?.isEmpty == true)
-        XCTAssertEqual(refresh.applied, [a])
+        XCTAssertTrue(refresh.finish(at: 161))
+        XCTAssertFalse(refresh.finish(at: 162))
     }
 }
