@@ -23,6 +23,26 @@ private func constrained(_ rules: [PolicyRule] = [], defaultAction: PolicyAction
 }
 
 final class ConstraintTests: XCTestCase {
+    func testSweepResumesNestedPeersAcrossDirectHolesAndRetainsOrigins() throws {
+        let peers = try [peer("leaf", ["10.0.0.0/32", "10.0.0.127/32", "255.255.255.255/32"]),
+                         peer("root"), peer("mid", ["10.0.0.0/24"]), peer("inner", ["10.0.0.0/26"])]
+        let rules = try [rule("hole", "10.0.0.4/30", .direct), rule("first", "10.0.0.0/25", .vpn),
+                         rule("second", "10.0.0.128/25", .vpn)]
+        let plan = try constrained(rules, defaultAction: .vpn, peers: peers)
+        XCTAssertEqual(plan.peerAssignments, try constrained(rules, defaultAction: .vpn, peers: peers.reversed()).peerAssignments)
+        for i in 0...256 {
+            let ip = IPv4Address(rawValue: 0x0a000000 + UInt32(i))
+            let decision = plan.decision(for: ip)
+            let direct = (4...7).contains(i)
+            let expected = peers.flatMap { peer in peer.allowedIPs.map { ($0, peer.id) } }
+                .filter { $0.0.contains(ip) }.max { $0.0.prefixLength < $1.0.prefixLength }?.1
+            XCTAssertEqual(decision.wireGuardPeerID, direct ? nil : expected)
+            let origin: RuleOrigin = i == 256 ? .defaultPolicy : .rule(direct ? "hole" : i < 128 ? "first" : "second")
+            XCTAssertEqual(decision.policyDecision.origin, origin)
+        }
+        XCTAssertEqual(plan.decision(for: IPv4Address(rawValue: .max)).wireGuardPeerID, "leaf")
+    }
+
     func testEndpointDefaultVPNBecomesVisibleDirectException() throws {
         let r = try requirement("endpoint", .vpnEndpoint, "198.51.100.11/32")
         let plan = try constrained(defaultAction: .vpn, requirements: [r])

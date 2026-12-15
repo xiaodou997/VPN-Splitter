@@ -129,17 +129,16 @@ public enum IPv4PolicyCompiler {
                 throw PolicyCompilationError([.init(.capabilityUnsupported, "unhandled_matcher", ruleID: rule.id)])
             }
             let interval = Interval(cidr)
-            let remaining = subtract(interval, covered: covered)
+            let remaining = claim(interval, covered: &covered)
             let count = remaining.reduce(UInt64(0)) { $0 + $1.count }
             let effect: RuleEffect = count == 0 ? .fullyShadowed : (count == interval.count ? .effective : .partiallyShadowed)
             let decision = PolicyDecision(rule.action, .rule(rule.id))
             assigned.append(contentsOf: remaining.map { AssignedInterval(interval: $0, decision: decision) })
             evaluations.append(.init(ruleID: rule.id, effect: effect, effectiveAddressCount: count,
                                      effectiveCIDRs: remaining.flatMap { $0.cidrs() }))
-            covered = union(covered + [interval])
         }
         let fallback = PolicyDecision(policy.defaultAction, .defaultPolicy)
-        assigned.append(contentsOf: subtract(Interval(0, UInt64(1) << 32), covered: covered)
+        assigned.append(contentsOf: claim(Interval(0, UInt64(1) << 32), covered: &covered)
             .map { AssignedInterval(interval: $0, decision: fallback) })
         assigned.sort { $0.interval.lower < $1.interval.lower }
 
@@ -170,31 +169,32 @@ public enum IPv4PolicyCompiler {
             limitations: [.planningOnly, .ipv6Unmanaged, .noSystemKillSwitch])
     }
 
-    /// Remove the already assigned union; later specificity never overrides earlier rules.
-    private static func subtract(_ input: Interval, covered: [Interval]) -> [Interval] {
-        var result: [Interval] = []
-        var cursor = input.lower
-        for prior in covered {
-            if prior.upper <= cursor { continue }
-            if prior.lower >= input.upper { break }
-            if prior.lower > cursor { result.append(Interval(cursor, min(prior.lower, input.upper))) }
-            cursor = max(cursor, prior.upper)
-            if cursor >= input.upper { break }
+    /// Return only gaps not claimed by earlier rules. The union remains sorted
+    /// and disjoint. Include touching neighbours in the splice, never in the gaps.
+    private static func claim(_ input: Interval, covered: inout [Interval]) -> [Interval] {
+        var first = 0, end = covered.count
+        while first < end {
+            let middle = first + (end - first) / 2
+            if covered[middle].upper < input.lower { first = middle + 1 }
+            else { end = middle }
         }
-        if cursor < input.upper { result.append(Interval(cursor, input.upper)) }
-        return result
-    }
+        if first == covered.count || covered[first].lower > input.upper {
+            covered.insert(input, at: first)
+            return [input]
+        }
+        if covered[first].lower <= input.lower && covered[first].upper >= input.upper { return [] }
 
-    private static func union(_ intervals: [Interval]) -> [Interval] {
-        let sorted = intervals.sorted {
-            $0.lower == $1.lower ? $0.upper < $1.upper : $0.lower < $1.lower
+        var gaps: [Interval] = []
+        var cursor = input.lower
+        while end < covered.count && covered[end].lower <= input.upper {
+            let prior = covered[end]
+            if prior.lower > cursor { gaps.append(Interval(cursor, prior.lower)) }
+            cursor = max(cursor, prior.upper)
+            end += 1
         }
-        var result: [Interval] = []
-        for next in sorted {
-            if let last = result.last, next.lower <= last.upper {
-                result[result.count - 1] = Interval(last.lower, max(last.upper, next.upper))
-            } else { result.append(next) }
-        }
-        return result
+        if cursor < input.upper { gaps.append(Interval(cursor, input.upper)) }
+        covered[first] = Interval(min(input.lower, covered[first].lower), max(cursor, input.upper))
+        if end > first + 1 { covered.removeSubrange((first + 1)..<end) }
+        return gaps
     }
 }

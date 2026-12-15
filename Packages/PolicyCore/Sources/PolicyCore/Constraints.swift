@@ -165,16 +165,37 @@ public enum IPv4ConstrainedPolicyCompiler {
         let intent = try IPv4PolicyCompiler.compile(policy, capabilities: capabilities, context: context, limits: limits)
         let requirements = constraints.infrastructure.sorted { $0.id < $1.id }
         var boundaries: Set<UInt64> = [0, UInt64(1) << 32]
-        let ranges = intent.effectiveRegions.map(\.cidr) + requirements.map(\.cidr) + prefixes.map(\.cidr)
-        for cidr in ranges {
-            let span = ConstraintSpan(cidr)
+        // Adjacent CIDRs with the same action AND origin are one decision.
+        // Their alignment boundaries cannot affect infrastructure or peer selection.
+        var previous: PolicyDecision?
+        for region in intent.effectiveRegions where previous != region.decision {
+            boundaries.insert(UInt64(region.cidr.networkAddress.rawValue))
+            previous = region.decision
+        }
+        for requirement in requirements {
+            let span = ConstraintSpan(requirement.cidr)
             boundaries.insert(span.lower); boundaries.insert(span.upper)
         }
+        for prefix in prefixes {
+            let span = ConstraintSpan(prefix.cidr)
+            boundaries.insert(span.lower); boundaries.insert(span.upper)
+        }
+        // Canonical IPv4 networks either nest or are disjoint. Starting broadest
+        // first at a shared address makes the last live prefix the longest match.
+        var nextPrefix = 0
+        var activePrefixes: [PeerPrefix] = [] // at most one per length, /0 ... /32
         let points = boundaries.sorted()
         var runs: [ConstraintRun] = []
         for index in 0..<(points.count - 1) {
             let span = ConstraintSpan(points[index], points[index + 1])
             let address = IPv4Address(rawValue: UInt32(span.lower))
+            while let last = activePrefixes.last, !last.cidr.contains(address) {
+                activePrefixes.removeLast()
+            }
+            while nextPrefix < prefixes.count, prefixes[nextPrefix].cidr.networkAddress == address {
+                activePrefixes.append(prefixes[nextPrefix])
+                nextPrefix += 1
+            }
             let original = intent.decision(for: address)
             // Membership and longest-prefix selection are constant within this span.
             let applicable = requirements.filter { $0.cidr.contains(address) }
@@ -197,7 +218,7 @@ public enum IPv4ConstrainedPolicyCompiler {
             }
             var peerID: String?
             if action == .vpn, capabilities.kind == .wireGuard {
-                peerID = prefixes.first(where: { $0.cidr.contains(address) })?.peerID
+                peerID = activePrefixes.last?.peerID
                 guard peerID != nil else {
                     let ruleID: String? = if case .rule(let id) = original.origin { id } else { nil }
                     throw PolicyCompilationError([.init(.peerUnreachableRange, "vpn_region_outside_allowed_ips",
@@ -318,11 +339,7 @@ public enum IPv4ConstrainedPolicyCompiler {
                 owners[prefix] = peer.id
             }
         }
-        return owners.map { PeerPrefix(cidr: $0.key, peerID: $0.value) }.sorted {
-            if $0.cidr.prefixLength != $1.cidr.prefixLength { return $0.cidr.prefixLength > $1.cidr.prefixLength }
-            if $0.cidr != $1.cidr { return $0.cidr < $1.cidr }
-            return $0.peerID < $1.peerID
-        }
+        return owners.map { PeerPrefix(cidr: $0.key, peerID: $0.value) }.sorted { $0.cidr < $1.cidr }
     }
 
     private static func validID(_ id: String) -> Bool {
