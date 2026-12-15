@@ -1,16 +1,11 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""Read-only WASCLONED neighbor-cache churn sampler.
-
-Samples the IPv4 routing table at a fixed cadence and records only *shapes*
-(flag strings, prefix lengths, per-run salted hashes of row destinations) so
-churn experiments (ADR-EX-INT-11 epoch exemption) can correlate observed
-add/remove events with Helper lease_terminal epoch_added/epoch_removed shapes
-without persisting raw LAN addresses. Never adds, deletes, or repairs routes.
+"""Read-only IPv4 table sampler. Keep row identity in memory for one interval.
+Persist only counts, classes and monotonic timestamps, never addresses or hashes.
+A failed read starts a gap, not a mass removal followed by a mass addition.
 """
 import argparse
 import collections
-import hashlib
 import json
 import os
 import re
@@ -21,37 +16,76 @@ import time
 def table_lines():
     try:
         result = subprocess.run(['/usr/sbin/netstat', '-rn', '-f', 'inet'],
-                                capture_output=True, text=True, timeout=5)
-        return result.stdout.splitlines() if result.returncode == 0 else []
-    except subprocess.TimeoutExpired:
-        return []
+                                capture_output=True, text=True, timeout=5,
+                                env={'LC_ALL': 'C', 'LANG': 'C', 'PATH': '/usr/bin:/bin:/usr/sbin:/sbin'})
+        return result.stdout.splitlines() if result.returncode == 0 else None
+    except (OSError, UnicodeError, subprocess.TimeoutExpired):
+        return None
 
 
 def rows_for(lines, interface):
-    """Return {salted_destination: flag_text} for rows bound to the interface."""
-    rows = {}
-    in_inet = False
-    for line in lines:
-        if line.startswith('Internet:'):
-            in_inet = True
-            continue
-        if line.startswith('Internet6:'):
-            in_inet = False
-            continue
-        if not in_inet:
-            continue
+    """Return semantic rows for one interface, or None if this sample is unusable."""
+    rows = set()
+    header = None
+    internet = False
+    count = 0
+    for line in lines or ():
         fields = line.split()
-        if len(fields) < 4 or fields[-1] != interface:
+        if not fields or fields == ['Routing', 'tables']:
             continue
-        destination, flags = fields[0], fields[2]
-        rows[destination] = flags
-    return rows
+        if fields == ['Internet:'] and not internet:
+            internet = True
+            continue
+        if fields[0] == 'Destination' and internet and header is None:
+            if fields not in (['Destination', 'Gateway', 'Flags', 'Netif', 'Expire'],
+                              ['Destination', 'Gateway', 'Flags', 'Refs', 'Use', 'Netif', 'Expire']):
+                return None
+            header = fields
+            netif = header.index('Netif')
+            continue
+        count += 1
+        if not header or count > 8192 or len(line) > 1024 or len(fields) not in (len(header)-1, len(header)):
+            return None
+        expiry = fields[-1] if len(fields) == len(header) else None
+        if expiry not in (None, '!') and not re.fullmatch('[0-9]+', expiry):
+            return None
+        if not all(re.fullmatch('[0-9]+', x) for x in fields[3:netif]):
+            return None
+        target, gateway, flags = fields[:3]
+        if not re.fullmatch('[UGHRDMmdCXLS12Wc3BbIiYrg]+', flags):
+            return None
+        if fields[netif] == interface:
+            rows.add((target, gateway, flags, expiry == '!'))
+    return rows or None
 
 
-def shape_of(destination, flags):
-    prefix = '/32' if destination.endswith('/32') else ('/other' if '/' in destination else '/host')
-    cloned = 'cloned' if ('W' in flags or 'UHLWI' in flags) else 'other'
-    return f'{cloned}{prefix}'
+def epoch_neighbor(row):
+    target, _, flags, _ = row
+    return flags in ('UHLWI', 'UHLWIi') and ('/' not in target or target.endswith('/32'))
+
+
+def shape_of(row):
+    target, _, flags, _ = row
+    prefix = '/32' if target.endswith('/32') else ('/other' if '/' in target else '/host')
+    return ('cloned' if 'W' in flags else 'other') + prefix
+
+
+def summary(previous, rows):
+    comparable = previous is not None and rows is not None
+    added = rows - previous if comparable else set()
+    removed = previous - rows if comparable else set()
+    return dict(schema=2, sample_state=('unavailable' if rows is None else
+                                       'delta' if comparable else 'baseline'),
+                rows_total=len(rows) if rows is not None else None,
+                cloned_rows=sum('W' in r[2] for r in rows) if rows is not None else None,
+                epoch_neighbor_rows=sum(map(epoch_neighbor, rows)) if rows is not None else None,
+                shapes=collections.Counter(map(shape_of, rows or ())),
+                added_count=len(added) if comparable else None,
+                removed_count=len(removed) if comparable else None,
+                epoch_neighbor_added=sum(map(epoch_neighbor, added)) if comparable else None,
+                epoch_neighbor_removed=sum(map(epoch_neighbor, removed)) if comparable else None,
+                churn_shapes=collections.Counter(map(shape_of, added | removed)) if comparable else None,
+                network_writes='NONE', raw_addresses='NOT_RECORDED')
 
 
 def main():
@@ -66,32 +100,23 @@ def main():
     if not 1 <= args.seconds <= 7200 or not 0.5 <= args.interval <= 60:
         parser.error('duration 1..7200 s, interval 0.5..60 s')
     fd = os.open(args.output, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    salt = os.urandom(16)
-    previous = {}
+    previous = None
+    deltas = gaps = 0
     start = time.monotonic()
     with os.fdopen(fd, 'w') as output:
         while time.monotonic() - start < args.seconds:
             begin = time.monotonic_ns()
             rows = rows_for(table_lines(), args.interface)
-            fingerprints = {hashlib.sha256(salt + d.encode()).hexdigest()[:16]: (d, f)
-                            for d, f in rows.items()}
-            shapes = collections.Counter(shape_of(d, f) for d, f in rows.items())
-            added = [fp for fp in fingerprints if fp not in previous]
-            removed = [fp for fp in previous if fp not in fingerprints]
-            churn_shapes = collections.Counter(
-                shape_of(fingerprints[fp][0], fingerprints[fp][1]) for fp in added + removed)
-            record = dict(sample_begin_ns=begin,
-                          sample_end_ns=time.monotonic_ns(),
-                          rows_total=len(rows),
-                          cloned_rows=sum(n for s, n in shapes.items() if s.startswith('cloned')),
-                          shapes=dict(shapes),
-                          added_count=len(added), removed_count=len(removed),
-                          churn_shapes=dict(churn_shapes),
-                          network_writes='NONE', raw_addresses='NOT_RECORDED')
+            record = summary(previous, rows)
+            record.update(sample_begin_ns=begin, sample_end_ns=time.monotonic_ns())
+            deltas += record['sample_state'] == 'delta'
+            gaps += record['sample_state'] == 'unavailable'
             output.write(json.dumps(record) + '\n'); output.flush()
-            previous = fingerprints
-            time.sleep(args.interval)
-    print('sampler_finished=true; network_writes=NONE; raw_addresses=NOT_RECORDED')
+            previous = rows
+            time.sleep(min(args.interval, max(0, start + args.seconds - time.monotonic())))
+    print(f'sampler_finished=true deltas={deltas} gaps={gaps} network_writes=NONE raw_addresses=NOT_RECORDED')
+    if gaps or not deltas:
+        raise SystemExit(2)
 
 
 if __name__ == '__main__':

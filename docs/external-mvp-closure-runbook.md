@@ -6,6 +6,8 @@
 
 ## 0. 共同前置（每次真机会话前核对）
 
+先按 [EX-INT-13 的只读步骤](evidence/ex-int-13-observation-parity.md#复测方法)确认观察能力。工具窗口一致仍需 Helper 自身通过新鲜预检。若拒绝 unsupportedTopology、出现不明差异或当前物理接口不明确，不进入写入实验。签名安装、改路由或系统扩展、真实断网和切换必须有现场授权、隔离测试机、独立恢复通道和可接受的中断窗口。不得改变第三方默认路由、强制策略或系统 DNS 来使样本通过。
+
 - 代码：本机 main 与远端一致（`git pull --ff-only`，构建前比对 sha256）。
 - 第三方 VPN（StrongVPN）在线；已知其 kill switch 使互联网 DIRECT 在 Flow 层 fail-closed——这是设计行为，不是缺陷。
 - 控制 App 构建（改代码后必做）：
@@ -23,11 +25,20 @@
 
 目标：制造 en0 克隆邻居行生灭，验证会话跨过 churn 存活，或终止时 route_shapes/epoch 差集精确对得上豁免形态。
 
-1. 🤖 起采样：`python3 tools/external/sample-neighbor-churn.py --interface en0 --output .local/en0-churn-runA.jsonl --seconds 3600 --interval 5`（只读，0600，不落原始地址）。
+1. 🤖 在当前预检已确认的物理接口上运行 `python3 tools/external/sample-neighbor-churn.py --interface "$PHYSICAL_IF" --output .local/churn-runA.jsonl --seconds 3600 --interval 5`。PHYSICAL_IF 取本次实际接口，输出须用新路径，权限 0600。schema 2 的 baseline 无差分，unavailable 中断序列，退出 2 表示有缺口或没有有效差分。核对 epoch_neighbor_added / epoch_neighbor_removed。仅有 cloned_rows 或无变化不足以证明豁免通过。
 2. 🤖 起 sustained 会话（单域名方案如 `DOMAIN ifconfig.me`）；每 60 秒记录 iface/target/control 三值（照 run2–run4 格式）。
 3. 👤 会话活跃期间制造 LAN churn：对其他 LAN 设备批量 ping/ARP 触发邻居行生灭；禁用/启用 Wi-Fi 更强但会闪断。**可能影响局域网连通性。**
 4. 判定：churn 期间会话存活、路由无漂移为最佳；若终止，GUI route_shapes 的 `epoch_added/epoch_removed`（上限 4 条+溢出计数）须与采样器 churn_shapes 对得上；fail-closed + 零残留算方向正确但豁免未证。
 5. 证据：采样 jsonl、Helper 统一日志、三值记录 → docs/evidence/ex-int-11-churn-stress.md。
+
+### A2　真实 DNS 轮换与撤销
+
+在隔离环境使用明确授权并可切换 A 记录的域名，另设不随轮换变化的静态目标和 VPN 对照。记录实际系统解析答案及确认窗口的离散计数，不把 DNS 管理后台的变更时刻当作客户端已刷新。保持第三方 VPN、认证及 DNS 设置不变。
+
+1. 经确认开始持续会话。对照初始双出口，按 A → B → A 切换到两个互不相邻的受控 IPv4 地址。每次等到系统解析确实改变且覆盖至少一个完整刷新周期，再检查本工具的新增、撤销和来源。缓存未更新时标为未触发。
+2. 覆盖超过 8 次累计替换，另用多记录和静态规则占用容量。记录截断提示、空位释放后补入、解析失败保持旧集合与恢复后的结果。任何时刻不得超过 8 个同时持有的条目。
+3. 中途切网与失联单独按 B/C 做，检查旧解析结果不能重新激活。停止后复核 owned=0、cleanup=none、noRecovery 和独立出口对照。归属不明保留 marker 并停止，不盲删。
+4. 两小时资源验收要覆盖重复轮换、规则应用和停止，记录 App、Helper、扩展及子进程 CPU、内存峰值和趋势、文件描述符、套接字与异常终止。仅保留脱敏汇总。
 
 ## 2. 实验 B：睡眠中途样本（route sustained）
 

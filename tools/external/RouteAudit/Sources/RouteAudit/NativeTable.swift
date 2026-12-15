@@ -1,0 +1,170 @@
+// SPDX-License-Identifier: MIT
+// Developer-only comparison reader. No privileged operations or cached topology.
+import Darwin
+import ExternalCore
+import Foundation
+import PolicyCore
+
+enum AuditError: String, Error {
+    case limits, read, frame, address, gateway, mask, flags, interface, duplicate, empty
+}
+
+struct NativeTable {
+    var rows: Set<ExternalRoute> = []
+    var hidden = 0
+    var compactMasks = 0
+
+    static func read() throws -> Self {
+        var mib: [Int32] = [CTL_NET, PF_ROUTE, 0, AF_INET, NET_RT_DUMP2, 0]
+        var count = 0
+        guard sysctl(&mib, 6, nil, &count, nil, 0) == 0 else { throw AuditError.read }
+        guard (1...ExternalRouteTable.maximumBytes).contains(count) else { throw AuditError.limits }
+        var bytes = Data(count: count)
+        let status = bytes.withUnsafeMutableBytes { sysctl(&mib, 6, $0.baseAddress, &count, nil, 0) }
+        guard status == 0, count <= bytes.count else { throw AuditError.read }
+        bytes.count = count
+        return try decode(bytes, now: time(nil)) { index in
+            var buffer = [CChar](repeating: 0, count: Int(IF_NAMESIZE))
+            guard if_indextoname(UInt32(index), &buffer) != nil else { return nil }
+            return String(decoding: buffer.prefix { $0 != 0 }.map(UInt8.init(bitPattern:)), as: UTF8.self)
+        }
+    }
+
+    static func decode(_ data: Data, now: time_t, interfaceName: (UInt16) -> String?) throws -> Self {
+        guard data.count <= ExternalRouteTable.maximumBytes, now > 0 else { throw AuditError.limits }
+        return try data.withUnsafeBytes { (bytes: UnsafeRawBufferPointer) in
+            var result = Self()
+            var names: [UInt16: String] = [:]
+            var cursor = 0
+            let size = MemoryLayout<rt_msghdr2>.size
+            while cursor < bytes.count {
+                guard result.rows.count + result.hidden < 8192 else { throw AuditError.limits }
+                guard bytes.count - cursor >= size else { throw AuditError.frame }
+                let h = bytes.loadUnaligned(fromByteOffset: cursor, as: rt_msghdr2.self)
+                let end = cursor + Int(h.rtm_msglen)
+                guard h.rtm_version == RTM_VERSION, h.rtm_type == RTM_GET2,
+                      h.rtm_msglen >= size, end <= bytes.count, h.rtm_index != 0,
+                      h.rtm_addrs & ~(RTA_DST | RTA_GATEWAY | RTA_NETMASK | RTA_IFA) == 0 else {
+                    throw AuditError.frame
+                }
+                cursor += size
+                var destination: UInt32?
+                var gateway: String?
+                var mask: UInt32?
+                for slot in 0..<RTAX_MAX where h.rtm_addrs & (1 << slot) != 0 {
+                    guard cursor < end else { throw AuditError.frame }
+                    let length = Int(bytes[cursor])
+                    let stride = max(4, (length + 3) & ~3)
+                    guard stride <= end - cursor else { throw AuditError.frame }
+                    let field = UnsafeRawBufferPointer(rebasing: bytes[cursor..<(cursor + length)])
+                    switch slot {
+                    case RTAX_DST: destination = try ipv4(field)
+                    case RTAX_GATEWAY: gateway = try nextHop(field)
+                    case RTAX_NETMASK:
+                        mask = try netmask(field)
+                        if length < MemoryLayout<sockaddr_in>.size { result.compactMasks += 1 }
+                    case RTAX_IFA: _ = try ipv4(field)
+                    default: throw AuditError.frame
+                    }
+                    cursor += stride
+                }
+                guard cursor == end, let destination, let gateway else { throw AuditError.frame }
+                let bits: Int
+                if h.rtm_flags & RTF_HOST != 0 {
+                    guard mask == nil || mask == UInt32.max else { throw AuditError.mask }
+                    bits = 32
+                } else {
+                    guard let mask, destination & mask == destination else { throw AuditError.mask }
+                    bits = mask.nonzeroBitCount
+                }
+                let flags = try displayFlags(h.rtm_flags)
+                if gateway.utf8.count(where: { $0 == 46 }) == 5,
+                   flags != "UHLWI" && flags != "UHLWIi" && flags != "UHLWbI" {
+                    throw AuditError.gateway
+                }
+                // The existing fixed netstat command does not request -a. Keep
+                // this presentation filter distinct from the epoch comparator.
+                if h.rtm_flags & RTF_WASCLONED != 0 && h.rtm_parentflags & RTF_PRCLONING != 0 {
+                    result.hidden += 1
+                    continue
+                }
+                guard let name = names[h.rtm_index] ?? interfaceName(h.rtm_index),
+                      (1...Int(IF_NAMESIZE)-1).contains(name.utf8.count),
+                      name.utf8.allSatisfy({ (48...57).contains($0) || (65...90).contains($0) ||
+                                            (97...122).contains($0) || $0 == 45 || $0 == 95 }) else {
+                    throw AuditError.interface
+                }
+                names[h.rtm_index] = name
+                let expiry = h.rtm_rmx.rmx_expire
+                let cidr = try IPv4CIDR(address: IPv4Address(rawValue: destination), prefixLength: bits)
+                let row = ExternalRoute(destination: cidr, gateway: gateway, interface: name, flags: flags,
+                                        isExpired: expiry != 0 && time_t(expiry) <= now)
+                guard result.rows.insert(row).inserted else { throw AuditError.duplicate }
+            }
+            guard !result.rows.isEmpty else { throw AuditError.empty }
+            return result
+        }
+    }
+
+    private static func ipv4(_ field: UnsafeRawBufferPointer) throws -> UInt32 {
+        guard field.count == MemoryLayout<sockaddr_in>.size, field[1] == AF_INET else { throw AuditError.address }
+        return UInt32(bigEndian: field.loadUnaligned(as: sockaddr_in.self).sin_addr.s_addr)
+    }
+
+    private static func netmask(_ field: UnsafeRawBufferPointer) throws -> UInt32 {
+        // Darwin radix masks can omit trailing zero bytes. The bytes preceding
+        // sin_addr are opaque, including the byte in the family position.
+        if field.isEmpty { return 0 }
+        guard let start = MemoryLayout<sockaddr_in>.offset(of: \.sin_addr),
+              field.count > start, field.count <= MemoryLayout<sockaddr_in>.size else { throw AuditError.mask }
+        var mask: UInt32 = 0
+        for i in 0..<4 {
+            mask <<= 8
+            if start + i < field.count { mask |= UInt32(field[start + i]) }
+        }
+        let zeros = ~mask
+        guard zeros & (zeros &+ 1) == 0 else { throw AuditError.mask }
+        return mask
+    }
+
+    private static func nextHop(_ field: UnsafeRawBufferPointer) throws -> String {
+        guard field.count >= 2 else { throw AuditError.gateway }
+        if field[1] == AF_INET { return IPv4Address(rawValue: try ipv4(field)).description }
+        guard field[1] == AF_LINK, let start = MemoryLayout<sockaddr_dl>.offset(of: \.sdl_data),
+              start >= 8, field.count >= start else { throw AuditError.gateway }
+        let index = field.loadUnaligned(fromByteOffset: 2, as: UInt16.self)
+        let nameSize = Int(field[5]), addressSize = Int(field[6])
+        guard field[7] == 0, index > 0, start + nameSize + addressSize <= field.count else { throw AuditError.gateway }
+        if addressSize == 0 && nameSize == 0 { return "link#\(index)" }
+        guard addressSize == 6, nameSize == 0 else { throw AuditError.gateway }
+        let separator: String
+        switch Int32(field[4]) {
+        case IFT_ETHER: separator = ":"
+        case IFT_BRIDGE: separator = "."
+        default: throw AuditError.gateway
+        }
+        return field[start..<(start + addressSize)].map { String($0, radix: 16) }.joined(separator: separator)
+    }
+
+    // Render the established ExternalRouteTable alphabet in numeric-table order.
+    // RTF_LOCAL is implicit in this presentation. Never truncate flags or
+    // silently accept unknown bits, even when a failed sample would be cheaper.
+    private static let symbols: [(Int32, Character)] = [
+        (RTF_UP,"U"), (RTF_GATEWAY,"G"), (RTF_HOST,"H"), (RTF_REJECT,"R"),
+        (RTF_DYNAMIC,"D"), (RTF_MODIFIED,"M"), (RTF_MULTICAST,"m"), (RTF_DONE,"d"),
+        (RTF_CLONING,"C"), (RTF_XRESOLVE,"X"), (RTF_LLINFO,"L"), (RTF_STATIC,"S"),
+        (RTF_PROTO1,"1"), (RTF_PROTO2,"2"), (RTF_WASCLONED,"W"), (RTF_PRCLONING,"c"),
+        (RTF_PROTO3,"3"), (RTF_BLACKHOLE,"B"), (RTF_BROADCAST,"b"), (RTF_IFSCOPE,"I"),
+        (RTF_IFREF,"i"), (RTF_PROXY,"Y"), (RTF_ROUTER,"r"), (RTF_GLOBAL,"g")
+    ]
+    private static func displayFlags(_ flags: Int32) throws -> String {
+        var remaining = flags & ~RTF_LOCAL
+        var text = ""
+        for (bit, symbol) in symbols where remaining & bit != 0 {
+            text.append(symbol)
+            remaining &= ~bit
+        }
+        guard remaining == 0, (1...10).contains(text.utf8.count) else { throw AuditError.flags }
+        return text
+    }
+}
