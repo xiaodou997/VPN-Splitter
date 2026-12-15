@@ -53,8 +53,7 @@ def build_project():
                 settings.update({'EXECUTABLE_NAME':'VPNPacketTunnel','WRAPPER_EXTENSION':'systemextension','ENABLE_APP_SANDBOX':'YES'})
             else:
                 settings['ENABLE_APP_SANDBOX']='NO'
-            if name=='DeveloperID':
-                settings['PROVISIONING_PROFILE_SPECIFIER']='$(VPN_APP_PROFILE_SPECIFIER)' if role=='app' else '$(VPN_EXTENSION_PROFILE_SPECIFIER)'
+            settings['PROVISIONING_PROFILE_SPECIFIER']='$(VPN_APP_PROFILE_SPECIFIER)' if role=='app' else '$(VPN_EXTENSION_PROFILE_SPECIFIER)'
             configs.append(add(role+'.'+name,isa='XCBuildConfiguration',baseConfigurationReference=config_files[name],buildSettings=settings,name=name))
         configlist=add(role+'.configs',isa='XCConfigurationList',buildConfigurations=configs,defaultConfigurationIsVisible='0',defaultConfigurationName='Debug')
         phases=[sources,frameworks]

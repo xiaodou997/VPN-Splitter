@@ -55,6 +55,9 @@ def main() -> int:
                 "SYMROOT=" + str(run / "Products"), "OBJROOT=" + str(run / "Intermediates"),
                 "CODE_SIGN_INJECT_BASE_ENTITLEMENTS=NO", "build"]
             if not args.sign: arguments += ["CODE_SIGNING_ALLOWED=NO", "CODE_SIGNING_REQUIRED=NO"]
+            else: arguments += ["CODE_SIGN_STYLE=Manual",
+                "VPN_APP_PROFILE_SPECIFIER=VPNSplitter App Dev Manual",
+                "VPN_EXTENSION_PROFILE_SPECIFIER=VPNSplitter Ext Dev Manual"]
             commands.run(arguments, timeout=1200)
             app = run / "Products/Release/VPN-Splitter.app"
             extensions = list((app / "Contents/Library/SystemExtensions").glob("*.systemextension"))
