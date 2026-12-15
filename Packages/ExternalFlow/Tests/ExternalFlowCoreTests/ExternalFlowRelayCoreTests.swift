@@ -30,6 +30,7 @@ private final class FakePipe: ExternalFlowPipe, @unchecked Sendable {
         var written: [Data] = []
         var writeClosed = false
         var closed = false
+        var closes = 0
         var writeError: (any Error)?
     }
     private let state: LockedBox<State>
@@ -37,6 +38,8 @@ private final class FakePipe: ExternalFlowPipe, @unchecked Sendable {
     init(_ script: [Step]) { state = LockedBox(State(script: script)) }
 
     var written: [Data] { state.withLock { $0.written } }
+    var pending: Bool { state.withLock { !$0.waiters.isEmpty } }
+    var closes: Int { state.withLock { $0.closes } }
     var writeClosed: Bool { state.withLock { $0.writeClosed } }
     var closed: Bool { state.withLock { $0.closed } }
     var writeError: (any Error)? {
@@ -60,31 +63,26 @@ private final class FakePipe: ExternalFlowPipe, @unchecked Sendable {
     }
 
     func readChunk(maxBytes: Int) async throws -> Data? {
-        try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { continuation in
-                enum Action { case resume(Data?), fail, park }
-                let action = state.withLock { s -> Action in
-                    if s.closed { return .resume(nil) }
-                    if !s.script.isEmpty {
-                        switch s.script.removeFirst() {
-                        case .data(let data): return .resume(data)
-                        case .eof: return .resume(nil)
-                        case .fail: return .fail
-                        }
+        // As with an NE/NW callback, cancellation of the Swift task alone
+        // cannot resume this continuation. The owner has to close the pipe.
+        try await withCheckedThrowingContinuation { continuation in
+            enum Action { case resume(Data?), fail, park }
+            let action = state.withLock { s -> Action in
+                if s.closed { return .resume(nil) }
+                if !s.script.isEmpty {
+                    switch s.script.removeFirst() {
+                    case .data(let data): return .resume(data)
+                    case .eof: return .resume(nil)
+                    case .fail: return .fail
                     }
-                    s.waiters.append(continuation); return .park
                 }
-                switch action {
-                case .resume(let data): continuation.resume(returning: data)
-                case .fail: continuation.resume(throwing: FakeFailure())
-                case .park: break
-                }
+                s.waiters.append(continuation); return .park
             }
-        } onCancel: {
-            let pending = state.withLock { s -> [CheckedContinuation<Data?, Error>] in
-                let pending = s.waiters; s.waiters.removeAll(); return pending
+            switch action {
+            case .resume(let data): continuation.resume(returning: data)
+            case .fail: continuation.resume(throwing: FakeFailure())
+            case .park: break
             }
-            for waiter in pending { waiter.resume(throwing: CancellationError()) }
         }
     }
     func writeChunk(_ data: Data) async throws {
@@ -97,6 +95,7 @@ private final class FakePipe: ExternalFlowPipe, @unchecked Sendable {
     func closeWrite() async { state.withLock { $0.writeClosed = true } }
     func close() async {
         let pending = state.withLock { s -> [CheckedContinuation<Data?, Error>] in
+            s.closes += 1
             s.closed = true
             let pending = s.waiters; s.waiters.removeAll(); return pending
         }
@@ -105,12 +104,22 @@ private final class FakePipe: ExternalFlowPipe, @unchecked Sendable {
 }
 
 final class ExternalFlowRelayCoreTests: XCTestCase {
+    /// Bound failures even if the relay waits for callbacks before closing.
+    private func boundedRun(_ relay: ExternalFlowRelay) async -> ExternalFlowRelayOutcome {
+        let rescue = Task {
+            try await Task.sleep(for: .seconds(2))
+            await relay.cancel()
+        }
+        defer { rescue.cancel() }
+        return await relay.run()
+    }
+
     func testBidirectionalCopyCompletes() async {
         let local = FakePipe([.data(Data("GET / HTTP/1.1\r\n\r\n".utf8)), .eof])
         let remote = FakePipe([.data(Data("HTTP/1.1 200 OK\r\n\r\n".utf8)), .eof])
         let relay = ExternalFlowRelay(local: local, remote: remote,
                                       limits: .init(maxConcurrent: 1, chunkBytes: 1024, idleTimeout: 30))
-        let outcome = await relay.run()
+        let outcome = await boundedRun(relay)
         XCTAssertEqual(outcome, .completed)
         XCTAssertEqual(remote.written, [Data("GET / HTTP/1.1\r\n\r\n".utf8)])
         XCTAssertEqual(local.written, [Data("HTTP/1.1 200 OK\r\n\r\n".utf8)])
@@ -123,7 +132,7 @@ final class ExternalFlowRelayCoreTests: XCTestCase {
         let remote = FakePipe([.data(Data("x".utf8))])
         let relay = ExternalFlowRelay(local: local, remote: remote,
                                       limits: .init(maxConcurrent: 1, chunkBytes: 1024, idleTimeout: 30))
-        let outcome = await relay.run()
+        let outcome = await boundedRun(relay)
         XCTAssertEqual(outcome, .failed)
         XCTAssertTrue(local.closed); XCTAssertTrue(remote.closed)
     }
@@ -134,7 +143,7 @@ final class ExternalFlowRelayCoreTests: XCTestCase {
         remote.writeError = ExternalFlowRelayRegistry.AdmitError.limitReached
         let relay = ExternalFlowRelay(local: local, remote: remote,
                                       limits: .init(maxConcurrent: 1, chunkBytes: 1024, idleTimeout: 30))
-        let outcome = await relay.run()
+        let outcome = await boundedRun(relay)
         XCTAssertEqual(outcome, .failed)
         XCTAssertTrue(local.closed); XCTAssertTrue(remote.closed)
     }
@@ -152,12 +161,54 @@ final class ExternalFlowRelayCoreTests: XCTestCase {
         XCTAssertTrue(local.closed); XCTAssertTrue(remote.closed)
     }
 
+    func testParentCancellationWhileBothCallbacksArePending() async {
+        let local = FakePipe([]), remote = FakePipe([])
+        let relay = ExternalFlowRelay(local: local, remote: remote)
+        let run = Task { await relay.run() }
+        let deadline = ContinuousClock.now + .seconds(1)
+        while (!local.pending || !remote.pending) && ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(1))
+        }
+        XCTAssertTrue(local.pending && remote.pending)
+        run.cancel()
+        let rescue = Task {
+            try await Task.sleep(for: .seconds(2))
+            XCTFail("Parent cancellation did not unblock pending callbacks")
+            await relay.cancel()
+        }
+        defer { rescue.cancel() }
+        let result = await run.value
+        XCTAssertEqual(result, .cancelled)
+        await relay.cancel()
+        XCTAssertEqual(local.closes, 1)
+        XCTAssertEqual(remote.closes, 1)
+    }
+
+    func testHalfCloseAllowsDelayedReverseData() async {
+        let local = FakePipe([.eof]), remote = FakePipe([])
+        let relay = ExternalFlowRelay(local: local, remote: remote)
+        let run = Task { await relay.run() }
+        let deadline = ContinuousClock.now + .seconds(1)
+        while !remote.writeClosed && ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(1))
+        }
+        XCTAssertTrue(remote.writeClosed)
+        XCTAssertFalse(remote.closed)
+        remote.push(Data([7, 8]))
+        remote.finishReads()
+        let result = await run.value
+        XCTAssertEqual(result, .completed)
+        XCTAssertEqual(local.written, [Data([7, 8])])
+        XCTAssertEqual(local.closes, 1)
+        XCTAssertEqual(remote.closes, 1)
+    }
+
     func testIdleTimeoutFails() async {
         let local = FakePipe([])
         let remote = FakePipe([])
         let relay = ExternalFlowRelay(local: local, remote: remote,
                                       limits: .init(maxConcurrent: 1, chunkBytes: 1024, idleTimeout: 0.2))
-        let outcome = await relay.run()
+        let outcome = await boundedRun(relay)
         XCTAssertEqual(outcome, .failed)
         XCTAssertTrue(local.closed); XCTAssertTrue(remote.closed)
     }

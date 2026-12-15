@@ -39,6 +39,7 @@ public actor ExternalFlowRelay {
     private let limits: ExternalFlowRelayLimits
     private var lastActivity: ContinuousClock.Instant
     private var cancelRequested = false
+    private var closeStarted = false
 
     public init(local: any ExternalFlowPipe, remote: any ExternalFlowPipe,
                 limits: ExternalFlowRelayLimits = .default) {
@@ -65,25 +66,35 @@ public actor ExternalFlowRelay {
                 case .direction(let directionHealthy):
                     directions += 1
                     if !directionHealthy { healthy = false }
-                    if directions == 2 || !healthy { group.cancelAll() }
                 case .watchdog(let watchdogHealthy):
-                    if !watchdogHealthy { healthy = false; group.cancelAll() }
+                    if !watchdogHealthy { healthy = false }
+                }
+                if directions == 2 || !healthy || cancelRequested || Task.isCancelled {
+                    group.cancelAll()
+                    // NE/NW completions may need close() before the other copy
+                    // can return. Waiting for the group first can deadlock.
+                    await closePipes()
+                    break
                 }
             }
             return healthy
         }
-        await local.close()
-        await remote.close()
-        if cancelRequested { return .cancelled }
+        if cancelRequested || Task.isCancelled { return .cancelled }
         return healthy ? .completed : .failed
     }
 
     /// Unblocks in-flight reads by closing both pipes; `run()` then returns
     /// `.cancelled`. Safe to call more than once.
-    public func cancel() {
-        guard !cancelRequested else { return }
+    public func cancel() async {
         cancelRequested = true
-        Task { await local.close(); await remote.close() }
+        await closePipes()
+    }
+
+    private func closePipes() async {
+        guard !closeStarted else { return }
+        closeStarted = true
+        await local.close()
+        await remote.close()
     }
 
     private func noteActivity() { lastActivity = .now }
@@ -95,9 +106,11 @@ public actor ExternalFlowRelay {
                 try Task.checkCancellation()
                 if cancelRequested { return false }
                 guard let chunk = try await source.readChunk(maxBytes: limits.chunkBytes) else {
+                    guard !closeStarted, !Task.isCancelled else { return false }
                     await sink.closeWrite()
                     return true
                 }
+                guard !closeStarted else { return false }
                 noteActivity()
                 try Task.checkCancellation()
                 try await sink.writeChunk(chunk)
