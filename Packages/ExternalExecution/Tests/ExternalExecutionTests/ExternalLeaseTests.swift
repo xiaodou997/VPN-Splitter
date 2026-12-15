@@ -10,13 +10,14 @@ import Darwin
 import Glibc
 #endif
 
-private func snapshot(rows: Set<ExternalRoute>? = nil, dns: String = "10.8.0.53", gateway: String = "192.0.2.1") throws -> ExternalObservation {
+private func snapshot(rows: Set<ExternalRoute>? = nil, dns: String = "10.8.0.53", gateway: String = "192.0.2.1",
+                      capturedAt: TimeInterval = 100) throws -> ExternalObservation {
     let routes = try rows ?? Set([
         ExternalRoute(destination: IPv4CIDR("0.0.0.0/0"), gateway: gateway, interface: "en7", flags: "UGSc"),
         ExternalRoute(destination: IPv4CIDR("192.0.2.0/24"), gateway: "link#2", interface: "en7", flags: "UCS"),
         ExternalRoute(destination: IPv4CIDR("0.0.0.0/1"), gateway: "10.8.0.1", interface: "utun42", flags: "UGSc"),
         ExternalRoute(destination: IPv4CIDR("128.0.0.0/1"), gateway: "10.8.0.1", interface: "utun42", flags: "UGSc")])
-    return try ExternalObservation(capturedAtUptime: 100, interfaces: [
+    return try ExternalObservation(capturedAtUptime: capturedAt, interfaces: [
         .init(name: "en7", isUp: true, isTunnelCandidate: false, addresses: [IPv4Address("192.0.2.5")]),
         .init(name: "utun42", isUp: true, isTunnelCandidate: true, addresses: [IPv4Address("10.8.0.2")])],
         physicalPaths: [.init(service: "service-a", interface: "en7", gateway: IPv4Address(gateway), networks: [IPv4CIDR("192.0.2.0/24")])],
@@ -33,6 +34,8 @@ private final class Clock { var now = 11.0; var cancelled = false }
 private final class Driver: ExternalRouteOperating {
     var rows: Set<ExternalRoute>
     var dns = "10.8.0.53"
+    var capturedAt: TimeInterval = 100
+    var gateway = "192.0.2.1"
     var live: Set<UInt64> = []
     var receipts: [UInt64: ExternalLeaseRoute] = [:]
     var adds: [ExternalLeaseRoute] = []; var removes: [UInt64] = []
@@ -48,7 +51,7 @@ private final class Driver: ExternalRouteOperating {
         observeCount += 1
         if let error = nextObservationError { nextObservationError = nil; throw error }
         if observationFailure { throw ExternalLeaseFailure.observationFailed }
-        return try snapshot(rows: rows, dns: dns)
+        return try snapshot(rows: rows, dns: dns, gateway: gateway, capturedAt: capturedAt)
     }
     func drainEvents() -> Bool { !eventFailure }
     func owns(_ token: UInt64) -> Bool { live.contains(token) }
@@ -230,6 +233,23 @@ final class ExternalLeaseTests: XCTestCase {
         XCTAssertEqual(transaction.ownedCount, 1)
         XCTAssertEqual(journal.finished, 0)
     }
+    func testBridgeNeighborReplacingAnOwnedRowCannotGrantDeletion() throws {
+        let d = try Driver(), j = Journal(), p = try plan()
+        let t = session(p, d, j)
+        t.start(consent: true)
+        let replacement = try XCTUnwrap(ExternalRouteTable.parse(Data(
+            "Internet:\nDestination Gateway Flags Netif Expire\n198.51.100.4 a.b.c.d.e.f UHLWI en7 90\n".utf8
+        )).first)
+        d.rows.remove(row(p.additions[0]))
+        d.rows.insert(replacement)
+        t.poll()
+        XCTAssertEqual(t.state, .recoveryRequired)
+        XCTAssertEqual(t.failure, .readbackFailed)
+        XCTAssertTrue(d.removes.isEmpty)
+        XCTAssertTrue(d.rows.contains(replacement))
+        XCTAssertEqual(j.finished, 0)
+    }
+
     func testExistingDirectRoutesAreNeverClaimedOrDeleted() throws {
         let single = try plan().additions[0]
         let baseline = try snapshot(rows: snapshot().routes.union([row(single)]))
@@ -401,6 +421,99 @@ final class ExternalLeaseRefreshTests: XCTestCase {
         let ips = try hosts.map(IPv4Address.init)
         return try ExternalDomainResolver.expand(domains: [.init(name: "test.example", suffixApex: false)],
                                                   budget: 8, resolve: { _ in ips })
+    }
+
+    /// Virtual time, synthetic answers and in-memory receipts. Does not measure
+    /// real two-hour resource usage, XPC timing or the system DNS resolver.
+    func testVirtualTwoHoursOfNeighborChurnAndRepeatedDNSRotation() throws {
+        let d = try Driver(), j = Journal(), clock = Clock()
+        let baseline = d.rows
+        let fixed = "198.51.100.40"
+        let a = ["203.0.113.1", "203.0.113.3"]
+        let b = ["203.0.113.5", "203.0.113.7"]
+        let initial = try answers(a)
+        let p = try ExternalLeasePlan.prepare(rules: ([fixed] + a).joined(separator: "\n"),
+                                              observation: snapshot(), uptime: 101, clock: 10, controlledLifetime: true)
+        let t = ExternalLeaseTransaction(plan: p, driver: d, journal: j, now: { clock.now },
+                                         uptime: { 90 + clock.now }, refreshableDestinations: initial.destinations)
+        let cloned = ExternalRoute(destination: try IPv4CIDR("192.0.2.9/32"), gateway: "1:2:3:4:5:6",
+                                   interface: "en7", flags: "UHLWIi")
+        t.start(consent: true)
+        var timer = ExternalDomainRefresh(startedAt: clock.now)
+        var active = a, cycles = 0, failures = 0
+        for tick in 1...14_400 {
+            clock.now += 0.5
+            d.capturedAt = clock.now + 90
+            if tick.isMultiple(of: 2) { d.rows.remove(cloned) } else { d.rows.insert(cloned) }
+            t.poll()
+            guard t.state == .active else { return XCTFail("Unexpected close at tick \(tick)") }
+            guard timer.begin(at: clock.now) else { continue }
+            cycles += 1
+            XCTAssertTrue(timer.finish(at: clock.now))
+            if cycles.isMultiple(of: 10) {
+                failures += 1
+                t.refreshResolved(nil)
+            } else {
+                active = active == a ? b : a
+                t.refreshResolved(try answers(active))
+            }
+            let expected = try Set(([fixed] + active).map { row(try route($0 + "/32")) })
+            XCTAssertEqual(d.rows, baseline.union(expected))
+            XCTAssertEqual(t.ownedCount, 3)
+            XCTAssertEqual(d.live.count, 3)
+            XCTAssertEqual(j.finished, 0)
+        }
+        XCTAssertEqual(cycles, 120)
+        XCTAssertEqual(failures, 12)
+        XCTAssertEqual(j.amends.count, 108)
+        XCTAssertEqual(d.adds.count, 219)
+        t.stop()
+        XCTAssertEqual(t.state, .closed)
+        XCTAssertEqual(t.postObservation, .unchanged)
+        XCTAssertEqual(j.finished, 1)
+        XCTAssertEqual(d.rows, baseline)
+        XCTAssertEqual(d.removes.count, d.adds.count)
+        XCTAssertTrue(d.live.isEmpty)
+    }
+
+    func testNetworkSwitchAndCancellationFenceLateDNSCompletion() throws {
+        for cancel in [false, true] {
+            let d = try Driver(), j = Journal(), clock = Clock()
+            let baseline = d.rows
+            let t = try sustained("198.51.100.4\n203.0.113.1\n203.0.113.3", ["198.51.100.4/32"], d, j, clock)
+            t.start(consent: true)
+            var timer = ExternalDomainRefresh(startedAt: clock.now)
+            clock.now += 60
+            XCTAssertTrue(timer.begin(at: clock.now))
+            if cancel { clock.cancelled = true } else { d.gateway = "192.0.2.254" }
+            t.poll()
+            XCTAssertTrue(timer.finish(at: clock.now + 1))
+            t.refreshResolved(try answers(["198.51.100.6"]))
+            t.poll()
+            t.stop()
+            XCTAssertEqual(t.state, .closed)
+            XCTAssertEqual(t.failure, cancel ? .cancelled : .networkChanged)
+            XCTAssertEqual(t.ownedCount, 0)
+            XCTAssertEqual(d.adds.count, 3)
+            XCTAssertEqual(d.removes, [3, 2, 1])
+            XCTAssertEqual(d.rows, baseline)
+            XCTAssertTrue(j.amends.isEmpty)
+            XCTAssertEqual(j.finished, 1)
+        }
+    }
+
+    func testTopologyChangeBetweenRefreshDeleteAndAddPreventsNewWrite() throws {
+        let d = try Driver(), j = Journal()
+        let t = try sustained("198.51.100.4\n203.0.113.9", ["198.51.100.4/32"], d, j)
+        t.start(consent: true)
+        d.afterRemove = { [weak d] in d?.gateway = "192.0.2.254" }
+        t.refreshResolved(try answers(["198.51.100.6"]))
+        XCTAssertEqual(t.state, .closed)
+        XCTAssertEqual(t.failure, .networkChanged)
+        XCTAssertEqual(d.adds.count, 2)
+        XCTAssertEqual(d.removes, [1, 2])
+        XCTAssertEqual(t.ownedCount, 0)
+        XCTAssertEqual(j.finished, 1)
     }
 
     func testFailedResolutionKeepsCoverageButMalformedResultCannotWrite() throws {

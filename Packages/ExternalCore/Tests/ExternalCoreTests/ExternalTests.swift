@@ -141,6 +141,30 @@ final class ExternalTests: XCTestCase {
         let expected = try routes("203.0.113.7 192.168.50.1 UGHS en7 999")
         XCTAssertEqual(try ExternalRouteTable.parse(Data(old.utf8)), expected)
     }
+    func testBridgeNeighborKeepsRawAddressAndStillBlocksOverlappingProposal() throws {
+        let link = "a.1.2.3.fe.ff"
+        for flags in ["UHLWI", "UHLWIi", "UHLWbI"] {
+            let record = "203.0.113.7 \(link) \(flags) bridge7 42"
+            let parsed = try XCTUnwrap(routes(record).first)
+            XCTAssertEqual(parsed.gateway, link)
+            XCTAssertTrue(parsed.scoped)
+            XCTAssertFalse(parsed.isConnectedLANEvidence)
+            XCTAssertThrowsError(try IPv4Address(parsed.gateway))
+            rejects(.scopedRouteConflict) { _ = try preview(snapshot: snapshot(base + "\n" + record)) }
+        }
+    }
+
+    func testDottedLinkFormatNeverOpensUnknownOrGatewayRows() throws {
+        for flags in ["UGHS2", "UGHS", "UCS", "UH", "UHLW", "UHLWIir", "UHLWIS"] {
+            rejects(.malformedRoutes) { _ = try routes(base + "\n203.0.113.7 a.b.c.d.e.f \(flags) bridge7") }
+        }
+        for bad in ["1.2.3.4.5", "1.2.3.4.5.6.7", "a.b.c.d.e.fff", "a.b.c.d.+1.2",
+                    "a.b.g.d.e.f", "a.b..d.e.f", "a:b.c.d.e.f"] {
+            rejects(.malformedRoutes) { _ = try routes(base + "\n203.0.113.7 \(bad) UHLWI bridge7") }
+        }
+        rejects(.malformedRoutes) { _ = try routes("203.0.113.0/24 a.b.c.d.e.f UHLWI bridge7") }
+    }
+
     func testParserUnknownRowsFlagsGatewayAndHeadersFailClosed() throws {
         for row in ["203.0.113.7 evil.invalid UGHS en7", "0/1 10.20.0.1 UG? utun42", "198.51.100.7/24 10.20.0.1 UGS utun42", "garbage", "Internet6:"] {
             rejects(.malformedRoutes) { _ = try routes(base + "\n" + row) }

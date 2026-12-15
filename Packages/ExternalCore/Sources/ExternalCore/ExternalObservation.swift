@@ -66,7 +66,8 @@ public struct ExternalRoute: Hashable, Sendable {
     /// authority. The planner must also match the observed interface, exact LAN
     /// prefix, current local address and an on-link, non-local unicast router.
     internal var isConnectedLANEvidence: Bool {
-        if usable { return !flags.contains("G") }
+        // A live neighbour is not proof of a connected LAN parent either.
+        if usable { return !flags.contains { "GHLW".contains($0) } }
         // XNU arp_rtrequest initializes RTF_CLONING/AF_LINK parent metrics to the
         // current time. A printed "!" therefore does not invalidate that parent.
         // Do not extend this exception to host neighbors, IP gateways, unknown
@@ -179,7 +180,7 @@ public enum ExternalRouteTable {
                 field = .flags
                 guard !fields[2].isEmpty, fields[2].allSatisfy(knownFlags.contains) else { throw ExternalError.malformedRoutes }
                 field = .gateway
-                guard validGateway(fields[1]) else { throw ExternalError.malformedRoutes }
+                guard validGateway(fields[1], flags: fields[2]) else { throw ExternalError.malformedRoutes }
                 if interfaceIndex > 3 {
                     field = .counters
                     guard fields[3..<interfaceIndex].allSatisfy(isASCIIDecimal) else { throw ExternalError.malformedRoutes }
@@ -205,10 +206,20 @@ public enum ExternalRouteTable {
     private static func isASCIIDecimal(_ text: String) -> Bool {
         !text.isEmpty && text.utf8.allSatisfy { (48...57).contains($0) }
     }
-    private static func validGateway(_ text: String) -> Bool {
+    private static func validGateway(_ text: String, flags: String) -> Bool {
         if (try? IPv4Address(text)) != nil { return true }
         if text.hasPrefix("link#"), let index = UInt32(text.dropFirst(5)) {
             return index > 0 && text == "link#" + String(index)
+        }
+        // A bridge can display a six-byte link address with dots. Restrict
+        // this spelling to observed scoped LLINFO clones. Preserve the raw key.
+        if text.contains(".") {
+            guard flags == "UHLWI" || flags == "UHLWIi" || flags == "UHLWbI",
+                  (11...17).contains(text.utf8.count) else { return false }
+            let parts = text.utf8.split(separator: 46, omittingEmptySubsequences: false)
+            return parts.count == 6 && parts.allSatisfy {
+                (1...2).contains($0.count) && $0.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
+            }
         }
         // Numeric link-layer addresses, including unpadded octets, are not IP gateways.
         let octets = text.split(separator: ":", omittingEmptySubsequences: false)

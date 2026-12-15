@@ -225,6 +225,26 @@ final class ExternalControlTests: XCTestCase, @unchecked Sendable {
         let retained = await host.keepsActiveChannel(peer)
         XCTAssertFalse(retained)
     }
+    func testSustainedSleepGapCannotBeRenewedByFirstWakeHeartbeat() async {
+        for timerFirst in [true, false] {
+            let world = World(), peer = ExternalControlPeer(uid: 501)
+            let host = ExternalControlService(allowApply: true, sustained: true,
+                now: { world.now() }, authorize: { world.authorized($0) }, factory: { _, _ in Lease(world) })
+            let (request, proposal) = await prepared(host, peer)
+            let start = await host.handle(sequenced(apply(request, proposal), peer), peer: peer)
+            XCTAssertEqual(start.result.state, .active)
+            world.advance(300)
+            if timerFirst { await host.tick() }
+            let first = await host.handle(sequenced(.init(.status, instance: host.instance), peer), peer: peer)
+            await host.tick()
+            XCTAssertNotEqual(first.result.state, .active)
+            XCTAssertTrue(peer.cancellation.isCancelled)
+            XCTAssertEqual(world.count("monitor"), 0)
+            XCTAssertEqual(world.count("start"), 1)
+            XCTAssertEqual(world.count("stop"), 1)
+        }
+    }
+
     func testSustainedStopHasBoundedTerminalDeliveryGrace() async {
         let world = World()
         let host = ExternalControlService(allowApply: true, sustained: true,
