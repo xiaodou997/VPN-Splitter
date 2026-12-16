@@ -34,7 +34,7 @@ def swift_arguments(root: Path, run: Path, sdk: str, helper: bool, trial: bool, 
     arguments = ['/usr/bin/xcrun', 'swift', 'build', '--package-path',
                  str(root / 'Packages' / ('ExternalExecution' if helper else 'ExternalCore')),
                  '--scratch-path', str(run / ('helper-build' if helper else 'app-build')),
-                 '--configuration', 'debug', '--triple', 'arm64-apple-macosx26.0', '--sdk', sdk,
+                 '--configuration', 'release' if trial else 'debug', '--triple', 'arm64-apple-macosx26.0', '--sdk', sdk,
                  '--product', 'VPNExternalHelper' if helper else 'VPNExternalPreview',
                  '-Xswiftc', '-warnings-as-errors', '-Xcc', '-Wall', '-Xcc', '-Wextra', '-Xcc', '-Werror']
     if helper and trial:
@@ -121,6 +121,7 @@ def main() -> int:
         (run / 'artifacts.sha256').write_text(hashes + '\n')
         print('schema=external-helper-build-v1\ncompile=PASS\nexecution=NOT_RUN\nnetwork_settings=NOT_APPLIED\nhelper_installation=NOT_REQUESTED')
         print('signing=' + ('LOCAL_IDENTITY_VERIFIED' if args.identity else 'ADHOC_NOT_AUTHORIZED'))
+        print('configuration=' + ('release' if args.route_trial else 'debug'))
         print('session_mode=' + ('SUSTAINED_PREVIEW' if args.sustained else 'FINITE_TRIAL'))
         print('route_trial=' + ('COMPILED_EXPLICIT_OPT_IN' if args.route_trial else 'DISABLED'))
         print('App: ' + str(app)); print('Local results: ' + str(run))

@@ -18,7 +18,8 @@ private func snapshot(rows: Set<ExternalRoute>? = nil, dns: String = "10.8.0.53"
         ExternalRoute(destination: IPv4CIDR("0.0.0.0/1"), gateway: "10.8.0.1", interface: "utun42", flags: "UGSc"),
         ExternalRoute(destination: IPv4CIDR("128.0.0.0/1"), gateway: "10.8.0.1", interface: "utun42", flags: "UGSc")])
     return try ExternalObservation(capturedAtUptime: capturedAt, interfaces: [
-        .init(name: "en7", isUp: true, isTunnelCandidate: false, addresses: [IPv4Address("192.0.2.5")]),
+        .init(name: "en7", isUp: true, isTunnelCandidate: false, addresses: [IPv4Address("192.0.2.5")],
+              linkIndex: 2, networks: [IPv4CIDR("192.0.2.0/24")]),
         .init(name: "utun42", isUp: true, isTunnelCandidate: true, addresses: [IPv4Address("10.8.0.2")])],
         physicalPaths: [.init(service: "service-a", interface: "en7", gateway: IPv4Address(gateway), networks: [IPv4CIDR("192.0.2.0/24")])],
         routes: routes, observedDNSServers: [IPv4Address(dns)])
@@ -406,6 +407,55 @@ final class ExternalLeaseTests: XCTestCase {
 }
 
 final class ExternalLeaseRefreshTests: XCTestCase {
+    private func segmentedSnapshot() throws -> ExternalObservation {
+        var rows = try snapshot().routes.filter { $0.destination.prefixLength != 1 }
+        for length in 1...8 {
+            let cidr = try IPv4CIDR(address: IPv4Address(rawValue: 1 << (32 - length)), prefixLength: length)
+            rows.insert(.init(destination: cidr, gateway: "10.8.0.2", interface: "utun42", flags: "UGSc"))
+        }
+        return try snapshot(rows: rows)
+    }
+
+    func testSegmentedLeasePreservesStaticRouteRefreshesDNSAndRestoresBaseline() throws {
+        let baseline = try segmentedSnapshot()
+        let d = try Driver(baseline), j = Journal()
+        let p = try ExternalLeasePlan.prepare(rules: "64.1.2.0/24\n203.0.113.5", observation: baseline,
+                                              uptime: 101, clock: 10, controlledLifetime: true)
+        XCTAssertEqual(p.preview.topology.pattern, .segmentedDefault)
+        let t = ExternalLeaseTransaction(plan: p, driver: d, journal: j, now: { 11 }, uptime: { 101 },
+                                         refreshableDestinations: [try IPv4CIDR("203.0.113.5/32")])
+        t.start(consent: true)
+        XCTAssertEqual(t.state, .active)
+        t.refreshResolved(try answers(["203.0.113.7"]))
+        XCTAssertEqual(t.state, .active)
+        XCTAssertEqual(d.adds.count, 3)
+        XCTAssertEqual(d.removes.count, 1)
+        XCTAssertTrue(d.rows.contains(try row(route("64.1.2.0/24"))))
+        XCTAssertTrue(d.rows.contains(try row(route("203.0.113.7/32"))))
+        t.stop()
+        XCTAssertEqual(t.postObservation, .unchanged)
+        XCTAssertEqual(t.ownedCount, 0)
+        XCTAssertEqual(d.rows, baseline.routes)
+        XCTAssertEqual(j.finished, 1)
+    }
+
+    func testLosingSegmentBeforeOrAfterApplyNeverRecreatesMissingRoute() throws {
+        for afterStart in [false, true] {
+            let baseline = try segmentedSnapshot()
+            let d = try Driver(baseline), j = Journal()
+            let t = session(try plan(baseline: baseline), d, j)
+            if afterStart { t.start(consent: true); XCTAssertEqual(t.state, .active) }
+            let lost = try XCTUnwrap(baseline.routes.first { $0.destination.prefixLength == 3 })
+            d.rows.remove(lost)
+            if afterStart { t.poll() } else { t.start(consent: true) }
+            XCTAssertEqual(t.failure, .networkChanged)
+            XCTAssertEqual(d.adds.count, afterStart ? 1 : 0)
+            XCTAssertEqual(d.removes.count, afterStart ? 1 : 0)
+            XCTAssertEqual(t.ownedCount, 0)
+            XCTAssertEqual(d.rows, baseline.routes.subtracting([lost]))
+        }
+    }
+
     private func route(_ cidr: String) throws -> ExternalLeaseRoute {
         try ExternalLeaseRoute(destination: IPv4CIDR(cidr), gateway: IPv4Address("192.0.2.1"), interface: "en7")
     }

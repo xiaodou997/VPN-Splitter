@@ -65,7 +65,7 @@ struct ExternalRootView: View {
                     Button {
                         preview()
                     } label: {
-                        Label("预览规则", systemImage: "eye")
+                        Label("预览 IPv4 规则", systemImage: "eye")
                     }.disabled(!canPreview)
                     Button {
                         helper.stop()
@@ -217,8 +217,8 @@ struct ExternalOverviewPage: View {
                 }
                 GroupBox("当前能力") {
                     VStack(alignment: .leading, spacing: 8) {
-                        Label("IP/CIDR：Route Bypass 主线", systemImage: "checkmark.circle")
-                        Label("域名 / 应用：Flow Bypass 开发中", systemImage: "flask")
+                        Label("支持预览 IPv4 地址和网段。实际分流需要已签名的控制版和系统 Helper。", systemImage: "checkmark.circle")
+                        Label("Helper 可解析完整域名。域名后缀仅解析根域本身，域名关键字和应用规则无法应用。", systemImage: "info.circle")
                         Label("IPv6、系统级 Kill Switch、任意进程正则：当前不承诺", systemImage: "exclamationmark.triangle")
                     }.frame(maxWidth: .infinity, alignment: .leading)
                 }
@@ -257,10 +257,10 @@ struct ExternalSessionPage: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 ExternalPageHeader(title: "分流会话",
-                    subtitle: "先检测和预览，再由 Helper 重新核对并应用。不会断开原第三方 VPN。")
+                    subtitle: "先连接原 VPN 并保存规则。首次使用请在应用设置中授权 Helper，再用已保存方案预检。")
                 HStack {
                     Button("检测网络（只读）") { model.detect(previewRules: false) }.disabled(model.busy)
-                    Button("重新检测并预览") {
+                    Button("预览 IPv4 地址和网段") {
                         model.rules = profiles.enabledRules
                         model.detect(previewRules: true)
                     }.disabled(model.busy || profiles.busy || profiles.editor.mustReload ||
@@ -268,6 +268,10 @@ struct ExternalSessionPage: View {
                     Button("清除本次检测") { model.cancel() }
                 }
                 Text(model.message).textSelection(.enabled)
+                if profiles.hasEnabledFlowRules && !profiles.hasRouteUnsupportedRules {
+                    Text("域名由 Helper 预检时解析。仅含域名的方案可直接预检，无需先点 IPv4 预览。")
+                        .font(.callout).foregroundStyle(.secondary)
+                }
                 if let snapshot = model.observation {
                     GroupBox("网络快照") {
                         VStack(alignment: .leading, spacing: 6) {

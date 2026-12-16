@@ -123,7 +123,7 @@ private final class ExternalHelperListener: NSObject, NSXPCListenerDelegate, @un
             let sustained = false
             #endif
             let service = ExternalControlService(allowApply: enabled, initialRecovery: pendingRecovery(), sustained: sustained, now: { er_continuous_seconds() },
-                authorize: { consoleAllows($0) }, factory: { try ExternalHelperLease(rules: $0, cancellation: $1) },
+                authorize: { consoleAllows($0) }, factory: { try ExternalHelperLease.prepare(rules: $0, cancellation: $1) },
                 recovery: { action in
                     let report = try ExternalRecoveryHost.audit(clearMarkerIfAbsent: action == .recoveryClear)
                     let cleared = report.markerCleared

@@ -7,6 +7,9 @@ public enum ExternalControlError: String, Error, Sendable {
     case serviceNotEnabled, channelMissing, requestInFlight, proxyUnavailable
     case xpcCodeSigningRejected, xpcInterrupted, xpcInvalid, xpcReplyInvalid, xpcTransport
     case protocolMismatch, domainResolutionFailed
+    // Fixed refusal categories in the existing v2 result.code field.
+    case unsupportedTopology, physicalUnknown, physicalAmbiguous, tunnelUnknown, tunnelAmbiguous
+    case changedDuringRead, protectedRange, existingRouteConflict, scopedRouteConflict, routeLimit
 }
 public enum ExternalControlAction: String, Codable, Sendable { case hello, prepare, apply, status, stop, recoveryAudit, recoveryClear, quiesce }
 public enum ExternalControlState: String, Codable, Sendable {

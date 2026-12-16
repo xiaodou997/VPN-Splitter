@@ -55,7 +55,7 @@ final class ExternalWatchdogModel: ObservableObject {
         case .vpnReconnected: return "路由形态恢复可识别（可能已换隧道接口）；建议重新检测并预览"
         case .tunnelInterfaceChanged: return "隧道接口已更换（VPN 重连迹象）；已有预览/分流假设可能失效"
         case .physicalPathChanged: return "物理网络已切换（网关/接口变化）；已有预览/分流假设可能失效"
-        case .routingPatternChanged: return "全局路由形态变化（split/replaced 切换）"
+        case .routingPatternChanged: return "默认路由形态变化，建议重新检测并预览"
         }
     }
 

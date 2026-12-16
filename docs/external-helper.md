@@ -2,6 +2,10 @@
 
 EX-INT-03B/03D 已有从已保存方案、原生身份验证到受限会话/原路由事务及恢复核查的调用代码；不是已通过系统验收的日常版。旧 `external-run` 仍能使用规则管理，其 ad-hoc 身份不能注册或调用特权 Helper。本页不要求重做旧网络实验、不恢复 WG 签名。
 
+## 已有持续试用签名版
+
+直接按[单条 IPv4 规则自测步骤](evidence/ex-int-14-segmented-default.md#自测一条规则)操作即可。EX-INT-14 支持核对单个上半区 /1 和其余前缀构成的分段默认路由。界面能区分形态不可识别、保护范围、已有路由冲突和试用超限。域名在 Helper 预检时解析，IPv4 预览按钮仅展示地址与网段。
+
 ## 当前安全入口：只测试、只构建
 
 在现有项目中以普通用户执行：
@@ -21,6 +25,8 @@ execution=NOT_RUN
 network_settings=NOT_APPLIED
 helper_installation=NOT_REQUESTED
 signing=ADHOC_NOT_AUTHORIZED
+configuration=debug
+session_mode=FINITE_TRIAL
 route_trial=DISABLED
 ```
 
@@ -64,13 +70,13 @@ Helper 启动发现旧 active marker 时继续锁定新会话。控制 App 可�
 
 ## 持续 IP 分流试用构建
 
-用户要求进入实际试用；ADR-EX-INT-05 增加显式 `--route-trial --sustained` 签名选项。仅 `--route-trial` 仍为原 60 秒实验；默认构建仍不可写路由。持续候选同时编译 App 和 Helper，不通过用户 IPC 传入期限。
+用户要求进入实际试用；ADR-EX-INT-05 增加显式 `--route-trial --sustained` 签名选项。仅 `--route-trial` 仍为原 60 秒实验；默认构建仍不可写路由。试用构建采用 Release 同时编译 App 和 Helper，不通过用户 IPC 传入期限。
 
 ```sh
 /bin/bash dev.sh external-helper-build --identity '<本机 Developer ID 身份>' --team-id '<本机 Team ID>' --route-trial --sustained
 ```
 
-持续模式保持 App 运行和有效心跳，不会每 60 秒结束；停止、App 失联、睡眠、观察失败或网络变化仍请求撤销，不自动重连。关窗口与退出 App 不同，退出前应停止。规则仍限单次最多 8 项、/24–/32、总共 2048 地址。EX-INT-10（ADR-EX-INT-10，离线实现、真机未验证）：DOMAIN/DOMAIN-SUFFIX 规则在 prepare 时由 Helper 经系统 resolver 解析为 /32 直连提案并标注来源域名（suffix 仅 apex），解析失败、零可用记录或落入 fake-ip/保留段整体拒绝；sustained 会话每 60 秒在后台重解析并按 diff 增删自有路由，失败保持现状。DOMAIN-KEYWORD/APPLICATION 仍仅保存、整体拒绝。原默认路由和 DNS 不由本工具改写。若提示恢复，使用恢复页核查，不反复开始。完整发行稳定性未完成，先按受控试用收集反馈。
+持续模式保持 App 运行和有效心跳，不会每 60 秒结束；停止、App 失联、睡眠、观察失败或网络变化仍请求撤销，不自动重连。关窗口与退出 App 不同，退出前应停止。规则仍限单次最多 8 项、/24–/32、总共 2048 地址。[EX-INT-10 历史真机样本](evidence/ex-int-10-route-domain-realmachine.md)只覆盖当时的环境。DOMAIN/DOMAIN-SUFFIX 规则在 prepare 时由 Helper 经系统 resolver 解析为 /32 直连提案并标注来源域名（suffix 仅 apex），解析失败、零可用记录或落入 fake-ip/保留段整体拒绝；sustained 会话每 60 秒在后台重解析并按 diff 增删自有路由，失败保持现状。DOMAIN-KEYWORD/APPLICATION 仍仅保存、整体拒绝。原默认路由和 DNS 不由本工具改写。若提示恢复，使用恢复页核查，不反复开始。完整发行稳定性未完成，先按受控试用收集反馈。
 
 ## 协议版本与服务名
 

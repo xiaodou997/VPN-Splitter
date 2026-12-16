@@ -4,6 +4,10 @@
 
 标记说明：🔐=需管理员密码；👤=只能用户亲手做（睡眠/切网/churn/系统批准）；🤖=可脚本/代理代劳。
 
+## 本轮短测
+
+已有签名持续试用版时，先按 [EX-INT-14 单条 IPv4 自测](evidence/ex-int-14-segmented-default.md#自测一条规则)验证目标与对照，停止并核查恢复。下面保留完整验收项目，睡眠、切网和两小时实测暂缓。
+
 ## 0. 共同前置（每次真机会话前核对）
 
 先按 [EX-INT-13 的只读步骤](evidence/ex-int-13-observation-parity.md#复测方法)确认观察能力。工具窗口一致仍需 Helper 自身通过新鲜预检。若拒绝 unsupportedTopology、出现不明差异或当前物理接口不明确，不进入写入实验。签名安装、改路由或系统扩展、真实断网和切换必须有现场授权、隔离测试机、独立恢复通道和可接受的中断窗口。不得改变第三方默认路由、强制策略或系统 DNS 来使样本通过。
@@ -15,9 +19,9 @@
   /bin/bash dev.sh external-helper-build --route-trial --sustained \
     --identity "Developer ID Application: SHIYU FENG (V6M88BQG7C)" --team-id V6M88BQG7C
   ```
-- 部署：拷贝产物到 `/Applications/VPN-Splitter-ExternalControl.app`；🔐 Settings 页「注销 Helper」→「注册 Helper」；「测试 Helper 通信（只读）」须通过。
-- 规则方案：常规在规则页保存；边界测试可直接写 profiles.json 后「重新载入」。
-- 会话开始：预检 → 勾选「我已核对提案」→ 开始，**必须用单条 AppleScript 连贯执行**（15 秒确认窗；辅助往返超时=`notApplied` 安全关闭，已被顺带验证）。
+- 部署：拷贝产物到 `/Applications/VPN-Splitter-ExternalControl.app`；首次使用在应用设置点「申请系统授权」，完成批准后「测试 Helper 通信（只读）」须通过。升级已有注册时先用旧版确认清理并注销。
+- 规则方案：在规则页保存独立测试方案，保留现有方案。
+- 会话开始：用已保存方案预检，核对提案后手动勾选确认并开始。最长 15 秒，过期显示 `notApplied` 后重新预检。
 - 观察基线命令：`route -n get <目标IP>`（期望物理 en0）、`curl ifconfig.me`（目标出口=宽带）、`curl ident.me`（对照=VPN）；不钉 IP。
 - 终止判定三件套：Helper 日志 `lease_terminal state=… owned=0 cleanup=none`；GUI 剩余回执 0；恢复页「核查恢复状态」= noRecovery。
 

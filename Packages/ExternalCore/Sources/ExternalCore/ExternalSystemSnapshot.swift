@@ -13,6 +13,7 @@ public struct ExternalSystemSnapshotReader: Sendable {
     private struct NIC: Equatable {
         var addresses: [IPv4Address] = []
         var networks: [IPv4CIDR] = []
+        var linkIndex: UInt32?
         var up = false
         var tunnel = false
     }
@@ -45,7 +46,8 @@ public struct ExternalSystemSnapshotReader: Sendable {
             return try ExternalObservation(capturedAtUptime: began,
                 interfaces: interfaces.keys.sorted().map { name in
                     let nic = interfaces[name]!
-                    return ExternalInterface(name: name, isUp: nic.up, isTunnelCandidate: nic.tunnel, addresses: nic.addresses)
+                    return ExternalInterface(name: name, isUp: nic.up, isTunnelCandidate: nic.tunnel,
+                        addresses: nic.addresses, linkIndex: nic.linkIndex, networks: nic.networks)
                 }, physicalPaths: paths, routes: routes, observedDNSServers: dns.sorted())
         } catch let error as ExternalRouteParseDiagnostic { throw error }
         catch let error as ExternalError { throw error }
@@ -87,12 +89,26 @@ public struct ExternalSystemSnapshotReader: Sendable {
         guard getifaddrs(&first) == 0, let first else { throw ExternalError.readFailed }
         defer { freeifaddrs(first) }
         var result: [String: NIC] = [:]
+        var indices: [String: UInt32] = [:]
         var cursor: UnsafeMutablePointer<ifaddrs>? = first
         var count = 0
         while let node = cursor {
             count += 1; guard count <= 8192 else { throw ExternalError.limitExceeded }
             let entry = node.pointee; cursor = entry.ifa_next
-            guard let socket = entry.ifa_addr, socket.pointee.sa_family == UInt8(AF_INET) else { continue }
+            guard let socket = entry.ifa_addr else { continue }
+            if socket.pointee.sa_family == UInt8(AF_LINK) {
+                // Read from this getifaddrs snapshot, without a second name lookup.
+                guard let offset = MemoryLayout<sockaddr_dl>.offset(of: \.sdl_index),
+                      Int(socket.pointee.sa_len) >= offset + MemoryLayout<UInt16>.size else {
+                    throw ExternalError.readFailed
+                }
+                let index = UnsafeRawPointer(socket).loadUnaligned(fromByteOffset: offset, as: UInt16.self)
+                let name = String(cString: entry.ifa_name)
+                if let old = indices[name], old != index { throw ExternalError.changedDuringRead }
+                indices[name] = UInt32(index)
+                continue
+            }
+            guard socket.pointee.sa_family == UInt8(AF_INET) else { continue }
             let name = String(cString: entry.ifa_name)
             var nic = result[name] ?? NIC()
             nic.up = entry.ifa_flags & UInt32(IFF_UP) != 0
@@ -109,6 +125,7 @@ public struct ExternalSystemSnapshotReader: Sendable {
             nic.addresses = Array(Set(nic.addresses)).sorted(); nic.networks = Array(Set(nic.networks)).sorted()
             result[name] = nic
         }
+        for (name, index) in indices { result[name]?.linkIndex = index }
         return result
     }
     private func readRoutes() throws -> Data {

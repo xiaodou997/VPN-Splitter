@@ -9,6 +9,15 @@ import PolicyCore
 public enum ExternalVPNHealth: Equatable, Sendable {
     case online(ExternalWatchdogTopology)
     case unavailable(ExternalError)
+
+    /// Route trial compatibility must not automatically enable Flow resumption.
+    public var supportsFlowGuard: Bool {
+        guard case .online(let topology) = self else { return false }
+        switch topology.pattern {
+        case .splitDefault, .replacedDefault: return true
+        case .segmentedDefault: return false
+        }
+    }
 }
 
 public struct ExternalWatchdogTopology: Equatable, Sendable {

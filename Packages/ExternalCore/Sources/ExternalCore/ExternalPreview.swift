@@ -5,6 +5,7 @@ import PolicyCore
 public enum ExternalRoutingPattern: String, Sendable {
     case splitDefault = "0/1 + 128/1"
     case replacedDefault = "default → tunnel"
+    case segmentedDefault = "分段默认路由（IPv4）"
 }
 
 public struct ExternalTopology: Sendable {
@@ -77,7 +78,18 @@ public enum ExternalPlanner {
         guard defaults.allSatisfy(\.usable) else { throw ExternalError.unsupportedTopology }
         let halves = defaults.filter { $0.destination.prefixLength == 1 }
         let pattern: ExternalRoutingPattern
-        if !halves.isEmpty {
+        if halves.count == 1 {
+            guard defaults.count == 2, let half = halves.first, half.destination.networkAddress.rawValue == 1 << 31,
+                  half.interface == tunnel,
+                  let gateway = defaults.first(where: { $0.destination.prefixLength == 0 }),
+                  gateway.interface == paths[0].interface, gateway.gateway == paths[0].gateway.description,
+                  gateway.flags == "UGScg" || gateway.flags == "UGSc",
+                  let vpn = interfaces.first(where: { $0.name == tunnel }),
+                  hasSegmentedDefault(observation, vpn: vpn, physical: paths[0]) else {
+                throw ExternalError.unsupportedTopology
+            }
+            pattern = .segmentedDefault
+        } else if !halves.isEmpty {
             guard halves.count == 2, Set(halves.map(\.destination)).count == 2,
                   halves.allSatisfy({ $0.interface == tunnel }),
                   Set(halves.map(\.gateway)).count == 1 else { throw ExternalError.unsupportedTopology }
@@ -132,12 +144,20 @@ public enum ExternalPlanner {
     private static func review(_ targets: [IPv4CIDR], observation: ExternalObservation,
                                selected: ExternalTopology) throws -> [ExternalRouteProposal] {
         var protected = try reserved.map(IPv4CIDR.init)
+        if selected.pattern == .segmentedDefault {
+            protected.append(try IPv4CIDR(fakeIPPool))
+            // Also protect directly attached networks with no Internet router.
+            for link in observation.interfaces where link.isUp && !link.isTunnelCandidate {
+                protected += link.networks
+            }
+        }
         protected += observation.physicalPaths.flatMap(\.networks)
         protected += try (observation.interfaces.flatMap(\.addresses) + observation.observedDNSServers)
             .map { try IPv4CIDR(address: $0, prefixLength: 32) }
         return try targets.map { target -> ExternalRouteProposal in
             guard !protected.contains(where: { overlaps($0, target) }) else { throw ExternalError.protectedRange }
             var already = false
+            var hasTunnelParent = false
             for existing in observation.routes where overlaps(existing.destination, target) {
                 if existing.scoped {
                     // Broad scoped defaults don't prove the ordinary route lookup, but
@@ -154,18 +174,23 @@ public enum ExternalPlanner {
                     } else { throw ExternalError.existingRouteConflict }
                 } else if !existing.usable || (existing.destination.prefixLength > 0 && existing.interface != selected.tunnelInterface) {
                     throw ExternalError.existingRouteConflict
+                } else if existing.interface == selected.tunnelInterface {
+                    hasTunnelParent = true
                 }
             }
+            // No target in a gap may fall through to the physical /0.
+            if selected.pattern == .segmentedDefault && !hasTunnelParent { throw ExternalError.existingRouteConflict }
             return .init(destination: target, gateway: selected.physical.gateway, interface: selected.physical.interface,
                          disposition: already ? .alreadyDirectNoOwnership : .wouldAdd)
         }
     }
     private static let reserved = ["0.0.0.0/8", "127.0.0.0/8", "169.254.0.0/16", "224.0.0.0/3"]
-    private static func isReserved(_ ip: IPv4Address) -> Bool { reserved.contains { (try? IPv4CIDR($0))?.contains(ip) == true } }
+    private static let fakeIPPool = "198.18.0.0/15"
+    static func isReserved(_ ip: IPv4Address) -> Bool { reserved.contains { (try? IPv4CIDR($0))?.contains(ip) == true } }
     /// Reserved ranges plus the VPN fake-ip pool: never installable as a direct /32.
     /// 198.18.0.0/15 answers are VPN-intercepted DNS artifacts, not routable destinations.
     public static func isUnroutableForDirect(_ ip: IPv4Address) -> Bool {
-        isReserved(ip) || (try? IPv4CIDR("198.18.0.0/15"))?.contains(ip) == true
+        isReserved(ip) || (try? IPv4CIDR(fakeIPPool))?.contains(ip) == true
     }
     private static func overlaps(_ a: IPv4CIDR, _ b: IPv4CIDR) -> Bool { a.contains(b.networkAddress) || b.contains(a.networkAddress) }
 }

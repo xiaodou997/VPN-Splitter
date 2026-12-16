@@ -80,8 +80,8 @@ final class FlowProbeGuard: ObservableObject {
             return
         }
         _ = tracker.ingest(observation)
-        guard case .online(let topology) = tracker.health else {
-            await apply(logic.onRouteForm(available: false), detail: "路由形态不可识别")
+        guard tracker.health?.supportsFlowGuard == true else {
+            await apply(logic.onRouteForm(available: false), detail: "当前路由形态不支持 Flow 守卫")
             return
         }
         await apply(logic.onRouteForm(available: true), detail: "路由形态在线")

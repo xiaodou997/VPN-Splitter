@@ -18,10 +18,10 @@ public enum ExternalError: String, Error, Sendable {
         case .physicalAmbiguous: return "存在多条物理网络候选，不能自动选一条作为直连出口。"
         case .tunnelUnknown: return "未找到单一全局 IPv4 隧道路由模式；原客户端可能未连接或不是本轮支持的路由类型。"
         case .tunnelAmbiguous: return "发现多个 IPv4 隧道候选，不能确定原 VPN 路径。"
-        case .unsupportedTopology: return "默认路由或半默认路由存在歧义；不能生成直连例外。"
+        case .unsupportedTopology: return "无法确认单一 VPN 默认路径。请确认原 VPN 已连接并重新检测。分段路由有缺口或冲突时不会生成直连例外。"
         case .invalidRules: return "请输入 1–64 条 IPv4 地址或 CIDR；不支持域名、IPv6 或默认直连模式。"
-        case .protectedRange: return "规则与本机地址、物理局域网、观察到的 DNS 或保留地址重叠；不会自动裁剪。"
-        case .existingRouteConflict: return "规则涉及已有的同级或更具体路由；未取得覆盖或删除权，已停止预览。"
+        case .protectedRange: return "规则涉及本机、物理局域网、DNS、虚拟或保留地址。请检查直连目标，系统不会自动裁剪。"
+        case .existingRouteConflict: return "目标与已有路由冲突或缺少可确认的隧道路径。请检查目标，系统不会覆盖已有路由。"
         case .scopedRouteConflict: return "规则涉及作用域路由，实际选路有歧义；未生成例外。"
         case .domainResolutionFailed: return "域名经系统解析没有得到可用的直连 IPv4 地址（失败、零记录或落入 fake-ip/保留段）；该规则整体拒绝，未部分应用。"
         }
@@ -33,8 +33,13 @@ public struct ExternalInterface: Hashable, Sendable {
     public let isUp: Bool
     public let isTunnelCandidate: Bool
     public let addresses: [IPv4Address]
-    public init(name: String, isUp: Bool, isTunnelCandidate: Bool, addresses: [IPv4Address]) {
+    /// Current link identity and IPv4 masks, including links without an Internet gateway.
+    public let linkIndex: UInt32?
+    public let networks: [IPv4CIDR]
+    public init(name: String, isUp: Bool, isTunnelCandidate: Bool, addresses: [IPv4Address],
+                linkIndex: UInt32? = nil, networks: [IPv4CIDR] = []) {
         self.name = name; self.isUp = isUp; self.isTunnelCandidate = isTunnelCandidate; self.addresses = addresses
+        self.linkIndex = linkIndex; self.networks = networks
     }
 }
 
@@ -100,7 +105,7 @@ public struct ExternalObservation: Sendable, CustomStringConvertible, CustomDebu
               interfaces.count <= 128, physicalPaths.count <= 64, routes.count <= 8192,
               observedDNSServers.count <= 256,
               Set(interfaces.map(\.name)).count == interfaces.count,
-              interfaces.allSatisfy({ Self.validName($0.name) && $0.addresses.count <= 64 }),
+              interfaces.allSatisfy({ Self.validName($0.name) && $0.addresses.count <= 64 && $0.networks.count <= 64 }),
               physicalPaths.allSatisfy({ Self.validName($0.interface) && !$0.service.isEmpty &&
                   $0.service.utf8.count <= 128 && (1...64).contains($0.networks.count) }) else {
             throw ExternalError.limitExceeded

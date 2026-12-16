@@ -2,7 +2,11 @@
 
 面向 macOS 的 VPN 分流客户端与第三方 VPN 兼容层，把“连接 VPN”与“哪些流量走 VPN”分离。
 
-**开发入口统一为 `main`，当前为 LD-03B LocalDev，不是可用 VPN 发行版。** 本轮统一模拟连接、取消/停止、超时、失败重试与配置失效流程；保留 WireGuard 参数编辑、批量规则、搜索及 Keychain 恢复。最新回归和未验项见 [LD-03B 证据](docs/evidence/localdev-03b-lifecycle.md)。用户此前只确认 LD-02C 显示正常，不能据此认定新版 GUI 或真实 Keychain 已验收；不需要历史补丁或 ZIP。
+**统一使用 `main`。当前优先支持第三方 VPN 的 IPv4 直连例外，完整 v0.1 尚未发行。**
+
+- 已有签名持续试用版可按[单条规则自测](docs/evidence/ex-int-14-segmented-default.md#自测一条规则)核对目标、对照和恢复。请使用 `VPN-Splitter-ExternalControl.app`，由原客户端连接 VPN。
+- `/bin/bash dev.sh external-run` 打开只读预览。实际分流需要[签名控制版与系统 Helper](docs/external-helper.md)。[分段默认路由](docs/adr/ADR-EX-INT-14-segmented-default.md)已通过本机只读核查，真实出口待验证。
+- `/bin/bash dev.sh run` 仍打开 [LocalDev 模拟界面](docs/evidence/localdev-03b-lifecycle.md)。本机配置、WireGuard 开发与 External 试用相互独立。
 
 ## 统一入口与后端失败处理：WG-INT-03
 
@@ -16,7 +20,7 @@
 
 新检查入口是 `/bin/bash tools/managed/test.sh`；macOS 会额外执行原生对象测试，无需开发签名。固定的上游 revision 仅用于源码审查，不是发行依赖锁。范围、尚未完成的接入问题及验证见 [接入指南](docs/managed-wireguard.md)、[ADR-013](docs/adr/ADR-013-managed-settings-preparation.md) 和 [WG-INT-01 证据](docs/evidence/managed-settings-01.md)。
 
-## 现在从这里开始
+## LocalDev 模拟界面入口
 
 先保存并完整退出旧 LocalDev，在仓库根目录执行（macOS 26+ / arm64、完整 Xcode 与 SDK 26+）：
 
@@ -63,7 +67,7 @@ swift test --package-path Packages/PolicyCore -c release -Xswiftc -warnings-as-e
 | OpenVPN .ovpn | VPN-Splitter | 常见认证、服务器配置审核和本地分流 |
 | 现有官方/定制客户端 | 原客户端 | 经验证的全局 VPN + DIRECT 例外 |
 
-不提供按 App/进程、多 VPN 叠加、完整 IPv6、REJECT 执行或系统级 Kill Switch。域名能力是受限 DNS-derived，不保证共享 IP 严格隔离；后缀只做 Managed 固定 CIDR 组合。External 不承诺 Include，默认不改第三方 DNS。不支持的策略拒绝启用。
+不提供按 App/进程、多 VPN 叠加、完整 IPv6、REJECT 执行或系统级 Kill Switch。域名能力是受限 DNS-derived，不保证共享 IP 严格隔离；External Route Helper 对 DOMAIN-SUFFIX 仅解析规则写明的域名本身。External 不承诺 Include，默认不改第三方 DNS。不支持的策略拒绝启用。
 
 ## 设计、实现与证据
 

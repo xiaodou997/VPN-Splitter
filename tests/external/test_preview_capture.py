@@ -49,7 +49,11 @@ enum ExternalPlanner {
                         now: TimeInterval) throws -> ExternalCore.ExternalPreview {
         .init(observationID: observation.id)
     }
-    static func topology(_ observation: ExternalObservation, now: TimeInterval) throws {}
+    struct Topology {
+        enum Pattern: String { case segmentedDefault = "分段默认路由（IPv4）" }
+        let pattern = Pattern.segmentedDefault
+    }
+    static func topology(_ observation: ExternalObservation, now: TimeInterval) throws -> Topology { .init() }
 }
 
 // Deliberately allow late completion after cancellation to exercise the real fences.
@@ -151,6 +155,8 @@ HARNESS = r'''
             await fixture.finish(2, value: current)
             try await waitUntil { !model.busy }
             require(model.observation?.id == current.id, "new observation not published")
+            require(model.message.contains("分段默认路由") && model.message.contains("实际出口仍需验证"),
+                    "detection must name the pattern and distinguish egress verification")
             model.cancel()
         case "expiry-clears-snapshot":
             let model = ExternalModel()

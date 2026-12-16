@@ -32,10 +32,10 @@ final class ExternalModel: ObservableObject {
                 observation = value
                 if previewRules {
                     preview = try ExternalPlanner.preview(text, observation: value, now: ProcessInfo.processInfo.systemUptime)
-                    message = "预览已生成，尚未应用。实际流量仍由原 VPN 和系统决定。"
+                    message = "已预览方案中的 IPv4 地址和网段，尚未应用。域名由 Helper 预检时解析。"
                 } else {
-                    _ = try ExternalPlanner.topology(value, now: ProcessInfo.processInfo.systemUptime)
-                    message = "找到可供规则预览的路由候选；不代表第三方 VPN 兼容性已通过。"
+                    let topology = try ExternalPlanner.topology(value, now: ProcessInfo.processInfo.systemUptime)
+                    message = "已识别\(topology.pattern.rawValue)，可继续预检。实际出口仍需验证。"
                 }
             } catch {
                 guard token == id, !Task.isCancelled else { return }
@@ -130,7 +130,7 @@ struct ExternalPreviewApp: App {
                     section = .overview
                     if watchdog.running { watchdog.stop() } else { watchdog.start() }
                 }
-                Button("预览当前规则") {
+                Button("预览 IPv4 地址和网段") {
                     section = .session
                     model.rules = profiles.enabledRules
                     model.detect(previewRules: true)

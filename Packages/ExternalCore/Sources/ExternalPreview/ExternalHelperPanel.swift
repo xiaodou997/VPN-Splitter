@@ -108,9 +108,20 @@ final class ExternalHelperModel: ObservableObject {
                 profile: selected.0, revision: selected.1, rules: selected.2))
             guard !Task.isCancelled else { throw ExternalControlError.disconnected }
             selection = selected; accept(reply)
-            message = reply.result.state == .prepared ? "Helper 已重新检查当前网络。确认窗口 15 秒，未应用；请核对下列提案。" : "Helper 拒绝预检：\(reply.result.code)"
-            if reply.result.state == .prepared { watch() }
-            else { selection = nil; client.close() }
+            if reply.result.state == .prepared {
+                let pattern = reply.result.diagnostic.hasPrefix("topology=segmentedDefault") ? "检测到分段默认路由。" : ""
+                message = pattern + "Helper 预检通过，尚未应用。请核对提案，确认窗口最长 15 秒。"
+                watch()
+            } else {
+                if reply.result.state == .refused {
+                    let code = reply.result.code
+                    let reason = code == ExternalControlError.routeLimit.rawValue
+                        ? "每次最多 8 条路由，网段须为 /24 至 /32。请缩小方案范围。"
+                        : ExternalError(rawValue: code)?.message ?? "请先检测当前网络并核对已保存方案。"
+                    message = "Helper 拒绝预检（\(code)）。" + reason
+                }
+                selection = nil; client.close()
+            }
         }
     }
     func apply(_ profiles: ExternalProfilesModel) {
@@ -157,7 +168,7 @@ final class ExternalHelperModel: ObservableObject {
         case .active:
             cleanupUnconfirmed = true
             #if EXTERNAL_HELPER_SUSTAINED
-            message = "IP 分流已生效（持续试用）。请保持本应用运行；停止、失联或网络变化时撤销。"
+            message = "路由已添加并读回（持续试用），实际出口仍需验证。请保持本应用运行，停止、失联或网络变化时请求撤销。"
             #else
             message = "路由添加响应及读回通过，最多 60 秒；实际目标流量尚未验证。"
             #endif
@@ -199,7 +210,17 @@ final class ExternalHelperModel: ObservableObject {
         let code = (error as? ExternalControlError)?.rawValue ?? (error as? ExternalProfileError)?.rawValue ?? "unavailable"
         client.close(); monitor?.cancel(); monitor = nil
         response = nil; selection = nil; confirmed = false
-        message = "操作未完成：\(code)。" + (cleanupUnconfirmed ? "清理未确认，保留恢复记录。" : "没有提交应用；不要降低签名检查。")
+        let detail: String
+        if cleanupUnconfirmed {
+            detail = "清理未确认，请在恢复页核查并保留恢复记录。"
+        } else if code == ExternalControlError.serviceNotEnabled.rawValue {
+            detail = "请在应用设置中检查 Helper 状态，完成系统授权后测试通信。"
+        } else if code == ExternalControlError.authentication.rawValue {
+            detail = "请从“应用程序”打开签名控制版，确认 App 和 Helper 来自同一构建。"
+        } else {
+            detail = "没有提交应用，请保留签名检查。"
+        }
+        message = "操作未完成（\(code)）。" + detail
     }
     private func perform(_ work: @escaping @MainActor () async throws -> Void) {
         guard !busy else { return }
@@ -245,7 +266,7 @@ struct ExternalHelperSessionPanel: View {
                     }
                 }
                 if profiles.hasRouteUnsupportedRules {
-                    Label("此方案含域名关键字/应用规则，Route Helper 会整体拒绝；只有 Flow Bypass 能按关键字或来源应用执行。",
+                    Label("此方案含域名关键字或应用规则，Route Helper 会整体拒绝。请停用这些规则并保存后再预检。",
                           systemImage: "exclamationmark.triangle")
                         .font(.caption)
                 } else if profiles.hasEnabledFlowRules {

@@ -447,6 +447,23 @@ final class ExternalControlTests: XCTestCase, @unchecked Sendable {
         let again = await host.handle(sequenced(apply(request, reply), peer), peer: peer); XCTAssertEqual(again.result.state, .refused)
         XCTAssertEqual(world.count("stop"), 1)
     }
+    func testPlannerRefusalsReturnOnlyFixedCodesWithoutTickets() async {
+        let errors: [ExternalControlError] = [.unsupportedTopology, .physicalUnknown, .physicalAmbiguous,
+            .tunnelUnknown, .tunnelAmbiguous, .changedDuringRead, .protectedRange, .existingRouteConflict,
+            .scopedRouteConflict, .routeLimit, .domainResolutionFailed]
+        for error in errors {
+            let world = World(), peer = ExternalControlPeer(uid: 501)
+            let host = ExternalControlService(allowApply: true, now: { world.now() }, authorize: { _ in true },
+                                              factory: { _, _ in throw error })
+            let (request, response) = await prepared(host, peer)
+            let reply = try? ExternalControlReply.decode(response.encoded(), request: request)
+            XCTAssertEqual(reply?.result.state, .refused)
+            XCTAssertEqual(reply?.result.code, error.rawValue)
+            XCTAssertEqual(reply?.result.diagnostic, "")
+            XCTAssertEqual(reply?.proposals.count, 0)
+            XCTAssertNil(reply?.ticket)
+        }
+    }
     func testFactoryErrorIsRedactedAndNoMutation() async {
         struct PrivateFailure: Error {}
         let world = World()

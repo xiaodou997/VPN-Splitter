@@ -65,6 +65,7 @@ HARNESS = r'''
             check(helper.response?.result.state == .refused)
             try await Task.sleep(for: .milliseconds(1200))
             check(helper.message.contains("Helper 拒绝预检") && fixture.sent == 2)
+            check(helper.message.contains("分段路由") && !helper.canApply)
         } else if scenario == "audit-idle" {
             helper.invalidate()
             helper.auditRecovery(); try await wait { !helper.busy }
@@ -135,8 +136,10 @@ class HelperPanelTests(unittest.TestCase):
         for token in ['#if os(macOS)', 'import SwiftUI', 'import AppKit', 'import ExternalCore', 'import ExternalControl', 'import ServiceManagement', 'import Darwin']:
             model = model.replace(token, ''); client = client.replace(token, '')
         fake = FAKES.replace('if request.action == .stop', 'if request.action == .recoveryAudit { result = .init(.idle, code: "noRecovery") }\n        if request.action == .stop').replace('if request.action == .prepare', 'if request.action == .apply { state.active = true; result = .init(mode == 5 ? .recoveryRequired : .active) }\n        if request.action == .prepare', 1)
-        fake = fake.replace('var response = ExternalControlReply', 'if request.action == .prepare && mode == 12 { result = .init(.refused, code: "topologyRejected") }\n        var response = ExternalControlReply')
+        fake = fake.replace('var response = ExternalControlReply', 'if request.action == .prepare && mode == 12 { result = .init(.refused, code: "unsupportedTopology") }\n        var response = ExternalControlReply')
         source = (SOURCE / 'ExternalControlWire.swift').read_text() + (SOURCE / 'ExternalControlIdentity.swift').read_text().split('#if os(macOS)')[0]
+        errors = (ROOT / 'Packages/ExternalCore/Sources/ExternalCore/ExternalObservation.swift').read_text()
+        source += errors[errors.index('public enum ExternalError:'):errors.index('public struct ExternalInterface:')]
         with tempfile.TemporaryDirectory(prefix='external-helper-panel-') as directory:
             root = Path(directory); file = root / 'Harness.swift'; binary = root / 'test-panel'
             file.write_text(source + fake + MODELS + client + model + HARNESS)

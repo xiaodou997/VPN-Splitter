@@ -41,7 +41,19 @@ final class ExternalHelperLease: ExternalControlledLease {
     private var driver: NativeExternalRouteDriver?
     private var journal: ExternalLeaseFileJournal?
     private(set) var result = ExternalControlResult(.prepared)
-    init(rules: String, cancellation: ExternalControlCancellation) throws {
+    static func prepare(rules: String, cancellation: ExternalControlCancellation) throws -> ExternalHelperLease {
+        do {
+            return try ExternalHelperLease(rules: rules, cancellation: cancellation)
+        } catch ExternalLeaseFailure.limit {
+            throw ExternalControlError.routeLimit
+        } catch let error as ExternalError {
+            // Only bounded codes cross XPC. Other errors remain observationFailed.
+            if let code = ExternalControlError(rawValue: error.rawValue) { throw code }
+            throw error
+        }
+    }
+
+    private init(rules: String, cancellation: ExternalControlCancellation) throws {
         self.cancellation = cancellation
         let observation = try ExternalSystemSnapshotReader().capture()
         #if EXTERNAL_HELPER_SUSTAINED
@@ -54,13 +66,8 @@ final class ExternalHelperLease: ExternalControlledLease {
         var expansion: ExternalDomainExpansion?
         var diagnostic = ""
         if !parsed.domains.isEmpty {
-            let value: ExternalDomainExpansion
-            do {
-                value = try ExternalDomainResolver.expand(domains: parsed.domains, staticLines: parsed.staticLines,
-                    budget: 8 - parsed.staticLines.count, resolve: ExternalSystemResolver.resolveIPv4)
-            } catch let error as ExternalError where error == .domainResolutionFailed {
-                throw ExternalControlError.domainResolutionFailed
-            }
+            let value = try ExternalDomainResolver.expand(domains: parsed.domains, staticLines: parsed.staticLines,
+                budget: 8 - parsed.staticLines.count, resolve: ExternalSystemResolver.resolveIPv4)
             expansion = value
             text = (parsed.staticLines + value.lines).joined(separator: "\n")
             // Category/count only; resolved names never enter the result channel or logs.
@@ -94,6 +101,9 @@ final class ExternalHelperLease: ExternalControlledLease {
                 domainRefresh = ExternalDomainRefresh(startedAt: er_continuous_seconds())
             }
             #endif
+        }
+        if plan.preview.topology.pattern == .segmentedDefault {
+            diagnostic = "topology=segmentedDefault" + (diagnostic.isEmpty ? "" : " " + diagnostic)
         }
         if !diagnostic.isEmpty { result = .init(.prepared, diagnostic: diagnostic) }
     }
