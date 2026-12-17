@@ -8,6 +8,7 @@ import ExternalCore
 final class ExternalProfilesModel: ObservableObject {
     @Published private(set) var editor = ExternalProfileEditor()
     @Published private(set) var busy = false
+    @Published private(set) var failure: String?
     @Published private(set) var message = "正在载入本机规则方案，不检测网络…"
     @Published private(set) var changeID = UUID()
     @Published var batchText = ""
@@ -69,6 +70,42 @@ final class ExternalProfilesModel: ObservableObject {
             transact { store, before in try await store.save(candidate, expectedRevision: before.workspace.revision) }
         } catch { report(error) }
     }
+    /// Commit one complete user action. Never replace an unfinished draft or
+    /// carry a failed edit through a subsequent convenience action.
+    func insert(_ rules: [ExternalSavedRule], asNew name: String? = nil) throws {
+        guard !busy, editor.loaded, !editor.mustReload, !hasUnsavedChanges else {
+            throw ExternalProfileError.unsavedChanges
+        }
+        var next = editor
+        if name != nil || next.draft == nil {
+            let base = name ?? "日常使用"
+            var title = base
+            var suffix = 2
+            while next.workspace.profiles.contains(where: { $0.name == title }) {
+                title = String(base.prefix(58)) + " \(suffix)"
+                suffix += 1
+            }
+            try next.new(name: title)
+        }
+        try next.edit { $0.rules += rules }
+        _ = try next.candidate()
+        editor = next
+        changeID = UUID()
+        save()
+    }
+    func replace(_ id: UUID, with rule: ExternalSavedRule) throws {
+        guard !busy, canSave, !hasUnsavedChanges else { throw ExternalProfileError.unsavedChanges }
+        let updated = try rule.validated()
+        try editor.edit { profile in
+            guard let i = profile.rules.firstIndex(where: { $0.id == id }) else {
+                throw ExternalProfileError.missingProfile
+            }
+            profile.rules[i] = ExternalSavedRule(id: id, kind: updated.kind, target: updated.target,
+                applicationIdentifier: updated.applicationIdentifier, enabled: updated.enabled)
+        }
+        changeID = UUID()
+        save()
+    }
     func duplicate() {
         guard !busy, let draft = editor.draft else { return }
         guard batchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
@@ -101,7 +138,7 @@ final class ExternalProfilesModel: ObservableObject {
     }
     func discard() {
         guard !busy, confirmDiscard() else { return }
-        editor.discarded(); batchText = ""; changeID = UUID()
+        editor.discarded(); batchText = ""; changeID = UUID(); failure = nil
         message = editor.mustReload ? "当前编辑已放弃，仍需重新载入磁盘版本。" : "已恢复本窗口上次载入的方案，未改网络。"
     }
     func editName(_ text: String) { mutate { $0.name = text } }
@@ -147,11 +184,12 @@ final class ExternalProfilesModel: ObservableObject {
     }
     private func report(_ error: any Error) {
         let failure = error as? ExternalProfileError ?? .readFailed
+        self.failure = failure.message
         editor.failed(failure); changeID = UUID(); message = failure.message + "（" + failure.rawValue + "）"
     }
     private func transact(_ work: @escaping @Sendable (ExternalProfileStore, ExternalProfileEditor) async throws -> ExternalProfileWorkspace) {
         guard !busy, let store else { return }
-        busy = true; let before = editor
+        busy = true; failure = nil; let before = editor
         operation = Task { @MainActor [self] in
             defer { busy = false; operation = nil }
             do {

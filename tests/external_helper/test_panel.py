@@ -84,6 +84,10 @@ HARNESS = r'''
         } else {
             helper.prepare(profiles); try await wait { !helper.busy }
             check(helper.response?.result.state == .prepared && fixture.sent == 2 && !helper.canApply)
+            check(helper.locksRules && helper.prepared && !helper.active)
+            helper.auditRecovery()
+            helper.prepare(profiles)
+            check(!helper.busy && fixture.sent == 2 && helper.prepared)
             helper.confirmed = true; check(helper.canApply)
             switch scenario {
             case "sleep-audit":
@@ -98,8 +102,11 @@ HARNESS = r'''
             case "apply-stop":
                 helper.apply(profiles); try await wait { !helper.busy }
                 check(helper.response?.result.state == .active && helper.cleanupUnconfirmed)
+                check(helper.active && !helper.needsRecovery && helper.locksRules)
+                helper.auditRecovery()
+                check(!helper.busy && helper.active)
                 helper.stop(); try await wait { !helper.busy }
-                check(helper.response?.result.state == .closed && !helper.cleanupUnconfirmed)
+                check(helper.response?.result.state == .closed && !helper.cleanupUnconfirmed && !helper.locksRules)
             case "disk-changed":
                 Disk.shared.change(); helper.apply(profiles); try await wait { !helper.busy }
                 check(fixture.sent == 2 && helper.message.contains("staleSelection") && !helper.cleanupUnconfirmed)

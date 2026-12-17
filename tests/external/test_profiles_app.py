@@ -72,6 +72,23 @@ HARNESS = r'''
         try await settled(model)
         require(model.editor.loaded && model.editor.workspace.profiles.isEmpty, "initial load failed")
         switch CommandLine.arguments[1] {
+        case "quick-add-import":
+            try model.insert([.init(target:"192.0.2.18")])
+            try await settled(model)
+            require(model.enabledRules == "192.0.2.18/32" && !model.hasUnsavedChanges, "first add not saved")
+            let current = model.editor.draft!
+            try model.insert([.init(kind:.domain,target:"media.example")], asNew:current.name)
+            try await settled(model)
+            require(model.editor.workspace.profiles.count == 2, "import replaced previous profile")
+            require(model.editor.workspace.profiles[0] == current, "old profile changed")
+            require(model.routeExecutionRules == "DOMAIN,media.example", "domain not forwarded")
+            let id = model.editor.draft!.rules[0].id
+            try model.replace(id,with:.init(target:"203.0.113.25"))
+            try await settled(model)
+            require(model.editor.draft!.rules[0].id == id && model.enabledRules == "203.0.113.25/32","edit lost ID")
+            model.batchText = "incomplete"
+            do { try model.insert([.init(target:"192.0.2.20")]); fatalError("overrode pending input") }
+            catch ExternalProfileError.unsavedChanges {}
         case "roundtrip":
             try await saved(model,name:"roundtrip")
             let id = model.editor.draft!.rules[0].id
@@ -145,7 +162,7 @@ class ProfileAppTests(unittest.TestCase):
         panel = (UI / 'ExternalProfilesPanel.swift').read_text()
         app = (UI / 'ExternalPreviewApp.swift').read_text()
         navigation = (UI / 'ExternalNavigationView.swift').read_text()
-        for token in ['profiles.select(', 'profiles.save()', 'profiles.addBatch()', 'profiles.moveRule(', 'profiles.deleteSelected()', 'profiles.bindApplication(']:
+        for token in ['profiles.select(', 'profiles.save()', 'ExternalRuleTransfer.textRules(text)', 'profiles.insert(', 'profiles.replace(', 'profiles.moveRule(', 'profiles.deleteSelected()', 'profiles.bindApplication(']:
             self.assertIn(token,panel)
         catalog = (UI / 'ExternalApplicationCatalog.swift').read_text()
         for token in ['/Applications', '/System/Applications', 'SecStaticCodeCreateWithPath', 'kSecCodeInfoIdentifier',
@@ -154,7 +171,8 @@ class ProfileAppTests(unittest.TestCase):
         for token in ['UserDefaults', 'write(to:', 'applicationIdentifier = app.signingIdentifier']:
             self.assertNotIn(token,catalog)
         combined = app + navigation
-        for token in ['ExternalProfilesPanel(profiles: profiles)', 'model.cancel(); helper.invalidate(); model.rules = profiles.enabledRules',
+        for token in ['ExternalProfilesPanel(profiles: profiles, locked: helper.locksRules)', 'model.rules = profiles.enabledRules',
+                      'if !helper.cleanupUnconfirmed && !helper.busy { helper.invalidate() }',
                       'profiles.hasUnsavedChanges', 'ExternalTerminationDelegate.shouldTerminate']:
             self.assertIn(token,combined)
         self.assertIn('CommandMenu("规则")', app)
@@ -181,7 +199,7 @@ class ProfileAppTests(unittest.TestCase):
             run(common+['-emit-library','-emit-module','-module-name','ExternalCore','-I',temp,'-L',temp,'-lPolicyCore',*map(str,sources),'-emit-module-path',str(p/'ExternalCore.swiftmodule'),'-o',str(p/('libExternalCore'+ext))])
             (p/'main.swift').write_text(PREAMBLE+'\n'+actual_model()+'\n'+HARNESS)
             run(common+['-parse-as-library','-I',temp,'-L',temp,'-lExternalCore','-lPolicyCore','-Xlinker','-rpath','-Xlinker',temp,str(p/'main.swift'),'-o',str(p/'harness')])
-            for scenario in ['roundtrip','discard-and-pending-input','stale-save','delete-and-selection','invalid-batch-and-rule','application-binding']:
+            for scenario in ['quick-add-import', 'roundtrip','discard-and-pending-input','stale-save','delete-and-selection','invalid-batch-and-rule','application-binding']:
                 with self.subTest(scenario=scenario):
                     result = run([str(p/'harness'),scenario],timeout=15)
                     self.assertIn('external-profiles-app=PASS',result.stdout)

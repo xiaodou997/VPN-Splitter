@@ -7,6 +7,7 @@ import ExternalCore
 @MainActor
 final class ExternalModel: ObservableObject {
     @Published var rules = "" { didSet {
+        if busy && previewRequested && oldValue != rules { cancel() }
         if preview != nil { message = "规则已修改，旧预览已失效；请重新检测并预览。" }
         preview = nil
     } }
@@ -14,6 +15,10 @@ final class ExternalModel: ObservableObject {
     @Published private(set) var preview: ExternalCore.ExternalPreview?
     @Published private(set) var busy = false
     @Published private(set) var message = "先连接原 VPN，再检测当前网络。只读，无需开发签名或管理员授权。"
+    @Published private(set) var detectionError: ExternalError?
+    @Published private(set) var pattern = ""
+    @Published var notificationsUnavailable = false
+    private var previewRequested = false
     private let reader = ExternalSystemReader()
     private var operation: Task<Void, Never>?
     private var expiry: Task<Void, Never>?
@@ -21,7 +26,9 @@ final class ExternalModel: ObservableObject {
     func detect(previewRules: Bool) {
         guard !busy else { return }
         preview = nil; observation = nil; expiry?.cancel()
+        previewRequested = previewRules
         let id = UUID(); token = id; let text = rules
+        pattern = ""; detectionError = nil
         busy = true; message = "正在只读检测，未修改网络…"
         // Make the existing strong capture explicit; the separate expiry task stays weak.
         operation = Task { @MainActor [self] in
@@ -31,15 +38,21 @@ final class ExternalModel: ObservableObject {
                 guard token == id, !Task.isCancelled else { return }
                 observation = value
                 if previewRules {
-                    preview = try ExternalPlanner.preview(text, observation: value, now: ProcessInfo.processInfo.systemUptime)
+                    let result = try ExternalPlanner.preview(text, observation: value, now: ProcessInfo.processInfo.systemUptime)
+                    preview = result; pattern = result.topology.pattern.rawValue
                     message = "已预览方案中的 IPv4 地址和网段，尚未应用。域名由 Helper 预检时解析。"
                 } else {
                     let topology = try ExternalPlanner.topology(value, now: ProcessInfo.processInfo.systemUptime)
+                    pattern = topology.pattern.rawValue
                     message = "已识别\(topology.pattern.rawValue)，可继续预检。实际出口仍需验证。"
                 }
             } catch {
                 guard token == id, !Task.isCancelled else { return }
                 preview = nil
+                if let observation, previewRules,
+                   let valid = try? ExternalPlanner.topology(observation, now: ProcessInfo.processInfo.systemUptime) {
+                    pattern = valid.pattern.rawValue
+                } else { detectionError = error as? ExternalError ?? .readFailed }
                 if let diagnostic = error as? ExternalRouteParseDiagnostic {
                     message = diagnostic.message
                 } else {
@@ -55,13 +68,13 @@ final class ExternalModel: ObservableObject {
                 do { try await Task.sleep(for: .seconds(max(0, 30 - age))) } catch { return }
                 guard let self, self.token == id else { return }
                 self.preview = nil; self.observation = nil
-                self.message = "快照已过期，请重新检测；没有路由需要撤销。"
+                self.message = "快照已过期，请重新检测。"
             }
         }
     }
     func cancel() {
         token = UUID(); operation?.cancel(); operation = nil; expiry?.cancel(); expiry = nil
-        busy = false; preview = nil; observation = nil
+        busy = false; preview = nil; observation = nil; pattern = ""; detectionError = nil
         message = "只读检测已取消，旧结果不再显示；未停止原 VPN，未写路由或 DNS。"
     }
 }
@@ -74,7 +87,7 @@ struct ExternalPreviewApp: App {
     @StateObject private var helper: ExternalHelperModel
     @StateObject private var flowBridge: ExternalFlowBridgeModel
     @StateObject private var watchdog: ExternalWatchdogModel
-    @State private var section: ExternalSidebarSection? = .overview
+    @State private var section: ExternalSidebarSection = .rules
     init() {
         let network = ExternalModel()
         let documents = ExternalProfilesModel()
@@ -92,7 +105,7 @@ struct ExternalPreviewApp: App {
         }
     }
     var body: some Scene {
-        WindowGroup("VPN-Splitter · 第三方 VPN") {
+        WindowGroup("VPN Splitter") {
             ExternalRootView(model: model, profiles: profiles, helper: helper,
                              flowBridge: flowBridge, watchdog: watchdog, selection: $section)
                 .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.willSleepNotification)) { _ in
@@ -103,35 +116,38 @@ struct ExternalPreviewApp: App {
                     healDegeneratedWindows()
                 }
         }
-        .defaultSize(width: 1080, height: 720)
+        .defaultSize(width: 930, height: 625)
+        .windowStyle(.hiddenTitleBar)
         .restorationBehavior(.disabled)
         .commands {
+            CommandGroup(replacing: .newItem) {}
             CommandMenu("导航") {
-                Button("概览") { section = .overview }.keyboardShortcut("1", modifiers: .command)
-                Button("规则") { section = .rules }.keyboardShortcut("2", modifiers: .command)
-                Button("分流会话") { section = .session }.keyboardShortcut("3", modifiers: .command)
+                Button("分流规则") { section = .rules }.keyboardShortcut("1", modifiers: .command)
+                Button("连接方式") { section = .connections }.keyboardShortcut("2", modifiers: .command)
+                Button("诊断与监测") { section = .diagnostics }.keyboardShortcut("3", modifiers: .command)
                 Button("恢复") { section = .recovery }.keyboardShortcut("4", modifiers: .command)
                 Button("Flow 实验") { section = .flow }.keyboardShortcut("5", modifiers: .command)
             }
             CommandMenu("规则") {
                 Button("新建方案") { section = .rules; profiles.newProfile() }
                     .keyboardShortcut("n", modifiers: [.command, .shift])
+                    .disabled(helper.locksRules || profiles.busy)
                 Button("保存方案") { profiles.save() }
                     .keyboardShortcut("s", modifiers: .command)
-                    .disabled(!profiles.canSave)
+                    .disabled(helper.locksRules || !profiles.canSave)
                 Button("重新载入方案") { profiles.reload() }
-                    .disabled(profiles.busy)
+                    .disabled(helper.locksRules || profiles.busy)
             }
             CommandMenu("分流") {
-                Button("检测当前网络") { section = .session; model.detect(previewRules: false) }
+                Button("检测当前网络") { section = .diagnostics; model.detect(previewRules: false) }
                     .keyboardShortcut("r", modifiers: .command)
                     .disabled(model.busy)
                 Button(watchdog.running ? "停止 VPN 监测" : "开始 VPN 监测（只读）") {
-                    section = .overview
+                    section = .diagnostics
                     if watchdog.running { watchdog.stop() } else { watchdog.start() }
                 }
                 Button("预览 IPv4 地址和网段") {
-                    section = .session
+                    section = .diagnostics
                     model.rules = profiles.enabledRules
                     model.detect(previewRules: true)
                 }
@@ -139,10 +155,11 @@ struct ExternalPreviewApp: App {
                 .disabled(model.busy || profiles.busy || profiles.editor.mustReload ||
                           profiles.hasUnsavedChanges || profiles.enabledRules.isEmpty)
                 Divider()
-                Button("停止 / 撤销当前会话") { helper.stop() }
+                Button("关闭分流") { helper.stop() }
                     .keyboardShortcut(".", modifiers: .command)
+                    .disabled(!helper.active && !helper.prepared)
                 Button("核查恢复状态") { section = .recovery; helper.auditRecovery() }
-                    .disabled(helper.busy)
+                    .disabled(helper.busy || helper.prepared || helper.active)
             }
             CommandGroup(replacing: .appTermination) {
                 Button("退出 VPN-Splitter") { NSApplication.shared.terminate(nil) }

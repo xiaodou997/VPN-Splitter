@@ -86,7 +86,11 @@ class HelperBuildTests(unittest.TestCase):
                 self.assertIn('execution=NOT_RUN', stdout.getvalue())
                 app = artifacts[0].parent / 'VPN-Splitter-ExternalControl.app'
                 self.assertEqual(plistlib.loads((app / 'Contents/Info.plist').read_bytes())['CFBundleIdentifier'], b.APP_ID)
-                p = app / 'Contents/Library/LaunchDaemons' / (b.SERVICE + '.plist')
+                icon = app / 'Contents/Resources/AppIcon.icns'
+                self.assertEqual(icon.read_bytes()[:4], b'icns')
+                self.assertEqual(int.from_bytes(icon.read_bytes()[4:8], 'big'), icon.stat().st_size)
+                self.assertTrue((app / 'Contents/Resources/mascot-owl.webp').is_file())
+                p = app / 'Contents/Library/LaunchDaemons'  / (b.SERVICE + '.plist')
                 self.assertEqual(plistlib.loads(p.read_bytes()), b.launch_plist())
                 if signed:
                     requirements = [c for c in commands if '-R' in c]

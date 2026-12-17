@@ -4,6 +4,8 @@
 
 ## 当前交付与下一步
 
+2026-12-17 · [EX-UI-01 分流窗口](evidence/ex-ui-01-consumer-window.md) 交付同屏规则编辑与启停、控制版自动只读检测、规则文件交换和独立 WireGuard 配置结构导入。辅助服务重新核对和显式确认仍保留。已签出持续试用控制版，未替换旧安装。下一步先核对新窗口授权、单目标和域名实际出口及撤销。应用公网直连与 WireGuard 真实连接继续单独验收。
+
 2026-12-16 · [EX-INT-14 分段默认路由与持续试用版](evidence/ex-int-14-segmented-default.md) 已在同一类现场快照上从拒绝推进到 100/100 个窗口可识别、60/60 次目标及网关 GET 通过。本机已签出 Release 持续控制版，未安装或应用。下一步由用户先验一条 IPv4 例外、VPN 对照和停止后恢复，暂缓睡眠、切网和两小时实测。Flow 守卫继续限定在原两种形态。
 
 2026-12-16 · [EX-INT-13 对照与持续会话复验](evidence/ex-int-13-observation-parity.md) 完成原生只读对照工具、桥接地址与邻居采样修复、Flow TCP 退出修复及受控时钟回放。现场仅有一个非作用域 /1，仍拒绝 unsupportedTopology。接下来需在已授权且形态受支持的隔离环境验证真实 DNS 轮换、多目标撤销、睡醒切网和常驻资源，并在同一签名上下文对照自有及争用行。原生读取尚未替换生产采集器。
@@ -20,7 +22,7 @@
 | EX-INT-03D | Helper 协议新增恢复审计/清除动作；GUI 可只读核查候选数，仅在一次零残留审计后开放二次新鲜核查并清除本工具 marker。永不从 marker 重建删除权，也无 GUI 强删路由 |
 | EX-FLOW-01A–03 | first-match 核心 + pass-through provider + App/.systemextension + 显式控制器 + 脱敏报告桥。FLOW-02 TCP 与 FLOW-03 UDP DIRECT relay 数据面均实现并有真机样本（LAN 目标双向往返通过；互联网 DIRECT 在 StrongVPN kill switch 下 fail-closed，与路由层 route-trial 形成能力分工）；DNS 目的端口 53 经 excludedNetworkRules 在拦截层排除并真机确认。见 [FLOW-02 证据](evidence/ex-flow-02-realmachine.md)、[FLOW-03 UDP 证据](evidence/ex-flow-03-udp-relay-realmachine.md) 与 ADR-EX-FLOW-02/03。hostname 缺失主因已定性（[分析](evidence/ex-flow-hostname-missing-analysis.md)：connect-by-IP 应用结构性 nil，缺失=少命中不误命中；分布级受控实验留作 EX-FLOW-04，前置分桶计数 ADR）；睡眠/切网中途行为未验 |
 | EX-INT-07 / 08 / 09 | VPN 健康 watchdog（只读）、relay 热暂停（fail-closed，两个有界动词）、VPN 隔离守卫（断开自动暂停 + 假在线双路探测 + 恢复自动解除）均已真机验证，见 [07](evidence/ex-int-07-vpn-watchdog.md)/[08](evidence/ex-int-08-watchdog-response.md)/[09](evidence/ex-int-09-isolation-guard.md) 证据。边界：守卫需 Flow Probe App 保持运行、睡眠不工作、vpnPathDead 路径仅单测覆盖、Route 侧不做隔离 |
-| External UI | 主窗口为概览/规则/分流会话/恢复/Flow 实验侧边栏；Helper 注册放到 Settings；APPLICATION 规则新增本机 App 模糊搜索/选择，保存显示名 + Signing ID，不保存路径 |
+| External UI | EX-UI-01 已将概览、规则与分流会话合并，左侧连接和设置，更多菜单保留诊断、恢复与 Flow 实验。应用选择仅保存显示名和签名标识 |
 | 持续 IP 试用 | 用户确认优先交付实际试用；显式 sustained 签名候选取消 60 秒活动上限，保留心跳/身份/网络变化撤销。原实验入口仍限时；见 [试用证据](evidence/ex-int-03b-sustained-preview.md)及 ADR-EX-INT-05，非完整发行稳定性通过 |
 | External 下一主线 | 协议 v2 整合与真机回归、route-trial 真实双出口对照、sustained 长会话真机、FLOW-02/03 relay 数据面（TCP+UDP）与隔离守卫、DNS 拦截层排除已完成。关键结论：互联网 DIRECT 在 StrongVPN kill switch 下只能走内核路由层（Helper route-trial），Flow 接口绑定层受限。剩余验收：Flow 睡眠/切网样本、EX-FLOW-04 hostname 可见率分桶受控实验（定性分析已完成，前置分桶计数 [ADR-EX-FLOW-04](adr/ADR-EX-FLOW-04-hostname-bucketing.md) 已立、schema v2 未实现）、route-trial/sustained 多目标与切网中途撤销样本、分钟级以上稳定性（已达小时级：run1 4.5 分钟被 churn 误杀 → ADR-EX-INT-11 豁免修复 → run2 30 分钟 / run3 65 分钟真实 VPN 断开正确 fail-closed / run4 117 分钟疑似睡眠前网络调整正确 fail-closed，详见 ex-int-10-route-domain-realmachine.md；churn 压测采样工具 [sample-neighbor-churn.py](../tools/external/sample-neighbor-churn.py) 已入库，压测样本与睡眠/切网中途样本仍缺；GUI 幻影小窗缺陷已修（WindowGroup defaultSize + 唤醒 frame 自愈 + 禁用 frame 恢复，真机显示器睡眠验证待做）；真机实验协议见 [external-mvp-closure-runbook](external-mvp-closure-runbook.md)）；之后回到 WireGuard 真机闭环（离线准备：go1.27.1 本地 SDK + Signing.local.xcconfig 已就位，缺 Xcode development profile 与系统批准），OpenVPN 最后 |
 | OpenVPN Backlog | 暂停实现；不占当前 External 主线资源。保留原 S3 需求和后续兼容路线 |

@@ -20,6 +20,9 @@ import subprocess
 import sys
 import tempfile
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from brand_resources import install_brand
+
 ROOT = Path(__file__).resolve().parents[2]
 APP_ID = 'io.github.xiaodou997.VPNSplitter.ExternalControl'
 HELPER_ID = 'io.github.xiaodou997.VPNSplitter.ExternalHelper'
@@ -97,8 +100,9 @@ def main() -> int:
                 target.parent.mkdir(parents=True, mode=0o700); shutil.copy2(source, target)
                 if output(['/usr/bin/xcrun', 'lipo', '-archs', str(target)]) != 'arm64': raise ValueError('architecture')
             (app / 'Contents/Info.plist').write_bytes(plistlib.dumps({
+                'CFBundleIconFile': install_brand(app, development=not args.route_trial),
                 'CFBundleIdentifier': APP_ID, 'CFBundleExecutable': 'VPNExternalPreview', 'CFBundlePackageType': 'APPL',
-                'CFBundleName': 'VPN-Splitter External Control', 'CFBundleVersion': '1', 'CFBundleShortVersionString': '0.1',
+                'CFBundleName': 'VPN-Splitter External Control', 'CFBundleVersion': '2', 'CFBundleShortVersionString': '0.1',
                 'LSMinimumSystemVersion': '26.0', 'NSPrincipalClass': 'NSApplication', 'NSHighResolutionCapable': True}))
             daemon = app / 'Contents/Library/LaunchDaemons' / (SERVICE + '.plist')
             daemon.parent.mkdir(parents=True, mode=0o700); daemon.write_bytes(plistlib.dumps(launch_plist()))

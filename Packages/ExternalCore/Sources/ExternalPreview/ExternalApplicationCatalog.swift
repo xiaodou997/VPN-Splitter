@@ -9,6 +9,7 @@ struct ExternalInstalledApplication: Identifiable, Hashable, Sendable {
     let displayName: String
     let signingIdentifier: String
     let bundleIdentifier: String?
+    let location: URL
 }
 
 enum ExternalApplicationCatalogError: Error {
@@ -88,7 +89,7 @@ actor ExternalApplicationCatalog {
               let values = information as? [String: Any],
               let identifier = values[kSecCodeInfoIdentifier as String] as? String,
               valid(identifier) else { return nil }
-        return .init(displayName: name, signingIdentifier: identifier, bundleIdentifier: bundle.bundleIdentifier)
+        return .init(displayName: name, signingIdentifier: identifier, bundleIdentifier: bundle.bundleIdentifier, location: url)
     }
 
     private static func valid(_ value: String) -> Bool {
@@ -131,6 +132,16 @@ final class ExternalApplicationSearchModel: ObservableObject {
     }
 }
 
+struct ExternalAppIcon: View {
+    let identifier: String?
+    var body: some View {
+        if let identifier, let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: identifier) {
+            Image(nsImage: NSWorkspace.shared.icon(forFile: url.path))
+                .resizable().frame(width: 34, height: 34)
+        } else { SplitIcon(symbol: "app") }
+    }
+}
+
 struct ExternalApplicationPicker: View {
     @StateObject private var search = ExternalApplicationSearchModel()
     let selected: (ExternalInstalledApplication) -> Void
@@ -143,18 +154,19 @@ struct ExternalApplicationPicker: View {
                 Spacer()
                 Button("取消") { dismiss() }
             }
-            TextField("搜索应用名称、Bundle ID 或 Signing ID", text: $search.query)
+            TextField("搜索应用名称", text: $search.query)
                 .textFieldStyle(.roundedBorder)
             Text(search.message).font(.caption).foregroundStyle(.secondary)
             List(search.results) { app in
                 Button {
                     selected(app); dismiss()
                 } label: {
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(app.displayName)
-                        Text(app.signingIdentifier).font(.caption.monospaced()).foregroundStyle(.secondary)
-                        if let bundle = app.bundleIdentifier, bundle != app.signingIdentifier {
-                            Text(bundle).font(.caption2.monospaced()).foregroundStyle(.tertiary)
+                    HStack(spacing: 10) {
+                        Image(nsImage: NSWorkspace.shared.icon(forFile: app.location.path))
+                            .resizable().frame(width: 34, height: 34)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(app.displayName)
+                            Text(app.signingIdentifier).font(.caption).foregroundStyle(.secondary)
                         }
                     }.frame(maxWidth: .infinity, alignment: .leading)
                 }.buttonStyle(.plain)

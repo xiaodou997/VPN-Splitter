@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
 """Build the read-only External preview. No developer identity, extension, Helper or Go.
-Only 'run' opens the newly built local app; it reads no system network state before a button press.
+Only 'run' opens the newly built local app; automatic detection is off by default in the ad-hoc preview.
 """
 from __future__ import annotations
 import argparse
@@ -16,6 +16,9 @@ import signal
 import subprocess
 import sys
 import tempfile
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from brand_resources import install_brand
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -74,9 +77,10 @@ def main() -> int:
         executable.parent.mkdir(parents=True, mode=0o700)
         shutil.copy2(source, executable)
         (app / 'Contents/Info.plist').write_bytes(plistlib.dumps({
+            'CFBundleIconFile': install_brand(app, development=True),
             'CFBundleIdentifier': 'io.github.xiaodou997.VPNSplitter.ExternalPreview',
             'CFBundleName': 'VPN-Splitter External Preview', 'CFBundleExecutable': 'VPNExternalPreview',
-            'CFBundlePackageType': 'APPL', 'CFBundleVersion': '1', 'CFBundleShortVersionString': '0.1',
+            'CFBundlePackageType': 'APPL', 'CFBundleVersion': '2', 'CFBundleShortVersionString': '0.1',
             'LSMinimumSystemVersion': '26.0', 'NSPrincipalClass': 'NSApplication',
             'NSHighResolutionCapable': True
         }))

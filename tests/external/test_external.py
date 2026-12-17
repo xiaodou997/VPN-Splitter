@@ -18,7 +18,7 @@ class ExternalContracts(unittest.TestCase):
         package = json.loads(subprocess.check_output(['swift', 'package', '--package-path', str(PACKAGE), 'dump-package'], text=True, timeout=30))
         dependencies = {Path(d['fileSystem'][0]['path']).resolve() for d in package['dependencies']}
         self.assertEqual(dependencies, {(ROOT / 'Packages/PolicyCore').resolve(), (ROOT / 'Packages/ExternalControl').resolve(),
-                                        (ROOT / 'Packages/ExternalFlowWire').resolve()})
+                                        (ROOT / 'Packages/ExternalFlowWire').resolve(), (ROOT / 'Packages/AppCore').resolve()})
         core = next(t for t in package['targets'] if t['name'] == 'ExternalCore')
         self.assertEqual(core['dependencies'], [{'byName': ['PolicyCore', None]}])
         self.assertEqual({t['name'] for t in package['targets']}, {'ExternalCore', 'ExternalPreview', 'ExternalCoreTests'})
@@ -41,7 +41,7 @@ class ExternalContracts(unittest.TestCase):
             self.assertNotIn(token, source)
         self.assertGreaterEqual(source.count('readRoutes()'), 3)  # declaration + two observations
 
-    def test_no_automatic_capture_no_secret_persistence_and_stale_ui_is_cleared(self):
+    def test_manual_preview_event_driven_control_and_stale_ui_is_cleared(self):
         app = (PACKAGE / 'Sources/ExternalPreview/ExternalPreviewApp.swift').read_text()
         navigation = (PACKAGE / 'Sources/ExternalPreview/ExternalNavigationView.swift').read_text()
         source = app + navigation
@@ -52,7 +52,16 @@ class ExternalContracts(unittest.TestCase):
             self.assertIn(token, app)
         self.assertIn('model.detect(previewRules: true)', navigation)
         self.assertIn('model.detect(previewRules: false)', navigation)
-        self.assertIn('NavigationSplitView', navigation)
+        self.assertIn('ExternalProfilesPanel(profiles: profiles, locked: helper.locksRules)', navigation)
+        self.assertIn('ExternalDetection(model: model, helper: helper)', navigation)
+        detector = (PACKAGE / 'Sources/ExternalPreview/ExternalDetection.swift').read_text()
+        for token in ['ExternalControl" && hasEmbeddedHelper', 'automaticVPNDetection', 'SCDynamicStoreSetNotificationKeys',
+                      'guard automatic && !asleep', 'pending?.cancel()', 'model?.detect(previewRules: false)']:
+            self.assertIn(token, detector)
+        for token in ['Timer(', 'while ', 'helper.prepare(', 'helper.apply(', 'helper.register(', 'URLSession']:
+            self.assertNotIn(token, detector)
+        app_target = next(t for t in json.loads(subprocess.check_output(['swift', 'package', '--package-path', str(PACKAGE), 'dump-package'], text=True))['targets'] if t['name']=='ExternalPreview')
+        self.assertIn({'byName':['AppCore', None]}, app_target['dependencies'])
         self.assertIn('Settings {', app)
         self.assertIn('ExternalFlowBridgeModel', app)
         self.assertIn('flowBridge.reload()', navigation)

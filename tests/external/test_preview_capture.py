@@ -35,7 +35,7 @@ struct ExternalObservation: Sendable {
     let capturedAtUptime: TimeInterval
 }
 enum ExternalCore {
-    struct ExternalPreview: Sendable { let observationID: UUID }
+    struct ExternalPreview: Sendable { let observationID: UUID; let topology = ExternalPlanner.Topology() }
 }
 enum ExternalError: String, Error, Sendable {
     case readFailed
@@ -178,6 +178,16 @@ HARNESS = r'''
             model.rules = "different synthetic rule"
             require(model.preview == nil, "edited preview stayed valid")
             model.cancel()
+        case "edit-while-reading":
+            let model = ExternalModel()
+            model.rules = "before"
+            model.detect(previewRules: true)
+            try await waitUntil { await fixture.count == 1 }
+            model.rules = "after"
+            await fixture.finish(1, value: snapshot())
+            try await waitUntil { await fixture.returned == 1 }
+            try await settle()
+            require(!model.busy && model.observation == nil && model.preview == nil, "old in-flight preview survived")
         case "failure-releases-operation":
             let model = ExternalModel()
             model.detect(previewRules: false)
@@ -199,6 +209,7 @@ SCENARIOS = (
     'old-read-cannot-clear-new-operation',
     'expiry-clears-snapshot',
     'edit-invalidates-preview',
+    'edit-while-reading',
     'failure-releases-operation',
 )
 

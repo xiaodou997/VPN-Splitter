@@ -3,91 +3,381 @@
 import SwiftUI
 import ExternalCore
 
+private enum RuleSheet: Identifiable {
+    case application(UUID?), batch, rename, edit(ExternalSavedRule), importing(ExternalSavedProfile)
+    var id: String {
+        switch self {
+        case .application: "application"
+        case .batch: "batch"
+        case .rename: "rename"
+        case .edit(let rule): rule.id.uuidString
+        case .importing(let profile): profile.id.uuidString
+        }
+    }
+}
+
 struct ExternalProfilesPanel: View {
     @ObservedObject var profiles: ExternalProfilesModel
-    @State private var applicationRuleID: UUID?
+    var locked = false
+    @State private var applications = false
+    @State private var sheet: RuleSheet?
+    private var input: String { profiles.batchText }
+    @State private var error: String?
+    @State private var transferring = false
+    @FocusState private var focused: Bool
+
+    private var draft: ExternalSavedProfile? { profiles.editor.draft }
+    private var disabled: Bool {
+        locked || profiles.busy || !profiles.editor.loaded || profiles.editor.mustReload || transferring
+    }
+    private var filtered: [ExternalSavedRule] {
+        draft?.rules.filter { ($0.kind == .application) == applications } ?? []
+    }
     var body: some View {
-        GroupBox("本机规则方案 · EX-INT-03A") {
-            VStack(alignment: .leading, spacing: 12) {
-                HStack {
-                    Menu("选择已保存方案（\(profiles.editor.workspace.profiles.count)/16）") {
-                        ForEach(profiles.editor.workspace.profiles) { item in
-                            Button(item.name) { profiles.select(item.id) }
-                        }
-                    }.disabled(profiles.editor.workspace.profiles.isEmpty || profiles.busy)
-                    Button("新建") { profiles.newProfile() }.disabled(!profiles.editor.loaded || profiles.editor.mustReload || profiles.busy)
-                    Button("重新载入") { profiles.reload() }.disabled(profiles.busy)
-                    if profiles.busy { ProgressView().controlSize(.small) }
-                }
-                Text(profiles.message).font(.callout).textSelection(.enabled)
-                if let draft = profiles.editor.draft {
-                    HStack {
-                        TextField("方案名称", text: Binding(get: { profiles.editor.draft?.name ?? "" }, set: profiles.editName))
-                        Text(profiles.hasUnsavedChanges ? "未保存" : "已保存").font(.caption)
-                    }
-                    Text("DIRECT 规则 · 从上到下检查 · 支持 IP、域名与应用选择器；停用项不进入计划")
-                        .font(.caption)
-                    ForEach(Array(draft.rules.enumerated()), id: \.element.id) { index, rule in
-                        HStack {
-                            Toggle("启用", isOn: Binding(get: {
-                                profiles.editor.draft?.rules.first { $0.id == rule.id }?.enabled ?? false
-                            }, set: { profiles.editRule(rule.id, enabled: $0) })).labelsHidden()
-                                .accessibilityLabel("启用第 \(index + 1) 条规则")
-                            Text("\(index + 1)").font(.caption).frame(width: 22)
-                            Text(rule.kind.rawValue).font(.caption.monospaced()).frame(width: 112, alignment: .leading)
-                            if rule.kind == .application {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    TextField("应用名称", text: Binding(get: {
-                                        profiles.editor.draft?.rules.first { $0.id == rule.id }?.target ?? ""
-                                    }, set: { profiles.editRule(rule.id, text: $0) }))
-                                    if let identifier = profiles.editor.draft?.rules.first(where: { $0.id == rule.id })?.applicationIdentifier {
-                                        Text(identifier).font(.caption2.monospaced()).foregroundStyle(.secondary)
-                                    } else {
-                                        Text("未绑定稳定应用身份").font(.caption2).foregroundStyle(.orange)
-                                    }
-                                }
-                                Button("选择应用…") { applicationRuleID = rule.id }
-                            } else {
-                                TextField("规则值", text: Binding(get: {
-                                    profiles.editor.draft?.rules.first { $0.id == rule.id }?.target ?? ""
-                                }, set: { profiles.editRule(rule.id, text: $0) }))
-                                    .font(.system(.body, design: .monospaced))
-                            }
-                            Button("上移") { profiles.moveRule(rule.id, by: -1) }.disabled(index == 0)
-                            Button("下移") { profiles.moveRule(rule.id, by: 1) }.disabled(index + 1 == draft.rules.count)
-                            Button("移除") { profiles.removeRule(rule.id) }
-                        }
-                    }
-                    Text("每行一条。裸 IP/CIDR 兼容旧格式；也可写 DOMAIN,example.com / DOMAIN-SUFFIX,example.com / DOMAIN-KEYWORD,google / APP,Telegram。").font(.caption)
-                    TextEditor(text: $profiles.batchText).font(.system(.body, design: .monospaced))
-                        .frame(height: 90).border(.secondary)
-                    HStack {
-                        Button("加入规则列表") { profiles.addBatch() }.disabled(profiles.batchText.isEmpty)
-                        Spacer()
-                        Button("放弃编辑") { profiles.discard() }.disabled(!profiles.hasUnsavedChanges)
-                        Button("复制方案") { profiles.duplicate() }.disabled(profiles.editor.mustReload)
-                        Button("删除方案") { profiles.deleteSelected() }
-                            .disabled(!profiles.editor.workspace.profiles.contains { $0.id == draft.id } || profiles.editor.mustReload)
-                        Button("保存方案") { profiles.save() }.disabled(!profiles.canSave)
-                    }
-                    Text(profiles.hasRouteUnsupportedRules
-                        ? "当前含域名关键字/应用规则：已保存但 Route Bypass 整体禁止应用，不会静默忽略。DOMAIN/DOMAIN-SUFFIX 可在 Route 层解析执行；关键字/应用等待 Flow Bypass。"
-                        : (profiles.hasEnabledFlowRules
-                            ? "域名规则将在 Helper 预检时经系统 DNS 解析为 IPv4 /32 直连提案并标注来源；DOMAIN-SUFFIX 仅解析 apex 域名本身。解析失败会整体拒绝，不静默跳过。"
-                            : "当前全部启用规则可由 IPv4 Route Bypass 继续预检；网关、冲突和 Helper 授权仍须另查。"))
-                        .font(.footnote)
-                } else {
-                    Text("新建方案后加入直连目标；再次打开应用会载入上次保存的选择。")
-                }
-            }.padding(8).disabled(profiles.busy)
-        }
-        .sheet(isPresented: Binding(get: { applicationRuleID != nil }, set: { if !$0 { applicationRuleID = nil } })) {
-            ExternalApplicationPicker { app in
-                guard let id = applicationRuleID else { return }
-                profiles.bindApplication(id, app: app)
-                applicationRuleID = nil
+        VStack(alignment: .leading, spacing: 16) {
+            HStack {
+                Text("分流规则").font(.system(size: 25, weight: .bold))
+                Spacer()
+                profileMenu
             }
+            HStack(spacing: 14) {
+                Picker("规则类型", selection: $applications) {
+                    Text("网站与 IP").tag(false)
+                    Text("应用").tag(true)
+                }.pickerStyle(.segmented).labelsHidden().controlSize(.large).fixedSize()
+                    .disabled(!input.isEmpty)
+                Spacer()
+                Button("导入", systemImage: "square.and.arrow.down") { transfer(importing: true) }
+                    .disabled(disabled || profiles.hasUnsavedChanges)
+                Button("导出", systemImage: "square.and.arrow.up") { transfer(importing: false) }
+                    .disabled(profiles.busy || transferring || profiles.hasUnsavedChanges || draft?.rules.isEmpty != false)
+            }.buttonStyle(.borderless)
+            if !locked {
+                if applications {
+                    HStack {
+                        Text("按应用直连尚未开放。可以先保存应用，网站与 IP 规则仍可单独使用。")
+                            .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        Spacer()
+                        Button("选择应用", systemImage: "plus") { sheet = .application(nil) }
+                            .disabled(disabled || profiles.hasUnsavedChanges)
+                    }
+                } else {
+                    HStack(spacing: 10) {
+                        Image(systemName: "globe").foregroundStyle(.secondary)
+                        TextField("输入域名、IPv4 地址或网段", text: $profiles.batchText)
+                            .textFieldStyle(.plain).focused($focused)
+                            .onSubmit { addTarget() }
+                            .onChange(of: input) { error = nil }
+                        .onExitCommand { profiles.batchText = "" }
+                        if !input.isEmpty {
+                            Button { profiles.batchText = "" } label: { Image(systemName: "xmark.circle.fill") }
+                                .buttonStyle(.plain).foregroundStyle(.secondary).accessibilityLabel("清除输入")
+                        }
+                        Button("添加", systemImage: "plus") { addTarget() }
+                            .buttonStyle(.borderedProminent).disabled(input.isEmpty)
+                        Button { sheet = .batch } label: { Image(systemName: "list.bullet.rectangle") }
+                            .disabled(!input.isEmpty).buttonStyle(.borderless).help("批量添加").accessibilityLabel("批量添加")
+                    }
+                    .padding(11).background(SplitStyle.paper, in: .rect(cornerRadius: 13))
+                    .overlay(RoundedRectangle(cornerRadius: 13).strokeBorder(focused ? SplitStyle.tint : SplitStyle.separator))
+                    .disabled(disabled || profiles.editor.isDirty)
+                }
+            }
+            if !input.isEmpty && !applications && !locked {
+                Text("点击“添加”或按回车保存，按 Esc 清空。").font(.caption).foregroundStyle(.secondary)
+            }
+            if profiles.hasRouteUnsupportedRules {
+                SplitNotice(text: "有启用的应用或域名关键字规则。请先停用这些规则，再开启分流。", warning: true)
+            }
+            if let error {
+                SplitNotice(text: error, warning: true)
+            }
+            if let failure = profiles.failure { SplitNotice(text: failure, warning: true) }
+            if profiles.editor.isDirty || profiles.editor.mustReload || (!profiles.editor.loaded && !profiles.busy) {
+                pendingChanges
+            }
+            if filtered.isEmpty {
+                emptyList
+            } else {
+                ScrollView {
+                    SplitPanel {
+                        ForEach(filtered) { rule in
+                            if rule.id != filtered.first?.id { Divider().padding(.leading, 60) }
+                            row(rule)
+                        }
+                    }.padding(1)
+                }
+            }
+            HStack {
+                Image(systemName: locked ? "lock" : "arrow.triangle.branch")
+                Text(locked ? "关闭分流后可以修改规则" : "未选中的流量沿用原 VPN 的设置")
+                Spacer()
+                if profiles.busy { ProgressView().controlSize(.small) }
+                else if let draft, !profiles.hasUnsavedChanges {
+                    Text("\(draft.enabledRules.count) / \(draft.rules.count) 条已启用")
+                }
+            }.font(.callout).foregroundStyle(.secondary)
         }
+        .onChange(of: applications) { error = nil }
+        .onAppear { if !input.isEmpty { focused = true } }
+        .onChange(of: profiles.editor.draft?.id) { error = nil }
+        .onReceive(NotificationCenter.default.publisher(for: .splitFocusTarget)) { _ in
+            applications = false; focused = true
+        }
+        .sheet(item: $sheet) { item in sheetContent(item) }
+    }
+
+    private var profileMenu: some View {
+        Menu {
+            ForEach(profiles.editor.workspace.profiles) { item in
+                Button { profiles.select(item.id) } label: {
+                    if item.id == draft?.id { Label(item.name, systemImage: "checkmark") }
+                    else { Text(item.name) }
+                }
+            }
+            Divider()
+            Button("新建方案…") { profiles.newProfile(); if profiles.hasUnsavedChanges { sheet = .rename } }
+                .disabled(profiles.editor.workspace.profiles.count >= 16 || profiles.hasUnsavedChanges)
+            if draft != nil {
+                Button("重命名…") { sheet = .rename }.disabled(!input.isEmpty || profiles.editor.mustReload)
+                Button("复制为新方案") { profiles.duplicate(); if profiles.hasUnsavedChanges { profiles.save() } }
+                    .disabled(profiles.hasUnsavedChanges || profiles.editor.workspace.profiles.count >= 16)
+                Button("删除方案…", role: .destructive) { profiles.deleteSelected() }
+                    .disabled(profiles.hasUnsavedChanges)
+            }
+            Divider()
+            Button("重新载入") { profiles.reload() }
+        } label: {
+            Label(draft?.name ?? (profiles.editor.workspace.profiles.isEmpty ? "日常使用" : "选择方案"),
+                  systemImage: "square.stack.3d.up").lineLimit(1)
+        }.fixedSize(horizontal: false, vertical: true).frame(maxWidth: 190, alignment: .trailing)
+            .disabled(locked || profiles.busy || transferring)
+    }
+
+    private var pendingChanges: some View {
+        HStack {
+            Text(profiles.editor.mustReload ? "磁盘版本已变化" : profiles.hasUnsavedChanges ? "修改尚未保存" : "方案未载入")
+            Spacer()
+            if profiles.canSave {
+                Button("保存") { profiles.save() }
+                Button("放弃修改") { profiles.discard() }
+            } else { Button("重新载入") { profiles.reload() } }
+        }.disabled(locked || profiles.busy)
+    }
+
+    private var emptyList: some View {
+        VStack(spacing: 12) {
+            Spacer()
+            if !applications, let owl = NSImage(named: "mascot-owl") {
+                Image(nsImage: owl).resizable().scaledToFit().frame(width: 90, height: 90)
+                    .clipShape(RoundedRectangle(cornerRadius: 22)).accessibilityHidden(true)
+            } else {
+                Image(systemName: applications ? "square.grid.2x2" : "point.3.connected.trianglepath.dotted")
+                    .font(.system(size: 34, weight: .medium)).foregroundStyle(SplitStyle.tint)
+                    .frame(width: 78, height: 78).background(SplitStyle.tint.opacity(0.08), in: .circle)
+            }
+            Text(applications ? "还没有保存应用" : "让指定网站直接连接")
+                .font(.system(size: 18, weight: .semibold))
+            if !locked {
+                Text(applications ? "选择本机安装的应用，稍后可在这里管理。" : "添加一个域名或 IP，也可以导入已有的规则文件。")
+                    .foregroundStyle(.secondary)
+                if !applications {
+                    HStack(spacing: 8) {
+                        ForEach(["example.com", "192.0.2.8", "192.0.2.0/24"], id: \.self) { value in
+                            Text(value).font(.system(.caption, design: .monospaced)).padding(.horizontal, 8).padding(.vertical, 5)
+                                .background(.quaternary.opacity(0.6), in: .rect(cornerRadius: 6))
+                        }
+                    }.foregroundStyle(.secondary).accessibilityLabel("示例格式")
+                }
+            }
+            Spacer()
+        }.frame(maxWidth: .infinity).multilineTextAlignment(.center)
+    }
+
+    private func row(_ rule: ExternalSavedRule) -> some View {
+        let isApp = rule.kind == .application
+        let unsupported = !rule.kind.routeResolvable
+        let type = switch rule.kind {
+        case .ipCIDR: rule.target.hasSuffix("/32") ? "IPv4 地址" : "IPv4 网段"
+        case .domain: "域名"
+        case .domainSuffix: "域名后缀 · 仅根域"
+        case .domainKeyword: "域名关键字 · 仅实验"
+        case .application: rule.applicationIdentifier == nil ? "尚未绑定应用" : "已保存 · 暂不支持直连"
+        }
+        return HStack(spacing: 12) {
+            if isApp {
+                ExternalAppIcon(identifier: rule.applicationIdentifier)
+            } else {
+                SplitIcon(symbol: rule.kind == .ipCIDR ? "network" : "globe",
+                          color: rule.kind == .ipCIDR ? .teal : SplitStyle.tint)
+            }
+            VStack(alignment: .leading, spacing: 3) {
+                Text(rule.kind == .ipCIDR && rule.target.hasSuffix("/32") ? String(rule.target.dropLast(3)) : rule.target)
+                    .font(.system(size: 14, weight: .medium)).lineLimit(1).truncationMode(.middle)
+                    .help(rule.target)
+                Text(type).font(.caption).foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 5)
+            if unsupported && !rule.enabled {
+                Text("仅保存").foregroundStyle(.secondary)
+            } else {
+                Toggle(unsupported ? "需停用" : rule.enabled ? "直连" : "跟随 VPN", isOn: Binding(get: { rule.enabled }, set: { enabled in
+                    profiles.editRule(rule.id, enabled: enabled); profiles.save()
+                })).toggleStyle(.switch).controlSize(.small).fixedSize()
+                    .foregroundStyle(rule.enabled ? SplitStyle.tint : Color.secondary)
+                    .accessibilityLabel(rule.target + " 直连")
+            }
+            Menu {
+                Button(isApp ? "重新选择应用…" : "编辑…") {
+                    sheet = isApp ? .application(rule.id) : .edit(rule)
+                }
+                if let identifier = rule.applicationIdentifier { Text(identifier) }
+                Button("上移一位") { move(rule, by: -1) }
+                    .disabled(filtered.first?.id == rule.id)
+                Button("下移一位") { move(rule, by: 1) }
+                    .disabled(filtered.last?.id == rule.id)
+                Button("移除规则", role: .destructive) { profiles.removeRule(rule.id); profiles.save() }
+            } label: { Image(systemName: "ellipsis.circle") }
+                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().accessibilityLabel("管理 " + rule.target)
+        }.padding(.horizontal, 15).padding(.vertical, 11)
+            .disabled(disabled || profiles.hasUnsavedChanges)
+    }
+
+    private func move(_ rule: ExternalSavedRule, by delta: Int) {
+        guard let list = draft?.rules, let start = list.firstIndex(of: rule),
+              let index = filtered.firstIndex(of: rule), filtered.indices.contains(index + delta),
+              let end = list.firstIndex(of: filtered[index + delta]) else { return }
+        for _ in 0..<abs(end - start) { profiles.moveRule(rule.id, by: delta) }
+        profiles.save()
+    }
+
+    private func addTarget() {
+        guard !disabled, !input.isEmpty, !profiles.editor.isDirty else { return }
+        do {
+            let rule = try ExternalRuleTransfer.target(input)
+            guard !contains(rule) else { throw RuleInputError.duplicate }
+            let original = input
+            profiles.batchText = ""
+            do { try profiles.insert([rule]) }
+            catch { profiles.batchText = original; throw error }
+            error = nil; focused = true
+        } catch { self.error = describe(error) }
+    }
+    private func contains(_ rule: ExternalSavedRule, excluding: UUID? = nil) -> Bool {
+        draft?.rules.contains { $0.id != excluding && $0.kind == rule.kind && $0.target == rule.target } ?? false
+    }
+    private func describe(_ error: any Error) -> String {
+        (error as? RuleInputError)?.message ?? (error as? ExternalProfileError)?.message ?? "文件处理失败，原方案未更改。"
+    }
+    private func transfer(importing: Bool) {
+        guard !transferring else { return }
+        transferring = true; error = nil
+        Task { @MainActor in
+            defer { transferring = false }
+            do {
+                if importing, let selected = try await ExternalRuleFiles.choose() { sheet = .importing(selected) }
+                else if !importing, let draft { try await ExternalRuleFiles.export(draft) }
+            } catch { self.error = describe(error) }
+        }
+    }
+
+    @ViewBuilder private func sheetContent(_ item: RuleSheet) -> some View {
+        switch item {
+        case .application(let id):
+            ExternalApplicationPicker { app in
+                do {
+                    if let id {
+                        profiles.bindApplication(id, app: app); profiles.save()
+                    } else {
+                        guard draft?.rules.contains(where: { $0.applicationIdentifier == app.signingIdentifier }) != true
+                            else { throw RuleInputError.duplicate }
+                        try profiles.insert([.init(kind: .application, target: app.displayName,
+                            applicationIdentifier: app.signingIdentifier, enabled: false)])
+                    }
+                } catch { self.error = describe(error) }
+                sheet = nil
+            }
+        case .batch:
+            RuleEditorSheet(title: "批量添加", hint: "每行填写一个域名、IP 或网段，也支持原有带类型的规则。", multiline: true) { text in
+                let rules = try ExternalRuleTransfer.textRules(text)
+                try profiles.insert(rules)
+            }
+        case .edit(let rule):
+            RuleEditorSheet(title: "编辑规则", hint: rule.kind.displayName, initial: rule.target) { text in
+                var edited: ExternalSavedRule
+                if rule.kind == .ipCIDR || rule.kind == .domain {
+                    edited = try ExternalRuleTransfer.target(text)
+                } else { edited = try ExternalSavedRule(kind: rule.kind, target: text).validated() }
+                guard !contains(edited, excluding: rule.id) else { throw RuleInputError.duplicate }
+                edited.enabled = rule.enabled
+                try profiles.replace(rule.id, with: edited)
+            }
+        case .rename:
+            RuleEditorSheet(title: "方案名称", hint: "使用便于识别的名字", initial: draft?.name ?? "") { title in
+                _ = try ExternalSavedProfile(name: title).validated()
+                profiles.editName(title); profiles.save()
+            }
+        case .importing(let incoming):
+            VStack(alignment: .leading, spacing: 16) {
+                Text("导入为新方案").font(.title2.bold())
+                Text("\(incoming.name) · 共 \(incoming.rules.count) 条，启用 \(incoming.enabledRules.count) 条")
+                List(incoming.rules) { rule in
+                    HStack {
+                        Text(rule.kind.displayName).foregroundStyle(.secondary)
+                        Text(rule.target).lineLimit(1).truncationMode(.middle)
+                        Spacer()
+                        Text(!rule.enabled ? "停用" : rule.kind.routeResolvable ? "直连" : "不支持")
+                    }
+                }.frame(height: 210)
+                if incoming.hasEnabledRouteUnsupportedRules {
+                    SplitNotice(text: "包含暂不支持的应用或域名关键字规则。导入后需停用这些规则才能开启。", warning: true)
+                }
+                Text("保留原方案，不会自动开启分流。").foregroundStyle(.secondary)
+                HStack {
+                    Spacer()
+                    Button("取消") { sheet = nil }.keyboardShortcut(.cancelAction)
+                    Button("导入") {
+                        do {
+                            try profiles.insert(incoming.rules, asNew: incoming.name)
+                            applications = incoming.rules.allSatisfy { $0.kind == .application }
+                        } catch { self.error = describe(error) }
+                        sheet = nil
+                    }.buttonStyle(.borderedProminent)
+                }
+            }.frame(width: 430).padding(24)
+        }
+    }
+}
+
+private struct RuleEditorSheet: View {
+    let title: String
+    let hint: String
+    var initial = ""
+    var multiline = false
+    let commit: (String) throws -> Void
+    @State private var text = ""
+    @State private var error: String?
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text(title).font(.title2.bold())
+            Text(hint).foregroundStyle(.secondary)
+            if multiline {
+                TextEditor(text: $text).font(.body.monospaced()).frame(height: 158).border(.separator)
+            } else {
+                TextField(hint, text: $text).textFieldStyle(.roundedBorder)
+            }
+            if let error { SplitNotice(text: error, warning: true) }
+            HStack {
+                Spacer()
+                Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("保存") {
+                    do { try commit(text); dismiss() }
+                    catch { self.error = (error as? RuleInputError)?.message ?? (error as? ExternalProfileError)?.message ?? "无法保存" }
+                }.keyboardShortcut(.defaultAction).disabled(text.isEmpty)
+            }
+        }.frame(width: 410).padding(24).onAppear { text = initial }
     }
 }
 #endif
