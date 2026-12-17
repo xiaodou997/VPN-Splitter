@@ -6,9 +6,9 @@ import XCTest
 final class ExternalFlowWireTests: XCTestCase, @unchecked Sendable {
     func testReportBoundsAndSnapshotValidation() throws {
         var report = ExternalFlowProbeReport()
-        report.total = 4; report.tcp = 4
-        report.withSourceSigningIdentifier = 3
-        report.withRemoteHostname = 2
+        for i in 0..<4 {
+            report.record(transport: .tcp, category: .other, hasSource: i < 3, hasHostname: i < 2)
+        }
         XCTAssertNoThrow(try report.validated())
         report.withRemoteHostname = 5
         XCTAssertThrowsError(try report.validated())
@@ -22,7 +22,7 @@ final class ExternalFlowWireTests: XCTestCase, @unchecked Sendable {
 
     func testProviderMessageStatusMustMatchReportPresence() throws {
         var report = ExternalFlowProbeReport()
-        report.total = 1; report.tcp = 1
+        report.record(transport: .tcp, category: .other, hasSource: false, hasHostname: false)
         XCTAssertNoThrow(try ExternalFlowProbeSnapshot(
             configurationCount: 1, configurationEnabled: true,
             connectionStatus: "connected", providerMessageStatus: "pass",
@@ -47,7 +47,7 @@ final class ExternalFlowWireTests: XCTestCase, @unchecked Sendable {
 
     func testPauseFieldsRoundtripAndStayBackwardCompatible() throws {
         var report = ExternalFlowProbeReport()
-        report.total = 3; report.tcp = 3
+        for _ in 0..<3 { report.record(transport: .tcp, category: .other, hasSource: false, hasHostname: false) }
         report.relayPaused = true; report.relayRefusedPaused = 2
         let data = try JSONEncoder().encode(report)
         let decoded = try JSONDecoder().decode(ExternalFlowProbeReport.self, from: data)
@@ -70,7 +70,7 @@ final class ExternalFlowWireTests: XCTestCase, @unchecked Sendable {
 
     func testUDPRelayFieldsRoundtripAndStayBackwardCompatible() throws {
         var report = ExternalFlowProbeReport()
-        report.total = 5; report.tcp = 2; report.udp = 3
+        for i in 0..<5 { report.record(transport: i < 2 ? .tcp : .udp, category: .other, hasSource: false, hasHostname: false) }
         report.relayUDPStarted = 3; report.relayUDPActive = 1
         report.relayUDPCompleted = 1; report.relayUDPFailed = 1
         let data = try JSONEncoder().encode(report)
@@ -89,7 +89,7 @@ final class ExternalFlowWireTests: XCTestCase, @unchecked Sendable {
         XCTAssertNoThrow(try old.validated())
         // UDP counters are bounded like every other counter.
         var invalidSum = ExternalFlowProbeReport()
-        invalidSum.total = 1; invalidSum.udp = 1
+        invalidSum.record(transport: .udp, category: .other, hasSource: false, hasHostname: false)
         invalidSum.relayUDPStarted = 1; invalidSum.relayUDPCompleted = 2
         XCTAssertThrowsError(try invalidSum.validated())
         var invalidRefusal = ExternalFlowProbeReport()
@@ -105,8 +105,9 @@ final class ExternalFlowWireTests: XCTestCase, @unchecked Sendable {
         let store = ExternalFlowProbeSnapshotStore(directory: root.appendingPathComponent("bridge"))
         let initial = try await store.load()
         XCTAssertNil(initial)
-        var report = ExternalFlowProbeReport(); report.total = 2; report.tcp = 2
-        report.withRemoteHostname = 1
+        var report = ExternalFlowProbeReport()
+        report.record(transport: .tcp, category: .classify("org.telegram.demo"), hasSource: true, hasHostname: true)
+        report.record(transport: .tcp, category: .other, hasSource: false, hasHostname: false)
         let value = ExternalFlowProbeSnapshot(configurationCount: 1, configurationEnabled: true,
                                                connectionStatus: "connected",
                                                providerMessageStatus: "pass", providerReport: report)

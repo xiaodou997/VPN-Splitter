@@ -232,6 +232,13 @@ class ExternalFlowContracts(unittest.TestCase):
             self.assertIn(token, wire)
         for forbidden in ['hostname: String', 'signingIdentifier: String', 'ipAddress', 'remotePort', 'payload']:
             self.assertNotIn(forbidden, wire)
+        self.assertIn('probe-report-v2', controller)
+        self.assertIn('case Data("probe-report-v2".utf8)', provider)
+        self.assertIn('report.format == ExternalFlowProbeReport.schema', controller)
+        self.assertIn('external-flow-probe-v2', wire)
+        self.assertIn('domainRuleSkippedHostnameNil', wire)
+        self.assertIn('applicationMatches', wire)
+        self.assertEqual(provider.count('evaluateWithDiagnostics(descriptor)'), 2)
         self.assertIn('store.load()', bridge)
         self.assertNotIn('startVPNTunnel', bridge)
         self.assertNotIn('saveToPreferences', bridge)

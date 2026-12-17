@@ -35,6 +35,12 @@ public enum ExternalFlowDecision: Equatable, Sendable {
     case systemDefault
 }
 
+public struct ExternalFlowEvaluation: Sendable {
+    public let decision: ExternalFlowDecision
+    public let matchedApplication: Bool
+    public let skippedDomain: Bool
+}
+
 public struct ExternalFlowPolicy: Sendable {
     private enum Matcher: Sendable {
         case ip(IPv4CIDR)
@@ -92,6 +98,11 @@ public struct ExternalFlowPolicy: Sendable {
     }
 
     public func evaluate(_ flow: ExternalFlowDescriptor) -> ExternalFlowDecision {
+        evaluateWithDiagnostics(flow).decision
+    }
+
+    public func evaluateWithDiagnostics(_ flow: ExternalFlowDescriptor) -> ExternalFlowEvaluation {
+        var skipped = false
         let host = hostUse == .none ? nil : Self.normalizedObservedHostname(flow.remoteHostname)
         let ascii = hostUse == .keyword && host?.utf8.allSatisfy { $0 < 128 } == true
         for rule in rules {
@@ -100,10 +111,13 @@ public struct ExternalFlowPolicy: Sendable {
             case .ip(let cidr):
                 matched = flow.destinationIPv4.map(cidr.contains) ?? false
             case .domain(let value):
+                if flow.remoteHostname == nil { skipped = true }
                 matched = host == value
             case .suffix(let value):
+                if flow.remoteHostname == nil { skipped = true }
                 matched = host.map { $0 == value || ($0.hasSuffix(value) && $0.hasSuffix("." + value)) } == true
             case .keyword(let value):
+                if flow.remoteHostname == nil { skipped = true }
                 // Keywords are validated ASCII. Preserve canonical String semantics
                 // on observed Unicode names, including combining characters.
                 if let name = host {
@@ -112,9 +126,13 @@ public struct ExternalFlowPolicy: Sendable {
             case .application(let signing):
                 matched = flow.sourceAppSigningIdentifier == signing
             }
-            if matched { return .direct(ruleID: rule.id) }
+            if matched {
+                let app: Bool
+                if case .application = rule.matcher { app = true } else { app = false }
+                return .init(decision: .direct(ruleID: rule.id), matchedApplication: app, skippedDomain: skipped)
+            }
         }
-        return .systemDefault
+        return .init(decision: .systemDefault, matchedApplication: false, skippedDomain: skipped)
     }
 
     /// Both inputs are nonempty, bounded ASCII. No C-string conversion:

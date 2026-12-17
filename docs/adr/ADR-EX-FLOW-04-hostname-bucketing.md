@@ -2,6 +2,8 @@
 
 日期：2026-10-18。状态：Accepted（离线决策；代码未实现，报告 schema v2 未落地，无真机实验数据）。关联：[ADR-EX-RULE-01](ADR-EX-RULE-01-user-friendly-rules.md)（Flow 层规则语义）、[ADR-EX-INT-10](ADR-EX-INT-10-route-domain-resolution.md)（域名路由层互补路径）、[hostname 缺失定性分析](../evidence/ex-flow-hostname-missing-analysis.md)。
 
+2026-12-17 更新 [ADR-EX-FLOW-04A](ADR-EX-FLOW-04A-source-diagnostics.md) 调整第 1 至 4 条。新版仅生成五类聚合计数，不持久化逐应用标识。下文保留原决策记录。
+
 ## 背景
 
 FLOW-01 元数据验证已定性：remote hostname 是否可见唯一取决于来源应用的建连 API（connect-by-name 才有 hostname；BSD socket + getaddrinfo + connect(IP) 恒 nil），整体可见率约 38%，大头是 Chrome/Electron、IM、node/python 等自带网络栈应用。缺失时 DOMAIN 类规则不命中、flow 留原 VPN——安全方向正确（少命中、不误命中），但"多少比例的流因此无法用 DOMAIN 规则命中"只有定性结论，没有分应用类型的量化分布。

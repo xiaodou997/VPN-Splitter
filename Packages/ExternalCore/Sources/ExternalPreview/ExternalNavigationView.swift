@@ -323,7 +323,8 @@ struct ExternalFlowPage: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 ExternalPageHeader(title: "Flow 实验",
-                    subtitle: "验证按应用和域名识别并直连 TCP/UDP flow 的能力；FLOW-02/03 数据面已实现，真机验证前不宣称可用。")
+                    subtitle: "仅用于隔离环境测试。常规分流不会启动实验。")
+                ExternalFlowTrial(bridge: flowBridge, locked: locked)
                 if let draft = profiles.editor.draft, draft.rules.contains(where: { !$0.kind.routeResolvable }) {
                     GroupBox("实验规则") {
                         VStack(alignment: .leading, spacing: 10) {

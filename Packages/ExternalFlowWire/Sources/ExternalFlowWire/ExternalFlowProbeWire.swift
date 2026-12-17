@@ -2,7 +2,11 @@
 import Foundation
 
 public struct ExternalFlowProbeReport: Codable, Equatable, Sendable {
-    public static let schema = "external-flow-probe-v1"
+    public static let schema = "external-flow-probe-v2"
+    private static let legacySchema = "external-flow-probe-v1"
+    // Only fixed category names may cross the bridge. nil is a v1 snapshot.
+    public private(set) var buckets: [String: FlowSourceCounts]? = [:]
+    public private(set) var domainRuleSkippedHostnameNil: Int? = 0
     public var format = Self.schema
     public var total = 0
     public var tcp = 0
@@ -41,6 +45,7 @@ public struct ExternalFlowProbeReport: Codable, Equatable, Sendable {
     public init() {}
 
     private enum CodingKeys: String, CodingKey {
+        case buckets, domainRuleSkippedHostnameNil
         case format, total, tcp, udp, withSourceSigningIdentifier, withRemoteHostname, withRemoteEndpoint
         case rulesLoaded, rulesRejected, relayRefusedInterface, relayRefusedLimit
         case relayStarted, relayActive, relayCompleted, relayFailed, relayCancelled
@@ -52,6 +57,17 @@ public struct ExternalFlowProbeReport: Codable, Equatable, Sendable {
     public init(from decoder: any Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         format = try container.decode(String.self, forKey: .format)
+        switch format {
+        case Self.schema:
+            buckets = try container.decode([String: FlowSourceCounts].self, forKey: .buckets)
+            domainRuleSkippedHostnameNil = try container.decode(Int.self, forKey: .domainRuleSkippedHostnameNil)
+        case Self.legacySchema:
+            guard !container.contains(.buckets), !container.contains(.domainRuleSkippedHostnameNil) else {
+                throw ExternalFlowProbeWireError.invalidReport
+            }
+            buckets = nil; domainRuleSkippedHostnameNil = nil
+        default: throw ExternalFlowProbeWireError.unsupportedVersion
+        }
         total = try container.decode(Int.self, forKey: .total)
         tcp = try container.decode(Int.self, forKey: .tcp)
         udp = try container.decode(Int.self, forKey: .udp)
@@ -77,11 +93,36 @@ public struct ExternalFlowProbeReport: Codable, Equatable, Sendable {
         relayUDPRefusedLimit = try container.decodeIfPresent(Int.self, forKey: .relayUDPRefusedLimit) ?? 0
     }
 
+    public var applicationMatches: Int? {
+        buckets?.values.reduce(0) { $0 + $1.applicationMatches }
+    }
+
+    public mutating func record(transport: FlowTransport, category: FlowSourceCategory,
+                                hasSource: Bool, hasHostname: Bool, applicationMatched: Bool = false,
+                                skippedDomain: Bool = false) {
+        guard total < 10_000_000, buckets != nil else { return }
+        total += 1
+        if transport == .tcp { tcp += 1; withRemoteEndpoint += 1 }
+        if transport == .udp { udp += 1 }
+        if hasSource { withSourceSigningIdentifier += 1 }
+        if hasHostname { withRemoteHostname += 1 }
+        if skippedDomain && !hasHostname { domainRuleSkippedHostnameNil? += 1 }
+        buckets?[category.rawValue, default: FlowSourceCounts()].add(
+            transport: transport, hostname: hasHostname, application: applicationMatched)
+    }
+
+    public func legacyReport() -> Self {
+        var copy = self
+        copy.format = Self.legacySchema
+        copy.buckets = nil; copy.domainRuleSkippedHostnameNil = nil
+        return copy
+    }
+
     public var appIdentityObservable: Bool { total > 0 && withSourceSigningIdentifier > 0 }
     public var hostnameObservable: Bool { total > 0 && withRemoteHostname > 0 }
 
     public func validated() throws -> Self {
-        guard format == Self.schema else { throw ExternalFlowProbeWireError.unsupportedVersion }
+        guard format == Self.schema || format == Self.legacySchema else { throw ExternalFlowProbeWireError.unsupportedVersion }
         let values = [total, tcp, udp, withSourceSigningIdentifier, withRemoteHostname, withRemoteEndpoint,
                       rulesRejected, relayRefusedInterface, relayRefusedLimit, relayRefusedPaused,
                       relayStarted, relayActive, relayCompleted, relayFailed, relayCancelled,
@@ -101,6 +142,21 @@ public struct ExternalFlowProbeReport: Codable, Equatable, Sendable {
               relayUDPRefusedLimit <= total,
               relayUDPActive <= relayUDPStarted,
               relayUDPCompleted + relayUDPFailed + relayUDPCancelled <= relayUDPStarted else {
+            throw ExternalFlowProbeWireError.invalidReport
+        }
+        if format == Self.schema {
+            guard let buckets, let skipped = domainRuleSkippedHostnameNil,
+                  (0...(total - withRemoteHostname)).contains(skipped),
+                  buckets.count <= FlowSourceCategory.allCases.count,
+                  buckets.allSatisfy({ FlowSourceCategory(rawValue: $0.key) != nil && $0.value.valid }),
+                  buckets.values.reduce(0, { $0 + $1.total }) == total,
+                  buckets.values.reduce(0, { $0 + $1.tcp }) == tcp,
+                  buckets.values.reduce(0, { $0 + $1.udp }) == udp,
+                  buckets.values.reduce(0, { $0 + $1.withRemoteHostname }) == withRemoteHostname,
+                  (applicationMatches ?? 0) <= withSourceSigningIdentifier else {
+                throw ExternalFlowProbeWireError.invalidReport
+            }
+        } else if buckets != nil || domainRuleSkippedHostnameNil != nil {
             throw ExternalFlowProbeWireError.invalidReport
         }
         return self

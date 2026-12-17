@@ -12,8 +12,11 @@ public enum ExternalFlowRelayGate {
     }
     public static func decide(policy: ExternalFlowPolicy?, paused: Bool,
                               descriptor: ExternalFlowDescriptor, hasInterface: Bool) -> Decision {
-        guard let policy else { return .passThrough }
-        guard case .direct = policy.evaluate(descriptor) else { return .passThrough }
+        decide(match: policy?.evaluate(descriptor) ?? .systemDefault, paused: paused, hasInterface: hasInterface)
+    }
+
+    public static func decide(match: ExternalFlowDecision, paused: Bool, hasInterface: Bool) -> Decision {
+        guard case .direct = match else { return .passThrough }
         if paused { return .closedPaused }
         return hasInterface ? .relay : .refusedInterface
     }

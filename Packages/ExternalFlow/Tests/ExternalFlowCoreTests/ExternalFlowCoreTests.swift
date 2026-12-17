@@ -82,8 +82,8 @@ final class ExternalFlowCoreTests: XCTestCase {
 
     func testProbeReportContainsCountsOnly() throws {
         var report = ExternalFlowProbeReport()
-        report.total = 2; report.tcp = 1; report.udp = 1
-        report.withSourceSigningIdentifier = 1; report.withRemoteHostname = 1
+        report.record(transport: .tcp, category: .browser, hasSource: true, hasHostname: true)
+        report.record(transport: .udp, category: .other, hasSource: false, hasHostname: false)
         let data = try JSONEncoder().encode(report)
         let text = String(decoding: data, as: UTF8.self)
         XCTAssertTrue(text.contains(ExternalFlowProbeReport.schema))

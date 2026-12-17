@@ -94,6 +94,33 @@ public enum ManagedWireGuardInput {
         let archive = policyArchive.withUnsafeBytes { Data($0) }
         let metadata = try inspectConfiguration(source)
         let policy = try decodePolicy(archive)
+        let count = try routeCount(metadata: metadata, policy: policy)
+        return .init(configuration: source, policyArchive: archive, metadata: metadata,
+                     policy: policy, vpnRouteCount: count)
+    }
+
+    /// Checks a saved, non-secret structural draft only. Never issues a runnable
+    /// input or reconstructs configuration bytes. Explicit CIDR bases prevent
+    /// quietly widening an address when a user intended a single host.
+    public static func reviewDraft(_ metadata: WGMetadata, targets: String) throws -> Int {
+        guard targets.utf8.count <= maximumBytes else { throw ManagedWireGuardInputError.policyLimit }
+        do { try metadata.validate() } catch { throw ManagedWireGuardInputError.configuration }
+        try checkScope(metadata)
+        let lines = targets.split(whereSeparator: \.isNewline)
+            .map { String($0).trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        guard (1...maximumRules).contains(lines.count) else { throw ManagedWireGuardInputError.policyLimit }
+        let cidrs = try lines.map { line -> String in
+            let text = line.contains("/") ? line : line + "/32"
+            guard let cidr = try? IPv4CIDR(text), cidr.description == text else {
+                throw ManagedWireGuardInputError.policy
+            }
+            return text
+        }
+        let policy = try decodePolicy(encodeIncludePolicy(cidrs.joined(separator: "\n")))
+        return try routeCount(metadata: metadata, policy: policy)
+    }
+
+    private static func routeCount(metadata: WGMetadata, policy: IPv4Policy) throws -> Int {
         // This context is deliberately private and NEVER returned as a runtime epoch.
         let context = PlanContext(sessionID: "material-validation-only", backendID: "wireguard",
                                   generation: 0, networkEpoch: 0)
@@ -113,9 +140,7 @@ public enum ManagedWireGuardInput {
                 limits: .init(maxRules: maximumRules))
             let count = checked.overrides.filter { $0.action == .vpn }.count
             guard count > 0 else { throw ManagedWireGuardInputError.policy }
-            // Do not expose either planning-only plan as something installable by NE.
-            return .init(configuration: source, policyArchive: archive, metadata: metadata,
-                         policy: policy, vpnRouteCount: count)
+            return count
         } catch let error as PolicyCompilationError {
             if error.diagnostics.contains(where: { $0.code == .infrastructureConflict }) {
                 throw ManagedWireGuardInputError.infrastructureConflict
@@ -145,6 +170,11 @@ public enum ManagedWireGuardInput {
             default: throw ManagedWireGuardInputError.configuration
             }
         } catch { throw ManagedWireGuardInputError.configuration }
+        try checkScope(metadata)
+        return metadata
+    }
+
+    private static func checkScope(_ metadata: WGMetadata) throws {
         guard metadata.peers.count == 1 else { throw ManagedWireGuardInputError.singlePeer }
         if metadata.addresses.contains(where: \.isIPv6) || metadata.dnsServers.contains(where: { $0.contains(":") }) ||
             metadata.peers.contains(where: { $0.endpoint?.isIPv6 == true || $0.allowedIPs.contains(where: \.isIPv6) }) {
@@ -164,7 +194,6 @@ public enum ManagedWireGuardInput {
             throw ManagedWireGuardInputError.dnsNotSupported
         }
         guard !metadata.peers[0].allowedIPs.isEmpty else { throw ManagedWireGuardInputError.allowedIPs }
-        return metadata
     }
 
     /// Encode the same v1 binary plist used by 08C. Canonicalization is limited to rules,

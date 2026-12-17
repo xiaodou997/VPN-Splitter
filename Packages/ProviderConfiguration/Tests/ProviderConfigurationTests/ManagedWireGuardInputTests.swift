@@ -45,6 +45,34 @@ final class ManagedWireGuardInputTests: XCTestCase {
         }
     }
 
+    func testDraftReviewUsesFormalConstraintsAndNeverWidensHostBits() throws {
+        let metadata = try WireGuardImport.parse(source())
+        let count = try ManagedWireGuardInput.reviewDraft(metadata, targets: "10.20.1.0/24\n10.20.1.4\n10.20.2.7")
+        XCTAssertEqual(count, try prepare(rules: "10.20.1.0/24\n10.20.1.4/32\n10.20.2.7/32").vpnRouteCount)
+        for text in ["10.20.1.4/24", "example.org", "10.20.1.2\n::1", "10.20.1.1/33"] {
+            reject(.policy) { _ = try ManagedWireGuardInput.reviewDraft(metadata, targets: text) }
+        }
+        for text in ["", Array(repeating: "10.20.1.2", count: 257).joined(separator: "\n")] {
+            reject(.policyLimit) { _ = try ManagedWireGuardInput.reviewDraft(metadata, targets: text) }
+        }
+    }
+
+    func testDraftAndFormalInputRejectTheSameUnsupportedConfigurations() throws {
+        let cases: [(Data, String, ManagedWireGuardInputError)] = [
+            (source(), "10.21.0.0/24", .outsideAllowedIPs),
+            (source(allowed: "0.0.0.0/0"), "198.51.100.9/32", .infrastructureConflict),
+            (source(allowed: "0.0.0.0/0"), "127.0.0.1/32", .infrastructureConflict),
+            (source(endpoint: "host.example:1234"), "10.20.0.0/16", .endpoint),
+            (source(extra: "DNS = 192.0.2.1"), "10.20.0.0/16", .dnsNotSupported),
+            (source(allowed: "::/0"), "10.20.0.0/16", .ipv6)
+        ]
+        for (bytes, target, expected) in cases {
+            let metadata = try WireGuardImport.parse(bytes)
+            reject(expected) { _ = try ManagedWireGuardInput.reviewDraft(metadata, targets: target) }
+            reject(expected) { _ = try prepare(bytes, rules: target) }
+        }
+    }
+
     func testValidInputBuildsActualPolicyAndPreservesProtocolBytes() throws {
         let config = source(extra: "ListenPort = 0\nMTU = 1420")
         let archive = try ManagedWireGuardInput.encodeIncludePolicy("10.20.1.7/24\n10.20.1.128/25")

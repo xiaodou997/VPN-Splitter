@@ -2,6 +2,10 @@
 
 EX-FLOW-01 的目标不是立即替换现有 Route Bypass，而是先验证 macOS Transparent Proxy 在第三方 VPN 已连接时能否稳定提供规则所需的 flow 元数据。当前已有 first-match 规则核心、TCP/UDP provider、签名并公证的 App + systemextension、显式控制器以及主程序只读报告桥；FLOW-01F 已完成一次本机 pass-through 与第三方 VPN 共存验证。FLOW-02 已实现 TCP DIRECT relay 数据面（匹配规则的 TCP flow 由 provider 绑定物理接口直连复制，fail-closed），TCP 直连与暂停闭环已有真机样本（[ex-flow-02-realmachine.md](evidence/ex-flow-02-realmachine.md)、[ex-int-09-isolation-guard.md](evidence/ex-int-09-isolation-guard.md)）；FLOW-03 已实现 UDP DIRECT relay 数据面（endpoint 键控有界 relay，仅应用/域名规则接管 UDP，离线测试通过、真机未验证）。**完整验收矩阵（UDP/QUIC 真机出口对照、DNS、睡眠/切网、hostname 缺失分析）未完成，仍不得宣称可用**。
 
+## 本机单应用对照
+
+[EX-FLOW-04A 操作与限制](evidence/ex-flow-04a-wg-int-11.md)列出构建号 3 的入口与待验项。现有控制版可从本机应用列表单独导出一条实验规则。新探针使用 v2 统计，按固定的五种来源类别汇总 TCP、UDP、可见域名和应用首条命中数。主机名缺失而实际跳过域名规则的连接单独计数。命中不代表实际出口。旧探针只提供旧计数。
+
 ## 当前安全入口
 
 普通用户执行：
@@ -101,13 +105,13 @@ FLOW-01D 使用单向诊断桥：
 
 ```text
 Transparent Proxy Provider
-        ↓ provider message: probe-report-v1
+        ↓ provider message: probe-report-v2
 Flow Probe App
         ↓ user-local snapshot.json (0600)
 VPN-Splitter 主程序 / Flow 实验
 ```
 
-Probe App 只有用户点击“刷新并发布脱敏报告”时才执行：加载自己的配置；若连接为 connected 且 connection 能作为 `NETunnelProviderSession`，发送 `probe-report-v1`；解码有界计数；写入 `~/Library/Application Support/io.github.xiaodou997.VPNSplitter.FlowProbeBridge/snapshot.json`。
+Probe App 只有用户点击“刷新并发布脱敏报告”时才执行：加载自己的配置；若连接为 connected 且 connection 能作为 `NETunnelProviderSession`，发送 `probe-report-v2`；解码有界计数；写入 `~/Library/Application Support/io.github.xiaodou997.VPNSplitter.FlowProbeBridge/snapshot.json`。
 
 快照只含：
 

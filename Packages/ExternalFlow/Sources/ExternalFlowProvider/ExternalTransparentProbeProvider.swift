@@ -9,14 +9,13 @@ import ExternalFlowWire
 final class ProbeCounters: @unchecked Sendable {
     private let lock = NSLock()
     private var report = ExternalFlowProbeReport()
-    func record(_ flow: NEAppProxyFlow) {
+    func record(_ transport: FlowTransport, source: String?, hasHostname: Bool,
+                evaluation: ExternalFlowEvaluation? = nil) {
+        let category = FlowSourceCategory.classify(source)
         lock.lock(); defer { lock.unlock() }
-        report.total += 1
-        if flow is NEAppProxyTCPFlow { report.tcp += 1 }
-        if flow is NEAppProxyUDPFlow { report.udp += 1 }
-        if !flow.metaData.sourceAppSigningIdentifier.isEmpty { report.withSourceSigningIdentifier += 1 }
-        if flow.remoteHostname != nil { report.withRemoteHostname += 1 }
-        if flow is NEAppProxyTCPFlow { report.withRemoteEndpoint += 1 }
+        report.record(transport: transport, category: category, hasSource: source?.isEmpty == false,
+                      hasHostname: hasHostname, applicationMatched: evaluation?.matchedApplication == true,
+                      skippedDomain: evaluation?.skippedDomain == true)
     }
     func recordRulesLoaded(_ count: Int) {
         lock.lock(); defer { lock.unlock() }
@@ -109,9 +108,9 @@ public final class ExternalTransparentProbeProvider: NETransparentProxyProvider 
     }
 
     public override func handleNewFlow(_ flow: NEAppProxyFlow) -> Bool {
-        counters.record(flow)
         if let tcp = flow as? NEAppProxyTCPFlow { return engine.handle(tcp, counters: counters) }
         if let udp = flow as? NEAppProxyUDPFlow { return engine.handle(udp, counters: counters) }
+        counters.record(.other, source: flow.metaData.sourceAppSigningIdentifier, hasHostname: flow.remoteHostname != nil)
         return false
     }
 
@@ -122,13 +121,15 @@ public final class ExternalTransparentProbeProvider: NETransparentProxyProvider 
                                           completionHandler: ((Data?) -> Void)? = nil) {
         switch messageData {
         case Data("probe-report-v1".utf8):
+            completionHandler?(try? JSONEncoder().encode(currentReport().legacyReport()))
+        case Data("probe-report-v2".utf8):
             completionHandler?(try? JSONEncoder().encode(currentReport()))
         case Data("relay-pause-v1".utf8):
             engine.setPaused(true)
-            completionHandler?(try? JSONEncoder().encode(currentReport()))
+            completionHandler?(try? JSONEncoder().encode(currentReport().legacyReport()))
         case Data("relay-resume-v1".utf8):
             engine.setPaused(false)
-            completionHandler?(try? JSONEncoder().encode(currentReport()))
+            completionHandler?(try? JSONEncoder().encode(currentReport().legacyReport()))
         default:
             completionHandler?(nil)
         }

@@ -66,7 +66,7 @@ final class FlowProbeController: NSObject, ObservableObject, OSSystemExtensionRe
                 manager = try await Self.requireManager()
             }
             try manager.connection.startVPNTunnel()
-            self.configurationStatus = "已请求启动 TCP/UDP metadata 探针；provider 仍对所有 flow 返回 false；DNS（目的端口 53）不进入代理。"
+            self.configurationStatus = "已请求启动探针。匹配已加载规则的连接可能直连，请刷新报告确认。DNS 端口 53 不进入代理。"
         }
     }
 
@@ -136,7 +136,8 @@ final class FlowProbeController: NSObject, ObservableObject, OSSystemExtensionRe
             let store = try ExternalFlowProbeSnapshotStore.applicationStore()
             try await store.save(snapshot)
             if let report = attempt.1 {
-                self.configurationStatus = "provider message=PASS；TCP \(report.tcp) / UDP \(report.udp)，App ID 可见 \(report.withSourceSigningIdentifier)，hostname 可见 \(report.withRemoteHostname)；rules=\(report.rulesLoaded)，relay started/completed/failed=\(report.relayStarted)/\(report.relayCompleted)/\(report.relayFailed)，UDP relay=\(report.relayUDPStarted)/\(report.relayUDPCompleted)/\(report.relayUDPFailed)。"
+                let appHits = report.applicationMatches ?? 0
+                self.configurationStatus = "应用规则命中 \(appHits) 次。TCP \(report.tcp) / UDP \(report.udp)，App ID 可见 \(report.withSourceSigningIdentifier)，hostname 可见 \(report.withRemoteHostname)；rules=\(report.rulesLoaded)，relay started/completed/failed=\(report.relayStarted)/\(report.relayCompleted)/\(report.relayFailed)，UDP relay=\(report.relayUDPStarted)/\(report.relayUDPCompleted)/\(report.relayUDPFailed)。"
             } else {
                 self.configurationStatus = "已发布配置/连接状态；provider message=" + (attempt.0 ?? "not_attempted") + "。"
             }
@@ -222,7 +223,7 @@ final class FlowProbeController: NSObject, ObservableObject, OSSystemExtensionRe
         }
         let data: Data?
         do {
-            data = try await sendProviderMessage(session, verb: "probe-report-v1")
+            data = try await sendProviderMessage(session, verb: "probe-report-v2")
         } catch {
             return ("send_failed", nil)
         }
@@ -231,6 +232,7 @@ final class FlowProbeController: NSObject, ObservableObject, OSSystemExtensionRe
         }
         do {
             let report = try JSONDecoder().decode(ExternalFlowProbeReport.self, from: data).validated()
+            guard report.format == ExternalFlowProbeReport.schema else { return ("invalid_response", nil) }
             return ("pass", report)
         } catch {
             return ("invalid_response", nil)

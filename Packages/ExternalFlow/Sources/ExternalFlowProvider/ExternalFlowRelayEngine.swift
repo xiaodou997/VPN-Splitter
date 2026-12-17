@@ -4,6 +4,7 @@ import Foundation
 import Network
 import NetworkExtension
 import ExternalFlowCore
+import ExternalFlowWire
 
 /// NSLock confined to synchronous helpers (Swift 6 forbids it in async bodies).
 private final class LockedBox<Value>: @unchecked Sendable {
@@ -104,14 +105,16 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
     /// over and closed immediately instead of being relayed or handed back.
     func handle(_ flow: NEAppProxyTCPFlow, counters: ProbeCounters) -> Bool {
         let (policy, paused, interface) = state.withLock { ($0.policy, $0.paused, $0.interface) }
-        guard let policy else { return false } // Probe counters were already recorded.
         let signingIdentifier = flow.metaData.sourceAppSigningIdentifier
         let descriptor = ExternalFlowDescriptor(
             sourceAppSigningIdentifier: signingIdentifier.isEmpty ? nil : signingIdentifier,
             remoteHostname: flow.remoteHostname,
-            remoteEndpointHost: Self.hostString(flow.remoteFlowEndpoint))
-        switch ExternalFlowRelayGate.decide(policy: policy, paused: paused, descriptor: descriptor,
-                                            hasInterface: interface != nil) {
+            remoteEndpointHost: policy == nil ? nil : Self.hostString(flow.remoteFlowEndpoint))
+        let evaluation = policy?.evaluateWithDiagnostics(descriptor)
+        counters.record(.tcp, source: descriptor.sourceAppSigningIdentifier,
+                        hasHostname: descriptor.remoteHostname != nil, evaluation: evaluation)
+        switch ExternalFlowRelayGate.decide(match: evaluation?.decision ?? .systemDefault,
+                                            paused: paused, hasInterface: interface != nil) {
         case .passThrough:
             return false
         case .closedPaused:
@@ -138,14 +141,16 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
     /// as for TCP.
     func handle(_ flow: NEAppProxyUDPFlow, counters: ProbeCounters) -> Bool {
         let (policy, paused, interface) = state.withLock { ($0.policy, $0.paused, $0.interface) }
-        guard let policy else { return false } // Probe counters were already recorded.
         let signingIdentifier = flow.metaData.sourceAppSigningIdentifier
         let descriptor = ExternalFlowDescriptor(
             sourceAppSigningIdentifier: signingIdentifier.isEmpty ? nil : signingIdentifier,
             remoteHostname: flow.remoteHostname,
             remoteEndpointHost: nil)
-        switch ExternalFlowRelayGate.decide(policy: policy, paused: paused, descriptor: descriptor,
-                                            hasInterface: interface != nil) {
+        let evaluation = policy?.evaluateWithDiagnostics(descriptor)
+        counters.record(.udp, source: descriptor.sourceAppSigningIdentifier,
+                        hasHostname: descriptor.remoteHostname != nil, evaluation: evaluation)
+        switch ExternalFlowRelayGate.decide(match: evaluation?.decision ?? .systemDefault,
+                                            paused: paused, hasInterface: interface != nil) {
         case .passThrough:
             return false
         case .closedPaused:

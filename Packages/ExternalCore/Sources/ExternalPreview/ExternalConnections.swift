@@ -3,6 +3,7 @@
 import SwiftUI
 import UniformTypeIdentifiers
 import AppCore
+import ProviderConfiguration
 import ExternalCore
 
 /// A separate metadata-only workspace. Never open or upgrade LocalDev data.
@@ -38,6 +39,7 @@ struct ExternalConnections: View {
     @State private var drafts = ConnectionDrafts()
     @State private var saved: [ProfileDraft] = []
     @State private var pending: ProfileDraft?
+    @State private var reviewing: ProfileDraft?
     @State private var removal: ProfileDraft?
     @State private var busy = false
     @State private var error: String?
@@ -80,6 +82,7 @@ struct ExternalConnections: View {
                                     .font(.caption).foregroundStyle(.secondary)
                             }
                             Spacer()
+                            Button("检查分流范围") { reviewing = draft }.disabled(busy)
                             Button("移除") { removal = draft }.disabled(busy)
                         }.padding()
                     }
@@ -87,6 +90,11 @@ struct ExternalConnections: View {
             }
         }
         .task { await refresh() }
+        .sheet(item: $reviewing) { draft in
+            if let metadata = draft.wireGuard {
+                WireGuardReview(name: draft.name, metadata: metadata)
+            }
+        }
         .sheet(item: $pending) { draft in
             VStack(alignment: .leading, spacing: 14) {
                 Text("导入 WireGuard 设置").font(.title2.bold())
@@ -135,6 +143,54 @@ struct ExternalConnections: View {
                 pending = draft
             } catch { self.error = (error as? WGImportError)?.message ?? "无法读取配置文件。" }
         }
+    }
+}
+
+private struct WireGuardReview: View {
+    let name: String
+    let metadata: WGMetadata
+    @State private var targets = ""
+    @State private var result: Result<Int, ManagedWireGuardInputError>?
+    @State private var checking = false
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("检查 WireGuard 分流范围").font(.title2.bold())
+            Text(name).lineLimit(1)
+            Text("填写希望通过 WireGuard 访问的 IPv4 地址或网段，每行一项。这里的方向与第三方 VPN 的直连规则相反。")
+                .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            TextEditor(text: $targets).font(.body.monospaced()).frame(height: 110)
+                .border(.separator).disabled(checking).accessibilityLabel("通过 WireGuard 访问的目标")
+                .onChange(of: targets) { result = nil }
+            if let result {
+                switch result {
+                case .success(let count):
+                    SplitNotice(text: "范围检查通过，合并为 \(count) 条 VPN 路由。尚未建立连接或验证出口。")
+                case .failure(let error):
+                    SplitNotice(text: error == .policy ? "请输入 IPv4 地址或对齐的网段，例如 10.0.0.7 或 10.0.0.0/24。" : error.message,
+                                warning: true)
+                }
+            }
+            Text("只检查已导入的配置结构。不会保存这些输入、访问密钥或更改网络。")
+                .font(.callout).foregroundStyle(.secondary)
+            HStack {
+                Spacer()
+                Button("关闭") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button(checking ? "检查中…" : "检查范围") {
+                    checking = true
+                    let input = targets
+                    Task { @MainActor in
+                        result = await Task.detached { [metadata] in
+                            do { return Result<Int, ManagedWireGuardInputError>.success(
+                                try ManagedWireGuardInput.reviewDraft(metadata, targets: input)) }
+                            catch { return .failure(error as? ManagedWireGuardInputError ?? .configuration) }
+                        }.value
+                        checking = false
+                    }
+                }.buttonStyle(.borderedProminent).disabled(checking || targets.isEmpty)
+            }
+        }.frame(width: 445).padding(24)
     }
 }
 #endif

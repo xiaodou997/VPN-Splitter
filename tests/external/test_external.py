@@ -18,7 +18,8 @@ class ExternalContracts(unittest.TestCase):
         package = json.loads(subprocess.check_output(['swift', 'package', '--package-path', str(PACKAGE), 'dump-package'], text=True, timeout=30))
         dependencies = {Path(d['fileSystem'][0]['path']).resolve() for d in package['dependencies']}
         self.assertEqual(dependencies, {(ROOT / 'Packages/PolicyCore').resolve(), (ROOT / 'Packages/ExternalControl').resolve(),
-                                        (ROOT / 'Packages/ExternalFlowWire').resolve(), (ROOT / 'Packages/AppCore').resolve()})
+                                        (ROOT / 'Packages/ExternalFlowWire').resolve(), (ROOT / 'Packages/AppCore').resolve(),
+                                        (ROOT / 'Packages/ProviderConfiguration').resolve()})
         core = next(t for t in package['targets'] if t['name'] == 'ExternalCore')
         self.assertEqual(core['dependencies'], [{'byName': ['PolicyCore', None]}])
         self.assertEqual({t['name'] for t in package['targets']}, {'ExternalCore', 'ExternalPreview', 'ExternalCoreTests'})
@@ -62,6 +63,11 @@ class ExternalContracts(unittest.TestCase):
             self.assertNotIn(token, detector)
         app_target = next(t for t in json.loads(subprocess.check_output(['swift', 'package', '--package-path', str(PACKAGE), 'dump-package'], text=True))['targets'] if t['name']=='ExternalPreview')
         self.assertIn({'byName':['AppCore', None]}, app_target['dependencies'])
+        self.assertIn({'byName':['ProviderConfiguration', None]}, app_target['dependencies'])
+        connections = (PACKAGE / 'Sources/ExternalPreview/ExternalConnections.swift').read_text()
+        self.assertIn('ManagedWireGuardInput.reviewDraft(', connections)
+        for token in ['ManagedAppWorkflow', 'readCredentials(', 'startVPNTunnel', 'SecItem', 'saveToPreferences']:
+            self.assertNotIn(token, connections)
         self.assertIn('Settings {', app)
         self.assertIn('ExternalFlowBridgeModel', app)
         self.assertIn('flowBridge.reload()', navigation)

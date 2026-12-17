@@ -80,7 +80,7 @@ def main() -> int:
             'CFBundleIconFile': install_brand(app, development=True),
             'CFBundleIdentifier': 'io.github.xiaodou997.VPNSplitter.ExternalPreview',
             'CFBundleName': 'VPN-Splitter External Preview', 'CFBundleExecutable': 'VPNExternalPreview',
-            'CFBundlePackageType': 'APPL', 'CFBundleVersion': '2', 'CFBundleShortVersionString': '0.1',
+            'CFBundlePackageType': 'APPL', 'CFBundleVersion': '3', 'CFBundleShortVersionString': '0.1',
             'LSMinimumSystemVersion': '26.0', 'NSPrincipalClass': 'NSApplication',
             'NSHighResolutionCapable': True
         }))
