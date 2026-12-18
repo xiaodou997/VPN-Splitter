@@ -4,7 +4,8 @@
 
 **统一使用 `main`。当前优先支持第三方 VPN 的 IPv4 直连例外，完整 v0.1 尚未发行。**
 
-- [新版分流窗口](docs/evidence/ex-ui-01-consumer-window.md)可直接添加域名、IPv4 或网段，支持 JSON 规则交换、TXT 导入、应用选择和 WireGuard 配置结构导入。可[检查 WireGuard 分流范围与准备单应用对照](docs/evidence/ex-flow-04a-wg-int-11.md)。按应用公网直连与 WireGuard 真实隧道尚未开放。请使用 `VPN-Splitter-ExternalControl.app`，由原客户端连接 VPN。
+- **产品试用入口是签名的 `VPN-Splitter-ExternalControl.app`。** 打开后在「网站与 IP」配置直连目标，在「应用」选择和保存应用，在左侧连接卡片导入 WireGuard 配置并检查范围。使用第三方 VPN 时，由原客户端连接。[操作与验证步骤](docs/evidence/ex-ui-01-consumer-window.md)
+- 应用规则目前可保存，真实应用直连待验收。WireGuard 连接和 Flow 数据面有各自的开发联调入口，供验证扩展、实际出口和恢复。[联调说明](docs/evidence/ex-flow-04a-wg-int-11.md)
 - `/bin/bash dev.sh external-run` 打开只读预览。实际分流需要[签名控制版与系统 Helper](docs/external-helper.md)。[分段默认路由](docs/adr/ADR-EX-INT-14-segmented-default.md)已通过本机只读核查，真实出口待验证。
 - `/bin/bash dev.sh run` 仍打开 [LocalDev 模拟界面](docs/evidence/localdev-03b-lifecycle.md)。本机配置、WireGuard 开发与 External 试用相互独立。
 

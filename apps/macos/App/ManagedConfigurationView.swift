@@ -164,8 +164,8 @@ private struct ConnectionHomeView: View {
                     .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 3) {
-                    Text("VPN-Splitter").font(.title2).bold()
-                    Text("指定地址走 VPN，其他地址保持直连")
+                    Text(model.runtimeAvailable ? "WireGuard 联调" : "VPN-Splitter").font(.title2).bold()
+                    Text(model.runtimeAvailable ? "仅测试按 IPv4 地址分流" : "指定地址走 VPN，其他地址保持直连")
                         .font(.callout).foregroundStyle(.secondary)
                 }
                 Spacer()

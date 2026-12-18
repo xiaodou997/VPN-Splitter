@@ -38,7 +38,7 @@ def generate(root: Path, run: Path, generator=None) -> Path:
     for role, directory in (("app", "App"), ("tunnel", "PacketTunnel")):
         info = plistlib.loads((root / "apps/macos" / directory / "Info.plist").read_bytes())
         info["VPNPacketFlowRuntime"] = True
-        info["CFBundleDisplayName"] = "VPN-Splitter IPv4 Runtime" if role == "app" else "VPN-Splitter Packet Tunnel"
+        info["CFBundleDisplayName"] = "VPN-Splitter WireGuard 联调" if role == "app" else "VPN-Splitter Packet Tunnel"
         info_path = folder / (role + "-Info.plist"); info_path.write_bytes(plistlib.dumps(info))
         for name in ("Debug", "Release", "DeveloperID"):
             settings = objects[gen.ident(role + "." + name)]["buildSettings"]

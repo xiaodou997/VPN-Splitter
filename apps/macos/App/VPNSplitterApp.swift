@@ -7,8 +7,9 @@ struct VPNSplitterApp: App {
     @StateObject private var model = SpikeController()
     @StateObject private var managed = ManagedConfigurationModel.shared
     @NSApplicationDelegateAdaptor(ManagedAppDelegate.self) private var appDelegate
+
     var body: some Scene {
-        WindowGroup("VPN-Splitter") {
+        WindowGroup(managed.runtimeAvailable ? "VPN-Splitter · WireGuard 联调" : "VPN-Splitter") {
             ManagedConfigurationView().disabled(model.busy)
         }
         Settings {

@@ -52,6 +52,9 @@ class RuntimeProjectTests(unittest.TestCase):
             # Match the generator's canonical paths, including macOS /var -> /private/var.
             self.assertIn(str((run / 'lib/libwg-go.a').resolve()), build['OTHER_LDFLAGS'])
             self.assertTrue(plistlib.loads(Path(build['INFOPLIST_FILE']).read_bytes())['VPNPacketFlowRuntime'])
+            app_build = objects[GEN.ident('app.Release')]['buildSettings']
+            app_info = plistlib.loads(Path(app_build['INFOPLIST_FILE']).read_bytes())
+            self.assertEqual(app_info['CFBundleDisplayName'], 'VPN-Splitter WireGuard 联调')
             self.assertEqual(len([x for x in objects.values() if x['isa'] == 'PBXNativeTarget']), 2)
             self.assertFalse(any(x['isa'] == 'XCRemoteSwiftPackageReference' for x in objects.values()))
             refs = [objects[x['fileRef']]['path'] for x in objects.values() if x['isa'] == 'PBXBuildFile' and 'fileRef' in x]
