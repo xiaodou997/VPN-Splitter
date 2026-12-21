@@ -82,6 +82,7 @@ final class ExternalModel: ObservableObject {
 @main
 struct ExternalPreviewApp: App {
     @NSApplicationDelegateAdaptor(ExternalTerminationDelegate.self) private var delegate
+    @StateObject private var split: ApplicationSplit
     @StateObject private var preferences: ConsumerPreferences
     @StateObject private var model: ExternalModel
     @StateObject private var profiles: ExternalProfilesModel
@@ -92,6 +93,8 @@ struct ExternalPreviewApp: App {
     @StateObject private var watchdog: ExternalWatchdogModel
     @State private var section: ExternalSidebarSection = .rules
     init() {
+        let apps = ApplicationSplit()
+        _split = StateObject(wrappedValue: apps)
         let prefs = ConsumerPreferences()
         _preferences = StateObject(wrappedValue: prefs)
         let network = ExternalModel()
@@ -114,7 +117,12 @@ struct ExternalPreviewApp: App {
         _helper = StateObject(wrappedValue: control)
         _flowBridge = StateObject(wrappedValue: flow)
         _watchdog = StateObject(wrappedValue: monitor)
-        ExternalTerminationDelegate.shouldTerminate = { [weak network, weak documents, weak control, weak modes, weak managed, weak prefs] in
+        ExternalTerminationDelegate.shouldTerminate = { [weak network, weak documents, weak control, weak modes, weak managed, weak prefs, weak apps] in
+            if let apps, apps.canStop {
+                if confirmSplitStop(managed: false) { apps.stop() }
+                return false
+            }
+            if apps?.phase == .stopping { return false }
             if managed?.submitted == true || managed?.working == true {
                 guard prefs?.confirmQuit(wireGuard: true) != false else { return false }
                 managed?.stop()
@@ -139,13 +147,13 @@ struct ExternalPreviewApp: App {
     var body: some Scene {
         Window("VPN Splitter", id: "splitter") {
             ExternalRootView(model: model, profiles: profiles, connections: connections, tunnel: tunnel, helper: helper,
-                             flowBridge: flowBridge, watchdog: watchdog, selection: $section, preferences: preferences)
+                             flowBridge: flowBridge, watchdog: watchdog, selection: $section, preferences: preferences, split: split)
                 .preferredColorScheme(preferences.appearance.scheme)
                 .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.willSleepNotification)) { _ in
-                    tunnel.stop(); model.cancel(); helper.invalidate(); watchdog.stop()
+                    split.stop(); tunnel.stop(); model.cancel(); helper.invalidate(); watchdog.stop()
                 }
                 .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didWakeNotification)) { _ in
-                    tunnel.stop(); model.cancel(); helper.invalidate(); watchdog.stop()
+                    split.stop(); tunnel.stop(); model.cancel(); helper.invalidate(); watchdog.stop()
                     healDegeneratedWindows()
                 }
         }
@@ -172,12 +180,12 @@ struct ExternalPreviewApp: App {
                 }.keyboardShortcut("a", modifiers: [.command, .shift])
                 Button("新建方案") { section = .rules; current.newProfile() }
                     .keyboardShortcut("n", modifiers: [.command, .shift])
-                    .disabled(tunnel.locked || helper.locksRules || connections.busy || current.busy)
+                    .disabled(split.locked || tunnel.locked || helper.locksRules || connections.busy || current.busy)
                 Button("保存方案") { current.save() }
                     .keyboardShortcut("s", modifiers: .command)
-                    .disabled(tunnel.locked || helper.locksRules || connections.busy || !current.canSave)
+                    .disabled(split.locked || tunnel.locked || helper.locksRules || connections.busy || !current.canSave)
                 Button("重新载入方案") { current.reload() }
-                    .disabled(tunnel.locked || helper.locksRules || connections.busy || current.busy)
+                    .disabled(split.locked || tunnel.locked || helper.locksRules || connections.busy || current.busy)
             }
             CommandMenu("分流") {
                 Button("检测当前网络") { section = .diagnostics; model.detect(previewRules: false) }
@@ -203,10 +211,10 @@ struct ExternalPreviewApp: App {
                 }
                 Divider()
                 Button(tunnel.submitted ? "停止 WireGuard" : "关闭分流") {
-                    if tunnel.submitted { tunnel.stop() } else { helper.stop() }
+                    if split.canStop { split.stop() } else if tunnel.submitted { tunnel.stop() } else { helper.stop() }
                 }
                     .keyboardShortcut(".", modifiers: .command)
-                    .disabled(!helper.active && !helper.prepared && !tunnel.submitted)
+                    .disabled(!helper.active && !helper.prepared && !tunnel.submitted && !split.canStop)
                 Button("核查恢复状态") { section = .recovery; helper.auditRecovery() }
                     .disabled(tunnel.locked || !ExternalDetection.hasEmbeddedHelper || helper.busy || helper.prepared || helper.active)
             }
@@ -216,11 +224,11 @@ struct ExternalPreviewApp: App {
             }
         }
         MenuBarExtra("VPN Splitter", systemImage: "arrow.triangle.branch", isInserted: $preferences.menuBar) {
-            ConsumerMenu(connections: connections, helper: helper, tunnel: tunnel, section: $section)
+            ConsumerMenu(connections: connections, helper: helper, tunnel: tunnel, split: split, section: $section)
         }
         Settings {
             ExternalSettingsView(preferences: preferences, helper: helper, tunnel: tunnel,
-                                 model: model, profiles: profiles, connections: connections, section: $section)
+                                 model: model, profiles: profiles, connections: connections, split: split, section: $section)
                 .preferredColorScheme(preferences.appearance.scheme)
         }
     }

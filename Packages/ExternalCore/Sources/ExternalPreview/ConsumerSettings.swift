@@ -25,6 +25,7 @@ struct ExternalSettingsView: View {
     @ObservedObject var model: ExternalModel
     @ObservedObject var profiles: ExternalProfilesModel
     @ObservedObject var connections: ConnectionSelection
+    @ObservedObject var split: ApplicationSplit
     @Binding var section: ExternalSidebarSection
     @State var tab = ConsumerTab.general
     @AppStorage("automaticVPNDetection") private var automatic = ExternalDetection.defaultOn
@@ -33,7 +34,7 @@ struct ExternalSettingsView: View {
     @State private var scope = false
     private var current: ExternalProfilesModel { connections.selected?.rules ?? profiles }
     private var editingLocked: Bool {
-        helper.locksRules || tunnel.locked || connections.locked || profiles.busy || profiles.hasUnsavedChanges
+        split.locked || helper.locksRules || tunnel.locked || connections.locked || profiles.busy || profiles.hasUnsavedChanges
     }
 
     var body: some View {
@@ -78,7 +79,7 @@ struct ExternalSettingsView: View {
                                 Button("前往规则") { show(.rules) }
                             }
                         }
-                        SplitNotice(text: "应用目前只能保存，暂时不能按应用分流。")
+                        SplitNotice(text: ApplicationSplit.available && !connections.managed ? "仅验证选中应用的新 IPv4 连接。网站与 IP 规则须先停用。" : "应用目前只能保存，暂时不能按应用分流。")
                     case .network:
                         security
                     case .about:
@@ -155,12 +156,18 @@ struct ExternalSettingsView: View {
 
     @ViewBuilder private var security: some View {
         group("系统权限") {
-            row("checkmark.shield", "系统辅助服务", "开启和撤销已有 VPN 的直连规则。") {
-                Text(ExternalDetection.hasEmbeddedHelper ? helper.registrationTitle : "当前版本不可用").foregroundStyle(SplitStyle.muted)
-            }
-            if ExternalDetection.hasEmbeddedHelper {
-                ExternalHelperSettingsPanel(helper: helper)
-                    .disabled(tunnel.locked).padding([.horizontal, .bottom], 12)
+            if ApplicationSplit.available {
+                row("square.grid.2x2", "应用直连扩展", "从主窗口核对应用后，可按提示申请系统授权。") {
+                    Button("查看") { show(.rules) }
+                }
+            } else {
+                row("checkmark.shield", "系统辅助服务", "开启和撤销已有 VPN 的直连规则。") {
+                    Text(ExternalDetection.hasEmbeddedHelper ? helper.registrationTitle : "当前版本不可用").foregroundStyle(SplitStyle.muted)
+                }
+                if ExternalDetection.hasEmbeddedHelper {
+                    ExternalHelperSettingsPanel(helper: helper)
+                        .disabled(tunnel.locked).padding([.horizontal, .bottom], 12)
+                }
             }
             Divider()
             row("lock", "VPN 扩展", tunnel.trial ? "连接 WireGuard 时按提示申请权限。" : "当前版本未开放 WireGuard 连接。") {
@@ -228,14 +235,16 @@ struct ConsumerDiagnostics: View {
     @ObservedObject var helper: ExternalHelperModel
     @ObservedObject var tunnel: UnifiedTunnel
     let managed: Bool
+    var applicationStatus: String? = nil
+    var applicationRecovery = false
     @State private var feedback: String?
 
     // Allow-list categorical fields only. Never export network snapshots or raw failure text.
     var summary: [(String, String)] {
         [("连接方式", managed ? "WireGuard" : "已有 VPN"),
-         ("当前会话", helper.active ? "分流已开启" : helper.prepared ? "等待确认" :
-            tunnel.submitted ? "系统处理中" : "未在运行或尚未确认"),
-         ("待检查的更改", helper.needsRecovery || tunnel.recovery ? "需要核对" : "暂无提示"),
+         ("当前会话", applicationStatus ?? (helper.active ? "分流已开启" : helper.prepared ? "等待确认" :
+            tunnel.submitted ? "系统处理中" : "未在运行或尚未确认")),
+         ("待检查的更改", applicationRecovery || helper.needsRecovery || tunnel.recovery ? "需要核对" : "暂无提示"),
          ("分流范围", "仅指定 IPv4"), ("实际出口", "未核实")]
     }
     var body: some View {

@@ -1,0 +1,155 @@
+// SPDX-License-Identifier: MIT
+#if VPN_APPLICATION_HOST
+import Foundation
+import ExternalFlowWire
+@preconcurrency import NetworkExtension
+@preconcurrency import SystemExtensions
+
+/// Only the signed P3 integration target links this adapter. The probe and
+/// route builds cannot acquire a policy through the report bridge.
+@MainActor
+final class NativeApplicationProxy: NSObject, ApplicationProxyPort, @preconcurrency OSSystemExtensionRequestDelegate {
+    private static let providerID = "io.github.xiaodou997.VPNSplitter.FlowProbeExtension"
+    private var pending: OSSystemExtensionRequest?
+    private var approval: CheckedContinuation<Void, Error>?
+    private var outstanding: (UUID, CheckedContinuation<Data, Error>)?
+
+    private func requireInstall() throws {
+        guard ApplicationSplit.available,
+              Bundle.main.bundleURL.resolvingSymlinksInPath().deletingLastPathComponent().path == "/Applications" else {
+            throw ApplicationSplitFailure.install
+        }
+    }
+
+    func activate() async throws {
+        guard pending == nil, try await inspect() == nil else { throw ApplicationSplitFailure.ownership }
+        try Task.checkCancellation()
+        try await withCheckedThrowingContinuation { continuation in
+            let request = OSSystemExtensionRequest.activationRequest(forExtensionWithIdentifier: Self.providerID, queue: .main)
+            pending = request
+            approval = continuation
+            request.delegate = self
+            OSSystemExtensionManager.shared.submitRequest(request)
+        }
+    }
+
+    func requestNeedsUserApproval(_ request: OSSystemExtensionRequest) {}
+    func request(_ request: OSSystemExtensionRequest, actionForReplacingExtension old: OSSystemExtensionProperties,
+                 withExtension next: OSSystemExtensionProperties) -> OSSystemExtensionRequest.ReplacementAction {
+        guard pending === request, old.bundleIdentifier == Self.providerID, next.bundleIdentifier == Self.providerID,
+              next.bundleVersion.compare(old.bundleVersion, options: .numeric) == .orderedDescending else { return .cancel }
+        return .replace
+    }
+    func request(_ request: OSSystemExtensionRequest, didFinishWithResult result: OSSystemExtensionRequest.Result) {
+        complete(request, success: result == .completed)
+    }
+    func request(_ request: OSSystemExtensionRequest, didFailWithError error: Error) {
+        complete(request, success: false)
+    }
+    private func complete(_ request: OSSystemExtensionRequest, success: Bool) {
+        guard request === pending else { return }
+        let continuation = approval
+        pending = nil
+        approval = nil
+        if success { continuation?.resume() }
+        else { continuation?.resume(throwing: ApplicationSplitFailure.approval) }
+    }
+
+    /// Never adopt the first manager, an existing probe, or an on-demand profile.
+    private func load() async throws -> (id: UUID, manager: NETransparentProxyManager)? {
+        try requireInstall()
+        let managers = try await NETransparentProxyManager.loadAllFromPreferences()
+        if managers.isEmpty { return nil }
+        guard managers.count == 1, let manager = managers.first,
+              !manager.isOnDemandEnabled, manager.onDemandRules?.isEmpty != false,
+              let provider = manager.protocolConfiguration as? NETunnelProviderProtocol,
+              provider.providerBundleIdentifier == Self.providerID, provider.serverAddress == "127.0.0.1",
+              let config = provider.providerConfiguration, config.count == 1,
+              let text = config[ApplicationFlowRequest.preference] as? String,
+              let id = UUID(uuidString: text) else { throw ApplicationSplitFailure.ownership }
+        return (id, manager)
+    }
+
+    func inspect() async throws -> UUID? { try await load()?.id }
+
+    private func owned(_ id: UUID) async throws -> NETransparentProxyManager {
+        guard let value = try await load(), value.id == id else { throw ApplicationSplitFailure.ownership }
+        return value.manager
+    }
+
+    func start(_ id: UUID) async throws {
+        guard try await inspect() == nil else { throw ApplicationSplitFailure.ownership }
+        try Task.checkCancellation()
+        let manager = NETransparentProxyManager()
+        let provider = NETunnelProviderProtocol()
+        provider.providerBundleIdentifier = Self.providerID
+        provider.serverAddress = "127.0.0.1"
+        provider.providerConfiguration = [ApplicationFlowRequest.preference: id.uuidString]
+        manager.protocolConfiguration = provider
+        manager.localizedDescription = "VPN Splitter · 应用直连验证"
+        manager.isOnDemandEnabled = false
+        manager.isEnabled = true
+        try await manager.saveToPreferences()
+        let saved = try await owned(id)
+        guard saved.isEnabled, saved.connection.status == .disconnected else { throw ApplicationSplitFailure.approval }
+        try Task.checkCancellation()
+        try saved.connection.startVPNTunnel()
+        for _ in 0..<60 {
+            try await Task.sleep(for: .milliseconds(200))
+            if saved.connection.status == .connected { return }
+            if saved.connection.status == .invalid { break }
+        }
+        throw ApplicationSplitFailure.approval
+    }
+
+    func exchange(_ request: ApplicationFlowRequest) async throws -> ApplicationFlowReply {
+        let manager = try await owned(request.session)
+        let data = try JSONEncoder().encode(request)
+        guard manager.isEnabled, manager.connection.status == .connected, outstanding == nil,
+              data.count <= ApplicationFlowRequest.maximumBytes,
+              let session = manager.connection as? NETunnelProviderSession else { throw ApplicationSplitFailure.response }
+        try Task.checkCancellation()
+        let token = UUID()
+        let timeout = Task { [weak self] in
+            try await Task.sleep(for: .seconds(3))
+            self?.finish(token, nil, .timeout)
+        }
+        defer { timeout.cancel() }
+        let result: Data = try await withCheckedThrowingContinuation { continuation in
+            outstanding = (token, continuation)
+            do {
+                try session.sendProviderMessage(data) { [weak self] response in
+                    Task { @MainActor in self?.finish(token, response, .response) }
+                }
+            } catch { finish(token, nil, .response) }
+        }
+        return try JSONDecoder().decode(ApplicationFlowReply.self, from: result)
+    }
+
+    private func finish(_ token: UUID, _ result: Data?, _ failure: ApplicationSplitFailure) {
+        guard let (active, continuation) = outstanding, token == active else { return }
+        outstanding = nil
+        guard let result, (1...16_384).contains(result.count) else {
+            continuation.resume(throwing: failure)
+            return
+        }
+        continuation.resume(returning: result)
+    }
+
+    func remove(_ id: UUID) async throws {
+        guard let value = try await load() else { return }
+        guard id == value.id else { throw ApplicationSplitFailure.ownership }
+        let connection = value.manager.connection
+        if connection.status != .disconnected {
+            guard connection.status != .invalid else { throw ApplicationSplitFailure.ownership }
+            connection.stopVPNTunnel()
+            for _ in 0..<60 where connection.status != .disconnected {
+                try await Task.sleep(for: .milliseconds(200))
+            }
+        }
+        let saved = try await owned(id)
+        guard saved.connection.status == .disconnected else { throw ApplicationSplitFailure.timeout }
+        try await saved.removeFromPreferences()
+    }
+}
+#endif

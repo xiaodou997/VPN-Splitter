@@ -1,0 +1,92 @@
+// SPDX-License-Identifier: MIT
+import ExternalFlowWire
+import ExternalFlowCore
+import Foundation
+import XCTest
+
+final class ApplicationFlowTests: XCTestCase {
+    private let id = UUID()
+    private let a = ApplicationFlowPlan.Identity(identifier: "example.Browser", code: Data(repeating: 2, count: 20))
+    private let b = ApplicationFlowPlan.Identity(identifier: "example.Music", code: Data(repeating: 1, count: 20))
+    private var plan: ApplicationFlowPlan { .init(applications: [a, b], interfaceIndex: 7) }
+
+    func testIPv4ProxyPrefixesAreAlignedAndDoNotOverlap() {
+        for byte in 0...255 {
+            let matches = ApplicationFlowPlan.ipv4Networks.filter { first, prefix in
+                let span = 1 << (8 - prefix)
+                XCTAssertGreaterThan(first, 0)
+                XCTAssertEqual(first % span, 0)
+                return (first..<(first + span)).contains(byte)
+            }
+            XCTAssertEqual(matches.count, byte == 0 || byte == 127 || byte >= 224 ? 0 : 1)
+        }
+    }
+
+    func testSameDestinationDifferentApplicationsAndChangedBinary() throws {
+        let policy = try ExternalFlowPolicy(rulesWire: plan.validated().rules)
+        func gate(_ identity: ApplicationFlowPlan.Identity, endpoint: String?) -> ExternalFlowRelayGate.Decision {
+            let descriptor = ExternalFlowDescriptor(sourceAppSigningIdentifier: identity.identifier,
+                remoteHostname: nil, remoteEndpointHost: endpoint)
+            return ExternalFlowRelayGate.decide(
+                policy: plan.identity(for: identity.identifier) == identity ? policy : nil,
+                paused: false, descriptor: descriptor, hasInterface: true)
+        }
+        for endpoint: String? in ["192.0.2.4", nil] {
+            XCTAssertEqual(gate(a, endpoint: endpoint), .relay)
+            XCTAssertEqual(gate(b, endpoint: endpoint), .relay)
+            XCTAssertEqual(gate(.init(identifier: a.identifier, code: b.code), endpoint: endpoint), .passThrough)
+            XCTAssertEqual(gate(.init(identifier: "example.Browser.child", code: a.code), endpoint: endpoint), .passThrough)
+            XCTAssertEqual(gate(.init(identifier: "", code: Data()), endpoint: endpoint), .passThrough)
+        }
+    }
+
+    func testEveryBindingIsRequiredAndInputIsBounded() throws {
+        let bad: [ApplicationFlowPlan.Identity] = [
+            .init(identifier: "io.github.xiaodou997.VPNSplitter.FlowProbe", code: a.code),
+            .init(identifier: "bad\nID", code: a.code), .init(identifier: "ok", code: Data()), a]
+        for item in bad {
+            XCTAssertThrowsError(try ApplicationFlowPlan(applications: [a, item], interfaceIndex: 7).validated())
+        }
+        XCTAssertThrowsError(try ApplicationFlowPlan(applications: [a], interfaceIndex: 0).validated())
+        XCTAssertThrowsError(try ApplicationFlowPlan(applications: [], interfaceIndex: 7).validated())
+        let large = (0..<65).map { ApplicationFlowPlan.Identity(identifier: "app\($0)", code: a.code) }
+        XCTAssertThrowsError(try ApplicationFlowPlan(applications: large, interfaceIndex: 7).validated())
+        XCTAssertThrowsError(try ApplicationFlowRequest.read(Data(repeating: 1, count: 32_769)))
+        XCTAssertThrowsError(try ApplicationFlowRequest.read(Data("relay-resume-v1".utf8)))
+    }
+
+    func testOnlyFirstMessageInstallsAndExpiryCannotBeReversed() throws {
+        let t = ContinuousClock.now
+        var lease = ApplicationFlowLease(session: id, now: t)
+        let begin = ApplicationFlowRequest(session: id, sequence: 0, plan: plan)
+        XCTAssertThrowsError(try lease.accept(.init(session: id, sequence: 0), now: t))
+        XCTAssertThrowsError(try lease.accept(.init(session: UUID(), sequence: 0, plan: plan), now: t))
+        XCTAssertNil(lease.plan)
+        try lease.accept(ApplicationFlowRequest.read(JSONEncoder().encode(begin)), now: t)
+        XCTAssertEqual(lease.plan, plan)
+        XCTAssertThrowsError(try lease.accept(begin, now: t))
+        XCTAssertThrowsError(try lease.accept(.init(session: id, sequence: 2), now: t))
+        XCTAssertThrowsError(try lease.accept(.init(session: id, sequence: 1, plan: plan), now: t))
+        try lease.accept(.init(session: id, sequence: 1), now: t + .seconds(8))
+        XCTAssertFalse(lease.expired(at: t + .seconds(17)))
+        XCTAssertThrowsError(try lease.accept(.init(session: id, sequence: 2), now: t + .seconds(18)))
+        var waiting = ApplicationFlowLease(session: id, now: t)
+        XCTAssertThrowsError(try waiting.accept(begin, now: t + .seconds(15)))
+    }
+
+    func testReceiptIsBoundToRequestAndDoesNotExportSelections() throws {
+        var report = ExternalFlowProbeReport()
+        report.rulesLoaded = 2
+        let request = ApplicationFlowRequest(session: id, sequence: 0, plan: plan)
+        let response = ApplicationFlowReply(request: request, report: report)
+        XCTAssertEqual(try response.verified(for: request, count: 2), report)
+        XCTAssertFalse(String(decoding: try JSONEncoder().encode(response), as: UTF8.self).contains(a.identifier))
+        XCTAssertThrowsError(try response.verified(for: request, count: 1))
+        XCTAssertThrowsError(try response.verified(for: .init(session: UUID(), sequence: 0), count: 2))
+        XCTAssertThrowsError(try response.verified(for: .init(session: id, sequence: 1), count: 2))
+        XCTAssertThrowsError(try ApplicationFlowReply(request: request, report: report, unverifiedSources: 1)
+            .verified(for: request, count: 2))
+        report.relayPaused = true
+        XCTAssertThrowsError(try ApplicationFlowReply(request: request, report: report).verified(for: request, count: 2))
+    }
+}

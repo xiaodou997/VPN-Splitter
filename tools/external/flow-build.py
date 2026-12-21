@@ -33,6 +33,8 @@ def bounded_text(value: str | None, label: str) -> str:
 
 def parse_args(argv: list[str] | None = None):
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--applications", action="store_true",
+                        help="Build the shared SwiftUI application-split integration target")
     parser.add_argument("--sign", action="store_true")
     parser.add_argument("--identity")
     parser.add_argument("--team-id")
@@ -63,6 +65,8 @@ def codesign_fields(path: Path) -> dict[str, str]:
     text = (result.stdout or "") + "\n" + (result.stderr or "")
     values = {}
     for line in text.splitlines():
+        if line.startswith("CodeDirectory ") and "(runtime)" in line: values["runtime"] = "yes"
+        if line.startswith("Authority=Developer ID Application:"): values["developer_id"] = "yes"
         if line.startswith("Identifier="): values["identifier"] = line.split("=", 1)[1].strip()
         elif line.startswith("TeamIdentifier="): values["team"] = line.split("=", 1)[1].strip()
         elif line.startswith("Timestamp="): values["timestamp"] = line.split("=", 1)[1].strip()
@@ -85,12 +89,26 @@ def verify_signed(path: Path, *, identifier: str, team: str, app: bool) -> None:
     fields = codesign_fields(path)
     if fields["identifier"] != identifier or fields["team"] != team:
         raise ValueError("codesign-identity")
-    if not fields.get("timestamp"):
-        raise ValueError("secure-timestamp")
+    if not all(fields.get(key) for key in ("timestamp", "runtime", "developer_id")):
+        raise ValueError("developer-id-runtime-timestamp")
     entitlements = codesign_entitlements(path)
     values = entitlements.get("com.apple.developer.networking.networkextension")
-    if not isinstance(values, list) or NE_VALUE not in values:
+    if values != [NE_VALUE] or entitlements.get("com.apple.security.get-task-allow"):
         raise ValueError("networkextension-entitlement")
+    profile = path / "Contents/embedded.provisionprofile"
+    if profile.is_symlink() or not profile.is_file():
+        raise ValueError("missing-profile")
+    decoded = plistlib.loads(run_checked(["/usr/bin/security", "cms", "-D", "-i", str(profile)], text=False).stdout)
+    permitted = decoded.get("Entitlements", {})
+    key = "com.apple.application-identifier"
+    if (team not in decoded.get("TeamIdentifier", []) or
+            not entitlements.get(key, "").endswith("." + identifier) or entitlements[key] != permitted.get(key) or
+            NE_VALUE not in permitted.get("com.apple.developer.networking.networkextension", []) or
+            (app and permitted.get("com.apple.developer.system-extension.install") is not True)):
+        raise ValueError("profile-mismatch")
+    if not app and not all(entitlements.get(key) is True for key in
+                           ["com.apple.security.app-sandbox", "com.apple.security.network.client"]):
+        raise ValueError("extension-sandbox")
     if app and entitlements.get("com.apple.developer.system-extension.install") is not True:
         raise ValueError("systemextension-install-entitlement")
     if not app and entitlements.get("com.apple.developer.system-extension.install") is True:
@@ -114,7 +132,7 @@ def main(argv: list[str] | None = None) -> int:
         lock = os.open(ROOT / ".local/external/build.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         run = Path(tempfile.mkdtemp(prefix="flow.", dir=ROOT / ".local/external"))
-        project = generate(ROOT, run)
+        project = generate(ROOT, run, applications=args.applications, signed=args.sign)
         configuration = "DeveloperID" if args.sign else "Release"
         log_path = run / "build.log"
         command = ["/usr/bin/xcodebuild", "-project", str(project), "-target", "VPN-Splitter-FlowProbe",
@@ -156,6 +174,14 @@ def main(argv: list[str] | None = None) -> int:
 
         app_info = plistlib.loads((app / "Contents/Info.plist").read_bytes())
         if app_info.get("CFBundleIdentifier") != APP_ID: raise ValueError("app-bundle-id")
+        marker = ("TrialV1" if args.sign else "ReviewV1") if args.applications else None
+        if any(p.get("VPNApplicationSplit") != marker for p in (app_info, info)):
+            raise ValueError("application-mode")
+        if args.applications:
+            if not (app / "Contents/Resources/mascot-owl.webp").is_file():
+                raise ValueError("application-assets")
+            if (app / "Contents/Library/LaunchDaemons").exists():
+                raise ValueError("application-unexpected-helper")
         if args.sign:
             verify_signed(extension, identifier=EXT_ID, team=args.team_id, app=False)
             verify_signed(app, identifier=APP_ID, team=args.team_id, app=True)
@@ -164,6 +190,7 @@ def main(argv: list[str] | None = None) -> int:
         signing = "LOCAL_DEVELOPER_ID_VERIFIED" if args.sign else "UNSIGNED"
         result_text = (
             "schema=external-flow-build-v5\n"
+            f"application_host={marker or 'NO'}\n"
             "compile_link=PASS\n"
             "execution=NOT_RUN\n"
             "network_settings=NOT_APPLIED\n"

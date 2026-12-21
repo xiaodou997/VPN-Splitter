@@ -36,6 +36,7 @@ struct ExternalProfilesPanel: View {
     @FocusState private var focused: Bool
     @Environment(\.splitCompact) private var compact
 
+    private var appTrial: Bool { !managed && ApplicationSplit.available }
     private var input: String { profiles.batchText }
     private var draft: ExternalSavedProfile? { profiles.editor.draft }
     private var disabled: Bool {
@@ -61,7 +62,9 @@ struct ExternalProfilesPanel: View {
                     options
                 }
                 Group {
-                    if managed {
+                    if appTrial {
+                        Text("应用直连验证 · 仅选中应用的新 IPv4 连接尝试直连。其他连接跟随系统。")
+                    } else if managed {
                         Text("开启后，选中的 IP \(Text("走 VPN").foregroundStyle(SplitStyle.tint).bold())，其他地址直接连接。")
                     } else {
                         Text("开启后，选中的网站和 IP \(Text("直接连接").foregroundStyle(SplitStyle.tint).bold())，其他流量继续走原 VPN。")
@@ -89,7 +92,13 @@ struct ExternalProfilesPanel: View {
                     Button("取消") { clearSearch() }.buttonStyle(.borderless)
                 }
             }
-            if profiles.hasRouteUnsupportedRules {
+            if appTrial {
+                if draft?.enabledRules.contains(where: { $0.kind != .application }) == true {
+                    SplitNotice(text: "请先停用网站、IP 和关键字规则，或新建一套应用方案。", warning: true)
+                } else if !locked {
+                    SplitNotice(text: applications ? "选中应用后还需确认开启。第三方 VPN 的保护策略可能阻止直连。" : "此构建只验证按应用直连。这里可以编辑地址规则。")
+                }
+            } else if profiles.hasRouteUnsupportedRules {
                 SplitNotice(text: "这套方案含有不能执行的应用或关键字规则。请先停用这些规则。", warning: true)
             } else if applications {
                 SplitNotice(text: "可以先保存常用应用。按应用分流暂未开放。")
@@ -137,7 +146,12 @@ struct ExternalProfilesPanel: View {
         .onChange(of: profiles.editor.draft?.id) { clearSearch(); error = nil }
         .onReceive(NotificationCenter.default.publisher(for: .splitFocusTarget)) { _ in
             guard !disabled, sheet == nil else { return }
-            applications = false; clearSearch()
+            applications = appTrial; clearSearch()
+            if appTrial {
+                if all.isEmpty && !profiles.hasUnsavedChanges { sheet = .application(nil) }
+                else { error = "请打开要直连的应用开关，再核对选择。" }
+                return
+            }
             if !profiles.hasUnsavedChanges {
                 if all.isEmpty { sheet = .add }
                 else { error = "请打开至少一条规则的开关，再点击左侧主按钮。" }
@@ -254,7 +268,7 @@ struct ExternalProfilesPanel: View {
 
     private func row(_ rule: ExternalSavedRule) -> some View {
         let isApp = rule.kind == .application
-        let unsupported = !rule.kind.routeResolvable
+        let unsupported = !rule.kind.routeResolvable && !(appTrial && isApp && rule.applicationIdentifier != nil)
         let type = switch rule.kind {
         case .ipCIDR: rule.target.hasSuffix("/32") ? "IP 地址" : "IP 网段"
         case .domain: "网站"
@@ -361,7 +375,7 @@ struct ExternalProfilesPanel: View {
             }
         case .application(let id):
             let identities = Set((draft?.rules ?? []).filter { $0.id != id }.compactMap(\.applicationIdentifier))
-            ExternalApplicationPicker(choices: ApplicationChoices(saved: identities, single: id != nil)) { apps in
+            ExternalApplicationPicker(choices: ApplicationChoices(saved: identities, single: id != nil), applicationTrial: appTrial) { apps in
                 guard !disabled, !profiles.hasUnsavedChanges else { throw ExternalProfileError.busy }
                 if let id, let app = apps.first {
                     profiles.bindApplication(id, app: app); profiles.save()
@@ -406,10 +420,12 @@ struct ExternalProfilesPanel: View {
                         Text(rule.kind.displayName).foregroundStyle(.secondary)
                         Text(rule.target).lineLimit(1).truncationMode(.middle)
                         Spacer()
-                        Text(!rule.enabled ? "停用" : managed ? "走 VPN" : rule.kind.routeResolvable ? "直连" : "不支持")
+                        Text(!rule.enabled ? "停用" : managed ? "走 VPN" : (appTrial ? rule.kind == .application : rule.kind.routeResolvable) ? "直连" : "不支持")
                     }
                 }.frame(height: 210)
-                if incoming.hasEnabledRouteUnsupportedRules {
+                if appTrial {
+                    Text("仅支持已绑定的应用，其他启用项会阻止启动。")
+                } else if incoming.hasEnabledRouteUnsupportedRules {
                     SplitNotice(text: "包含暂不支持的应用或域名关键字规则。导入后需停用这些规则才能开启。", warning: true)
                 }
                 Text("保留原方案，不会自动开启分流。").foregroundStyle(.secondary)

@@ -11,7 +11,7 @@ def load_generator(root: Path):
     module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
     return module
 
-def generate(root: Path, run: Path, generator=None) -> Path:
+def generate(root: Path, run: Path, generator=None, *, applications=False, signed=False) -> Path:
     root = root.resolve(); run = run.resolve(); gen = generator or load_generator(root)
     project = copy.deepcopy(gen.build_project()); objects = project["objects"]
     folder = run / "flow-project"; folder.mkdir(mode=0o700)
@@ -49,6 +49,12 @@ def generate(root: Path, run: Path, generator=None) -> Path:
             "com.apple.networkextension.app-proxy": "ExternalFlowProvider.ExternalTransparentProbeProvider"
         }}
     }
+    if applications:
+        for info in (app_info, ext_info):
+            info["VPNApplicationSplit"] = "TrialV1" if signed else "ReviewV1"
+            info["NSSystemExtensionUsageDescription"] = "验证选中应用的新连接能否使用本机网络。"
+        app_info["CFBundleDisplayName"] = "VPN Splitter · 应用直连验证"
+        ext_info["CFBundleDisplayName"] = "VPN Splitter · 应用代理"
     app_plist = folder / "app-Info.plist"; app_plist.write_bytes(plistlib.dumps(app_info))
     ext_plist = folder / "extension-Info.plist"; ext_plist.write_bytes(plistlib.dumps(ext_info))
     app_ent = folder / "app.entitlements"; app_ent.write_bytes(plistlib.dumps({
@@ -68,10 +74,20 @@ def generate(root: Path, run: Path, generator=None) -> Path:
         objects[gen.ident(role + ".frameworks")]["files"] = []
         objects[gen.ident(role + ".target")]["packageProductDependencies"] = []
 
-    for role, source_names in (("app", ("FlowProbeApp.swift", "FlowProbeController.swift", "FlowProbeGuard.swift")),
-                               ("tunnel", ("main.swift",))):
-        for source_name in source_names:
-            source = root / "integrations/external-flow" / source_name
+    base = root / "integrations/external-flow"
+    app_sources = [base / name for name in ("FlowProbeApp.swift", "FlowProbeController.swift", "FlowProbeGuard.swift")]
+    if applications:
+        app_sources = sorted((root / "Packages/ExternalCore/Sources/ExternalPreview").glob("*.swift"))
+        app_sources.append(base / "NativeApplicationProxy.swift")
+        icon = objects[gen.ident("app.Assets.xcassets")]
+        icon.update(path=str(root / "apps/macos/App/Assets.xcassets"), sourceTree="<absolute>")
+        brand = add("owl", isa="PBXFileReference", lastKnownFileType="file",
+                    path=str(root / "assets/branding/mascot-owl.webp"), sourceTree="<absolute>")
+        objects[gen.ident("root")]["children"].append(brand)
+        objects[gen.ident("app.resources")]["files"].append(add("owl.build", isa="PBXBuildFile", fileRef=brand))
+    for role, sources in (("app", app_sources), ("tunnel", [base / "main.swift"])):
+        for source in sources:
+            source_name = source.name
             ref = add(role + "." + source_name + ".source", isa="PBXFileReference",
                       lastKnownFileType="sourcecode.swift", path=str(source), sourceTree="<absolute>")
             build = add(role + "." + source_name + ".source.build", isa="PBXBuildFile", fileRef=ref)
@@ -102,7 +118,10 @@ def generate(root: Path, run: Path, generator=None) -> Path:
     objects[gen.ident("app.target")]["packageProductDependencies"].append(flow_core_dep)
     objects[gen.ident("app.frameworks")]["files"].append(flow_core_link)
 
-    for package_name in ("ExternalCore", "PolicyCore"):
+    packages = ["ExternalCore", "PolicyCore"]
+    if applications:
+        packages.extend(["ExternalControl", "AppCore", "ProviderConfiguration"])
+    for package_name in packages:
         package_ref = add(package_name + ".package", isa="XCLocalSwiftPackageReference",
                           relativePath=os.path.relpath(root / "Packages" / package_name, folder))
         objects[gen.ident("project")]["packageReferences"].append(package_ref)
@@ -126,6 +145,8 @@ def generate(root: Path, run: Path, generator=None) -> Path:
             "CODE_SIGN_ENTITLEMENTS": str(app_ent), "CODE_SIGN_INJECT_BASE_ENTITLEMENTS": "NO",
             "ENABLE_APP_SANDBOX": "NO"
         })
+        if applications:
+            app["SWIFT_ACTIVE_COMPILATION_CONDITIONS"] = ["$(inherited)", "VPN_APPLICATION_HOST"]
         if name == "DeveloperID":
             app.update({
                 "CODE_SIGN_STYLE": "Manual",

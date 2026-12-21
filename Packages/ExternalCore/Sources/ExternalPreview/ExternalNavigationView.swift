@@ -18,6 +18,7 @@ struct ExternalRootView: View {
     @ObservedObject var watchdog: ExternalWatchdogModel
     @Binding var selection: ExternalSidebarSection
     @ObservedObject var preferences: ConsumerPreferences
+    @ObservedObject var split: ApplicationSplit
     @State private var importing = false
     @State private var missedVPN = false
     @State private var stopped: String?
@@ -26,10 +27,14 @@ struct ExternalRootView: View {
     @State private var showTunnel = false
 
     private var switchLocked: Bool {
-        tunnel.locked || helper.locksRules || helper.active || profiles.busy || profiles.hasUnsavedChanges || connections.locked
+        split.locked || tunnel.locked || helper.locksRules || helper.active || profiles.busy || profiles.hasUnsavedChanges || connections.locked
     }
     private var selectedRules: [ExternalSavedRule] { profiles.editor.draft?.enabledRules ?? [] }
     private var title: String {
+        if split.phase == .recovery { return "检查网络" }
+        if split.canStop { return "关闭应用直连" }
+        if split.phase == .stopping { return "正在关闭…" }
+        if split.locked { return "请核对应用" }
         if helper.active { return "关闭分流" }
         if helper.prepared { return helper.cleanupUnconfirmed ? "正在开启…" : "请确认规则" }
         if helper.needsRecovery { return "检查网络" }
@@ -46,12 +51,17 @@ struct ExternalRootView: View {
             return connections.canReview ? "检查分流范围" : rules.editor.draft?.rules.contains(where: { $0.kind == .ipCIDR }) == true ? "选择规则" : "添加规则"
         }
         if !profiles.batchText.isEmpty { return "完成添加" }
+        if ApplicationSplit.available {
+            if profiles.hasUnsavedChanges { return "完成编辑" }
+            return selectedRules.isEmpty ? "选择应用" : "核对应用"
+        }
         if profiles.hasRouteUnsupportedRules { return "检查规则" }
         if profiles.hasUnsavedChanges { return "完成编辑" }
         if selectedRules.isEmpty { return profiles.editor.draft?.rules.contains(where: { $0.kind != .application }) == true ? "选择规则" : "添加规则" }
         return ExternalDetection.hasEmbeddedHelper ? "开启分流" : "预览规则"
     }
     private var status: String {
+        if split.locked || (ApplicationSplit.available && !connections.managed) { return split.status }
         if helper.active { return "分流已开启" }
         if helper.needsRecovery { return "上次清理未确认" }
         if helper.prepared { return "正在核对本次变更" }
@@ -62,6 +72,7 @@ struct ExternalRootView: View {
         return "分流未开启"
     }
     private var disabled: Bool {
+        if split.locked { return !split.canStop && split.phase != .recovery }
         if helper.active || helper.needsRecovery { return helper.busy }
         if tunnel.submitted { return false }
         if connections.busy || tunnel.working || tunnel.activating { return true }
@@ -73,7 +84,7 @@ struct ExternalRootView: View {
     }
 
     private var welcome: Bool {
-        !preferences.welcomed && !connections.managed && connections.notice == nil &&
+        !split.locked && !preferences.welcomed && !connections.managed && connections.notice == nil &&
         profiles.editor.workspace.profiles.isEmpty && !profiles.hasUnsavedChanges &&
         !helper.locksRules && !tunnel.locked && (selection == .rules || selection == .start)
     }
@@ -136,6 +147,10 @@ struct ExternalRootView: View {
             if !helper.cleanupUnconfirmed && !helper.busy { helper.invalidate() }
             showBlocked = false
         }
+        .onChange(of: split.phase, initial: true) { _, phase in
+            if phase == .recovery { selection = .recovery }
+            else if phase == .idle && split.feedback != nil { selection = .rules }
+        }
         .onChange(of: helper.needsRecovery) { _, value in if value { selection = .recovery } }
         .onChange(of: helper.active) { previous, value in
             if value { selection = .rules; stopped = nil }
@@ -167,7 +182,9 @@ struct ExternalRootView: View {
                             .buttonStyle(.plain).accessibilityLabel("关闭提示")
                     }
                 }
-                if helper.prepared {
+                if split.locked && split.phase != .recovery {
+                    ApplicationSplitPanel(split: split, profiles: profiles)
+                } else if helper.prepared {
                     ExternalHelperSessionPanel(helper: helper, profiles: profiles)
                 } else {
                     page
@@ -181,8 +198,8 @@ struct ExternalRootView: View {
 
     private func sidebar(height: CGFloat, compact: Bool) -> some View {
         let diameter: CGFloat = compact ? 104 : 116
-        let live = helper.active || tunnel.submitted
-        let warning = helper.needsRecovery || (tunnel.recovery && !tunnel.submitted) || tunnel.problem
+        let live = split.phase == .running || helper.active || tunnel.submitted
+        let warning = split.phase == .recovery || helper.needsRecovery || (tunnel.recovery && !tunnel.submitted) || tunnel.problem
         return VStack(spacing: 0) {
             ZStack(alignment: .top) {
                 SplitLandscape()
@@ -209,11 +226,11 @@ struct ExternalRootView: View {
             Button(title, action: primary).buttonStyle(.plain).font(.system(size: 24, weight: .bold))
                 .disabled(disabled).padding(.top, compact ? 17 : 24)
             HStack(spacing: 7) {
-                Circle().fill(warning ? Color.orange : helper.active ? .green : .secondary.opacity(0.45))
+                Circle().fill(warning ? Color.orange : live ? .green : .secondary.opacity(0.45))
                     .frame(width: 7, height: 7)
                 Text(status).foregroundStyle(SplitStyle.muted)
             }.padding(.top, 7)
-            if live {
+            if live && !split.locked {
                 Text("仅指定 IPv4 · 实际出口待核实").font(.caption).foregroundStyle(.secondary).padding(.top, 4)
             }
             if let reason = model.detectionError, !helper.active, connections.externalSelected {
@@ -246,14 +263,14 @@ struct ExternalRootView: View {
                 }.padding(15).background(SplitStyle.background, in: .rect(cornerRadius: 15))
                     .overlay(RoundedRectangle(cornerRadius: 15).strokeBorder(SplitStyle.separator))
                     .contentShape(.rect)
-            }.buttonStyle(.plain).disabled(helper.prepared).padding(.horizontal, compact ? 16 : 23)
+            }.buttonStyle(.plain).disabled(helper.prepared || (split.locked && split.phase != .recovery)).padding(.horizontal, compact ? 16 : 23)
                 .accessibilityHint("切换连接方式")
             HStack {
                 Button("设置", systemImage: "gearshape") { openSettings() }
                 Spacer()
                 Button("帮助与恢复", systemImage: "questionmark.circle") { selection = .help }
             }.buttonStyle(.plain).foregroundStyle(SplitStyle.muted).padding(.horizontal, compact ? 22 : 31)
-                .frame(height: compact ? 64 : 75).disabled(helper.prepared)
+                .frame(height: compact ? 64 : 75).disabled(helper.prepared || (split.locked && split.phase != .recovery))
         }.frame(maxHeight: .infinity).background(SplitStyle.paper)
     }
 
@@ -274,6 +291,12 @@ struct ExternalRootView: View {
                 helpRow("连接方式", "切换 VPN 或添加 WireGuard 配置。", "link", .connections)
             }
         case .rules:
+            if let feedback = split.feedback {
+                HStack {
+                    SplitNotice(text: feedback, warning: split.phase == .recovery)
+                    if !split.locked { Button("知道了") { split.dismiss() } }
+                }
+            }
             if let stopped, !helper.active && !tunnel.locked {
                 HStack {
                     SplitNotice(text: stopped)
@@ -299,10 +322,10 @@ struct ExternalRootView: View {
                 }.disabled(helper.locksRules || profiles.hasUnsavedChanges || !profiles.canSave)
             }
             if let chosen = connections.selected {
-                ExternalProfilesPanel(profiles: chosen.rules, locked: tunnel.locked || connections.busy || helper.locksRules, metadata: chosen.draft.wireGuard)
+                ExternalProfilesPanel(profiles: chosen.rules, locked: split.locked || tunnel.locked || connections.busy || helper.locksRules, metadata: chosen.draft.wireGuard)
                     .id(chosen.draft.id)
             } else {
-                ExternalProfilesPanel(profiles: profiles, locked: helper.locksRules)
+                ExternalProfilesPanel(profiles: profiles, locked: helper.locksRules || split.locked, applications: ApplicationSplit.available)
                     .disabled(tunnel.locked || connections.busy)
             }
         case .connections:
@@ -313,7 +336,11 @@ struct ExternalRootView: View {
             SplitHeading(symbol: "arrow.clockwise", title: "检查网络")
             Text("核查上次分流是否已清理。只处理本应用添加的例外，不会断开原 VPN。")
                 .foregroundStyle(.secondary)
-            if tunnel.recovery || tunnel.submitted {
+            if ApplicationSplit.available {
+                SplitNotice(text: split.feedback ?? "仅检查本次应用代理配置，保留系统扩展与规则。", warning: split.phase == .recovery)
+                Button(split.phase == .recovery ? "重试停止并核查" : "检查应用代理") { split.recover() }
+                    .buttonStyle(SplitPrimaryStyle())
+            } else if tunnel.recovery || tunnel.submitted {
                 SplitNotice(text: tunnel.message, warning: true)
                 Button("查看 WireGuard 状态") { showTunnel = true }.buttonStyle(SplitPrimaryStyle())
             } else if ExternalDetection.hasEmbeddedHelper {
@@ -350,6 +377,8 @@ struct ExternalRootView: View {
     private func primary() {
         guard !disabled else { return }
         stopped = nil
+        if split.canStop { if confirmSplitStop(managed: false) { split.stop() }; return }
+        if split.phase == .recovery { selection = .recovery; return }
         if helper.active { if confirmSplitStop(managed: false), helper.active { helper.stop() }; return }
         if helper.needsRecovery { selection = .recovery; helper.auditRecovery(); return }
         selection = .rules
@@ -361,6 +390,14 @@ struct ExternalRootView: View {
         if connections.managed {
             if connections.canReview { connections.review() }
             else { NotificationCenter.default.post(name: .splitFocusTarget, object: nil) }
+            return
+        }
+        if ApplicationSplit.available {
+            guard !profiles.hasUnsavedChanges, !selectedRules.isEmpty else {
+                NotificationCenter.default.post(name: .splitFocusTarget, object: nil)
+                return
+            }
+            split.review(profiles.editor.workspace)
             return
         }
         if profiles.hasRouteUnsupportedRules && !profiles.hasUnsavedChanges { showBlocked = true; return }
@@ -412,7 +449,8 @@ struct ExternalRootView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 SplitHeading(symbol: "waveform.path.ecg", title: "诊断摘要")
-                ConsumerDiagnostics(helper: helper, tunnel: tunnel, managed: connections.managed)
+                ConsumerDiagnostics(helper: helper, tunnel: tunnel, managed: connections.managed,
+                                    applicationStatus: split.locked ? split.status : nil, applicationRecovery: split.phase == .recovery)
                 DisclosureGroup("详细网络信息与监测") {
                     VStack(alignment: .leading, spacing: 14) {
                         HStack {

@@ -30,6 +30,13 @@ final class ExternalProfilesModel: ObservableObject {
         // Automatic LOCAL document loading only; no topology/collector/Helper calls.
         reload()
     }
+    func confirmedWorkspace() async throws -> ExternalProfileWorkspace {
+        guard let store, mode == .external, !busy, !hasUnsavedChanges, editor.loaded, !editor.mustReload,
+              let value = try? await store.load(), value == editor.workspace, value.selected == editor.draft,
+              !busy, !hasUnsavedChanges, !editor.mustReload else { throw ExternalProfileError.staleRevision }
+        return value
+    }
+
     func confirmDiscard() -> Bool {
         if busy {
             let alert = NSAlert(); alert.messageText = "正在保存或载入"

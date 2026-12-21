@@ -10,6 +10,7 @@ struct ExternalInstalledApplication: Identifiable, Hashable, Sendable {
     let signingIdentifier: String
     let bundleIdentifier: String?
     let location: URL
+    var verifiedCode: Data? = nil
 }
 
 enum ExternalApplicationCatalogError: Error {
@@ -21,23 +22,32 @@ enum ExternalApplicationCatalogError: Error {
 actor ExternalApplicationCatalog {
     static let shared = ExternalApplicationCatalog()
 
-    func scan() throws -> [ExternalInstalledApplication] {
+    func scan(verifying identities: Set<String>? = nil) throws -> [ExternalInstalledApplication] {
         let manager = FileManager.default
         var roots = [URL(fileURLWithPath: "/Applications", isDirectory: true),
                      URL(fileURLWithPath: "/System/Applications", isDirectory: true)]
         if let home = manager.urls(for: .applicationDirectory, in: .userDomainMask).first {
             roots.append(home)
         }
+        var verified: [URL: ExternalInstalledApplication] = [:]
         var bySigningID: [String: ExternalInstalledApplication] = [:]
         for root in roots where manager.fileExists(atPath: root.path) {
             for item in Self.candidateURLs(in: root) {
-                guard let candidate = Self.inspect(item) else { continue }
+                try Task.checkCancellation()
+                guard let candidate = Self.inspect(item, verifying: identities) else { continue }
+                if let identities {
+                    guard identities.contains(candidate.signingIdentifier) else { continue }
+                    let key = candidate.location.resolvingSymlinksInPath()
+                    verified[key] = candidate
+                    continue
+                }
                 let old = bySigningID[candidate.signingIdentifier]
                 if old == nil || candidate.displayName.localizedStandardCompare(old!.displayName) == .orderedAscending {
                     bySigningID[candidate.signingIdentifier] = candidate
                 }
             }
         }
+        if identities != nil { return Array(verified.values) }
         return bySigningID.values.sorted {
             let order = $0.displayName.localizedStandardCompare($1.displayName)
             return order == .orderedSame ? $0.signingIdentifier < $1.signingIdentifier : order == .orderedAscending
@@ -72,7 +82,7 @@ actor ExternalApplicationCatalog {
         return candidates
     }
 
-    private static func inspect(_ url: URL) -> ExternalInstalledApplication? {
+    private static func inspect(_ url: URL, verifying identities: Set<String>?) -> ExternalInstalledApplication? {
         guard let bundle = Bundle(url: url) else { return nil }
         let display = (bundle.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String) ??
             (bundle.object(forInfoDictionaryKey: "CFBundleName") as? String) ??
@@ -82,14 +92,22 @@ actor ExternalApplicationCatalog {
 
         var staticCode: SecStaticCode?
         guard SecStaticCodeCreateWithPath(url as CFURL, SecCSFlags(rawValue: 0), &staticCode) == errSecSuccess,
-              let staticCode,
-              SecStaticCodeCheckValidity(staticCode, SecCSFlags(rawValue: 0), nil) == errSecSuccess else { return nil }
+              let staticCode else { return nil }
         var information: CFDictionary?
         guard SecCodeCopySigningInformation(staticCode, SecCSFlags(rawValue: kSecCSSigningInformation), &information) == errSecSuccess,
               let values = information as? [String: Any],
               let identifier = values[kSecCodeInfoIdentifier as String] as? String,
-              valid(identifier) else { return nil }
-        return .init(displayName: name, signingIdentifier: identifier, bundleIdentifier: bundle.bundleIdentifier, location: url)
+              valid(identifier), identities?.contains(identifier) != false,
+              SecStaticCodeCheckValidity(staticCode, [], nil) == errSecSuccess else { return nil }
+        let signedCode = values[kSecCodeInfoUnique as String] as? Data
+        var signed = false
+        if identities?.contains(identifier) == true {
+            var requirement: SecRequirement?
+            signed = SecRequirementCreateWithString("anchor apple generic" as CFString, [], &requirement) == errSecSuccess &&
+                requirement != nil && SecStaticCodeCheckValidity(staticCode, [], requirement) == errSecSuccess
+        }
+        return .init(displayName: name, signingIdentifier: identifier, bundleIdentifier: bundle.bundleIdentifier,
+                     location: url, verifiedCode: signed ? signedCode : nil)
     }
 
     private static func valid(_ value: String) -> Bool {
@@ -179,6 +197,7 @@ extension ApplicationChoices {
 struct ExternalApplicationPicker: View {
     @StateObject private var search = ExternalApplicationSearchModel()
     @State var choices: ApplicationChoices
+    var applicationTrial = false
     let selected: ([ExternalInstalledApplication]) throws -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var failure: String?
@@ -219,7 +238,7 @@ struct ExternalApplicationPicker: View {
                         .accessibilityValue(saved ? "已保存" : checked ? "已选" : "未选")
                 }.listStyle(.inset).clipShape(.rect(cornerRadius: 12))
             }
-            SplitNotice(text: failure ?? "保存后可在“应用”中查看。目前还不能按应用分流。", warning: failure != nil)
+            SplitNotice(text: failure ?? (applicationTrial ? "保存后，请打开要直连的应用开关，再核对本次选择。" : "保存后可在“应用”中查看。目前还不能按应用分流。"), warning: failure != nil)
             HStack {
                 Spacer()
                 Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)

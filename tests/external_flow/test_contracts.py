@@ -198,6 +198,42 @@ class ExternalFlowContracts(unittest.TestCase):
             self.assertIn('FlowProbeExtension', text)
             self.assertIn('wrapper.system-extension', text)
 
+    def test_application_build_uses_product_window_and_isolates_legacy_probe(self):
+        import importlib.util, tempfile, plistlib
+        spec = importlib.util.spec_from_file_location('flow_project', ROOT / 'tools/external/flow_project.py')
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        for applications, signed, marker in [(False, True, None), (True, False, 'ReviewV1'), (True, True, 'TrialV1')]:
+            with self.subTest(marker=marker), tempfile.TemporaryDirectory() as directory:
+                project = module.generate(ROOT, Path(directory), applications=applications, signed=signed)
+                graph = (project / 'project.pbxproj').read_text()
+                for name in ['app', 'extension']:
+                    info = plistlib.loads((project.parent / (name + '-Info.plist')).read_bytes())
+                    self.assertEqual(info.get('VPNApplicationSplit'), marker)
+                for token in ['ExternalPreviewApp.swift', 'ApplicationSplitPanel.swift', 'NativeApplicationProxy.swift',
+                              'mascot-owl.webp', 'VPN_APPLICATION_HOST']:
+                    self.assertEqual(token in graph, applications)
+                self.assertEqual('FlowProbeApp.swift' in graph, not applications)
+                self.assertNotIn('VPNExternalHelper', graph)
+                self.assertNotIn('VPN_UNIFIED_HOST', graph)
+
+    def test_product_policy_is_scoped_to_a_live_proxy_session(self):
+        source = (ROOT / 'integrations/external-flow/NativeApplicationProxy.swift').read_text()
+        for token in ['#if VPN_APPLICATION_HOST', 'managers.count == 1', 'provider.providerBundleIdentifier == Self.providerID',
+                      'value.id == id', 'provider.providerConfiguration = [ApplicationFlowRequest.preference: id.uuidString]',
+                      'saveToPreferences()', 'startVPNTunnel()', 'stopVPNTunnel()', 'removeFromPreferences()',
+                      'session.sendProviderMessage(data)', 'token == active']:
+            self.assertIn(token, source)
+        for forbidden in ['ExternalFlowRulesBridgeStore', 'VPNSplitterFlowRules', 'SMAppService', 'URLSession', 'Process()']:
+            self.assertNotIn(forbidden, source)
+        provider = self.provider_sources()
+        for token in ['ApplicationFlowLease(', 'cancelProxyWithError', 'metadata.sourceAppUniqueIdentifier',
+                      'kSecGuestAttributeAudit', 'SecCodeCheckValidity', 's.generation == ticket.generation',
+                      'physical.index == Int(plan.interfaceIndex)', 'ExternalFlowRelayEngine.eligible(endpoint)']:
+            self.assertIn(token, provider)
+        self.assertIn('config[ApplicationFlowRequest.preference] == nil',
+                      (ROOT / 'integrations/external-flow/FlowProbeController.swift').read_text())
+
     def test_flow_probe_control_is_explicit_and_not_automatic(self):
         controller = (ROOT / 'integrations/external-flow/FlowProbeController.swift').read_text()
         app = (ROOT / 'integrations/external-flow/FlowProbeApp.swift').read_text()

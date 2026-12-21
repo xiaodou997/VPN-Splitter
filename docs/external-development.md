@@ -1,6 +1,8 @@
 # 第三方 VPN：External 开发入口
 
-[EX-UI-01 使用和测试说明](evidence/ex-ui-01-consumer-window.md)覆盖新版窗口。此处的 external-run 入口只提供预览和本机编辑，实际应用分流需使用[签名控制版](external-helper.md)。
+[EX-UI-01 使用和测试说明](evidence/ex-ui-01-consumer-window.md)覆盖新版窗口。此处的 external-run 入口只提供预览和本机编辑，网站与 IPv4 地址直连使用[签名控制版](external-helper.md)。
+
+第一优先级为第三方 VPN 下按应用直连。内部接入和构建步骤见 [EX-FLOW-05](evidence/ex-flow-05-application-session.md)。主程序从本机已保存方案直接提交应用规则，无需另开探针、导出或重载实验文件。日常版只保存，公网效果待验收。
 
 ## 更新和运行
 

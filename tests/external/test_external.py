@@ -53,7 +53,7 @@ class ExternalContracts(unittest.TestCase):
             self.assertIn(token, app)
         self.assertIn('model.detect(previewRules: true)', navigation)
         self.assertIn('model.detect(previewRules: false)', navigation)
-        self.assertIn('ExternalProfilesPanel(profiles: profiles, locked: helper.locksRules)', navigation)
+        self.assertIn('ExternalProfilesPanel(profiles: profiles, locked: helper.locksRules || split.locked, applications: ApplicationSplit.available)', navigation)
         self.assertIn('ExternalDetection(model: model, helper: helper, externalSelected: connections.externalSelected)', navigation)
         detector = (PACKAGE / 'Sources/ExternalPreview/ExternalDetection.swift').read_text()
         for token in ['ExternalControl" && hasEmbeddedHelper', 'automaticVPNDetection', 'SCDynamicStoreSetNotificationKeys',

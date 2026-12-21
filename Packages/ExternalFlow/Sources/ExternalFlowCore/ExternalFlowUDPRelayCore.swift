@@ -135,7 +135,9 @@ public actor ExternalFlowUDPRelay {
                 guard let datagrams = try await source.readDatagrams() else { return .inboundEnded }
                 for datagram in datagrams {
                     guard datagram.data.count <= limits.maxDatagramBytes else { return .failed }
+                    guard !cancelRequested && !failed && !Task.isCancelled else { return .inboundEnded }
                     let link = try await link(for: datagram.endpoint)
+                    guard !cancelRequested && !failed && !Task.isCancelled else { return .inboundEnded }
                     noteActivity()
                     try await link.send(datagram.data)
                 }
@@ -150,6 +152,10 @@ public actor ExternalFlowUDPRelay {
         if let entry = links[endpoint] { return entry.link }
         guard links.count < limits.maxEndpointsPerFlow else { throw Failure.endpointLimit }
         let link = try await factory.makeLink(endpoint: endpoint)
+        guard !cancelRequested && !failed && !Task.isCancelled else {
+            await link.close()
+            throw CancellationError()
+        }
         let responses = Task { await self.responseLoop(endpoint: endpoint, link: link) }
         links[endpoint] = LinkEntry(link: link, responses: responses)
         return link

@@ -49,6 +49,7 @@ final class ExternalNetworkEvents: ObservableObject {
 struct ExternalDetection: ViewModifier {
     // Keep the ad-hoc development preview manual unless explicitly enabled.
     static var defaultOn: Bool {
+        if ApplicationSplit.available { return true }
         if Bundle.main.object(forInfoDictionaryKey: "VPNUnifiedTrial") as? Bool == true { return hasEmbeddedHelper }
         return Bundle.main.bundleIdentifier == "io.github.xiaodou997.VPNSplitter.ExternalControl" && hasEmbeddedHelper
     }

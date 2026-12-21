@@ -9,10 +9,17 @@ import ExternalFlowWire
 final class ProbeCounters: @unchecked Sendable {
     private let lock = NSLock()
     private var report = ExternalFlowProbeReport()
+    private var unverifiedSources = 0
+    func reset() { lock.lock(); report = .init(); unverifiedSources = 0; lock.unlock() }
+    func reply(_ request: ApplicationFlowRequest) -> ApplicationFlowReply {
+        lock.lock(); defer { lock.unlock() }
+        return .init(request: request, report: report, unverifiedSources: unverifiedSources)
+    }
     func record(_ transport: FlowTransport, source: String?, hasHostname: Bool,
-                evaluation: ExternalFlowEvaluation? = nil) {
+                evaluation: ExternalFlowEvaluation? = nil, unverified: Bool = false) {
         let category = FlowSourceCategory.classify(source)
         lock.lock(); defer { lock.unlock() }
+        if unverified && unverifiedSources < 10_000_000 { unverifiedSources += 1 }
         report.record(transport: transport, category: category, hasSource: source?.isEmpty == false,
                       hasHostname: hasHostname, applicationMatched: evaluation?.matchedApplication == true,
                       skippedDomain: evaluation?.skippedDomain == true)
@@ -67,22 +74,48 @@ final class ProbeCounters: @unchecked Sendable {
 /// endpoint-keyed bounded NAT (FLOW-03); unmatched flows still return false.
 /// While paused via provider message (ADR-EX-INT-08), matched flows are closed
 /// instead of relayed.
-public final class ExternalTransparentProbeProvider: NETransparentProxyProvider {
+public final class ExternalTransparentProbeProvider: NETransparentProxyProvider, @unchecked Sendable {
+    private let applicationHost = Bundle.main.object(forInfoDictionaryKey: "VPNApplicationSplit") as? String
     private let counters = ProbeCounters()
     private let engine = ExternalFlowRelayEngine()
 
     public override func startProxy(options: [String : Any]? = nil,
                                     completionHandler: @escaping @Sendable ((any Error)?) -> Void) {
-        engine.start(policy: Self.loadPolicy(from: protocolConfiguration, counters: counters))
+        counters.reset()
+        if let marker = applicationHost {
+            guard marker == "TrialV1",
+                  let config = (protocolConfiguration as? NETunnelProviderProtocol)?.providerConfiguration,
+                  config.count == 1, let id = config[ApplicationFlowRequest.preference] as? String,
+                  let session = UUID(uuidString: id) else {
+                completionHandler(ApplicationFlowError.invalid)
+                return
+            }
+            engine.start(policy: nil, session: session) { [weak self] in
+                self?.cancelProxyWithError(ApplicationFlowError.expired)
+            }
+        } else {
+            engine.start(policy: Self.loadPolicy(from: protocolConfiguration, counters: counters))
+        }
         let settings = NETransparentProxyNetworkSettings(tunnelRemoteAddress: "127.0.0.1")
-        settings.includedNetworkRules = [
-            NENetworkRule(remoteNetworkEndpoint: nil, remotePrefix: 0,
-                          localNetworkEndpoint: nil, localPrefix: 0,
-                          protocol: .TCP, direction: .outbound),
-            NENetworkRule(remoteNetworkEndpoint: nil, remotePrefix: 0,
-                          localNetworkEndpoint: nil, localPrefix: 0,
-                          protocol: .UDP, direction: .outbound)
-        ]
+        // An address wildcard with an any-port wildcard is not a valid
+        // transparent proxy endpoint. Use explicit nonzero IPv4 prefixes so
+        // IPv6 and loopback UDP never enter the app's per-endpoint relay.
+        let networks: [(NWEndpoint?, Int)]
+        if applicationHost != nil {
+            networks = ApplicationFlowPlan.ipv4Networks.map { first, prefix in
+                (.hostPort(host: .init("\(first).0.0.0"), port: .any), prefix)
+            }
+        } else {
+            networks = [(nil, 0)]
+        }
+        settings.includedNetworkRules = networks.flatMap { endpoint, prefix in
+            [NENetworkRule(remoteNetworkEndpoint: endpoint, remotePrefix: prefix,
+                           localNetworkEndpoint: nil, localPrefix: 0,
+                           protocol: .TCP, direction: .outbound),
+             NENetworkRule(remoteNetworkEndpoint: endpoint, remotePrefix: prefix,
+                           localNetworkEndpoint: nil, localPrefix: 0,
+                           protocol: .UDP, direction: .outbound)]
+        }
         // DNS never enters the proxy (ADR-EX-FLOW-03 decision 6). A DNS flow's
         // remoteHostname is the queried name, so DOMAIN rules would match it,
         // and NEAppProxyUDPFlow exposes no remote endpoint before take-over, so
@@ -98,7 +131,10 @@ public final class ExternalTransparentProbeProvider: NETransparentProxyProvider 
                           localNetworkEndpoint: nil, localPrefix: 0,
                           protocol: .TCP, direction: .outbound)
         ]
-        setTunnelNetworkSettings(settings, completionHandler: completionHandler)
+        setTunnelNetworkSettings(settings) { [engine] error in
+            if error != nil { engine.stop() }
+            completionHandler(error)
+        }
     }
 
     public override func stopProxy(with reason: NEProviderStopReason,
@@ -114,11 +150,21 @@ public final class ExternalTransparentProbeProvider: NETransparentProxyProvider 
         return false
     }
 
-    /// Bounded message surface (ADR-EX-INT-08): a read-only counters report
+    /// The application target accepts only generation-bound submissions and renewals.
+    /// Legacy probe surface (ADR-EX-INT-08): a read-only counters report
     /// plus two parameterless relay pause/resume verbs. Pause is runtime-only
     /// and never persists; unknown messages get no response.
     public override func handleAppMessage(_ messageData: Data,
                                           completionHandler: ((Data?) -> Void)? = nil) {
+        if applicationHost != nil {
+            do {
+                let request = try ApplicationFlowRequest.read(messageData)
+                try engine.accept(request, counters: counters)
+                let reply = counters.reply(request)
+                completionHandler?(try JSONEncoder().encode(reply))
+            } catch { completionHandler?(nil) }
+            return
+        }
         switch messageData {
         case Data("probe-report-v1".utf8):
             completionHandler?(try? JSONEncoder().encode(currentReport().legacyReport()))

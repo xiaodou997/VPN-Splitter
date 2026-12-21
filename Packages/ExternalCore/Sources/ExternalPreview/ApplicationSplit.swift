@@ -1,0 +1,302 @@
+// SPDX-License-Identifier: MIT
+#if os(macOS)
+import AppKit
+import Combine
+import SwiftUI
+import ExternalCore
+import ExternalFlowWire
+
+enum ApplicationSplitFailure: Error {
+    case conflict, unsupported, missing, changed, network, ownership, approval, install, response, timeout
+    var message: String {
+        switch self {
+        case .conflict: "请先退出其他版本的 VPN Splitter，并用原版本核查上次分流是否已清理。"
+        case .unsupported: "请仅开启应用规则。网站、IP 和关键字不能与应用一起开启。"
+        case .missing: "有应用无法确认身份或存在多个版本。请重新选择已签名的应用。"
+        case .changed: "方案或应用已变化，请重新载入后核对。"
+        case .network: "无法确认原 VPN 和本机网络，或网络已变化。请检查原 VPN 后重试。"
+        case .ownership: "已有其他代理配置或配置归属不明。请在原版本中停止并移除配置。"
+        case .approval: "扩展尚未就绪。请按照 macOS 提示允许网络扩展，必要时重启后再试。"
+        case .install: "请使用「应用程序」中的签名联调版。"
+        case .response: "无法确认扩展已载入本次应用列表，已请求停止。"
+        case .timeout: "网络扩展没有及时响应，请核对系统授权。"
+        }
+    }
+}
+
+struct ApplicationSelection: Equatable, Sendable {
+    let revision: UUID
+    let profile: UUID
+    let rules: [ExternalSavedRule]
+
+    init(_ workspace: ExternalProfileWorkspace) throws {
+        guard let revision = workspace.revision, let profile = try workspace.validated(persisted: true).selected,
+              !profile.enabledRules.isEmpty, profile.enabledRules.allSatisfy({ $0.kind == .application }) else {
+            throw ApplicationSplitFailure.unsupported
+        }
+        let ids = profile.enabledRules.compactMap(\.applicationIdentifier)
+        guard Set(ids).count == profile.enabledRules.count,
+              !ids.contains(where: { $0.lowercased().hasPrefix("io.github.xiaodou997.vpnsplitter") }) else {
+            throw ApplicationSplitFailure.missing
+        }
+        self.revision = revision
+        self.profile = profile.id
+        rules = profile.enabledRules
+    }
+
+    func resolve(_ installed: [ExternalInstalledApplication], interfaceIndex: UInt32) throws -> ApplicationFlowPlan {
+        let matches = Dictionary(grouping: installed, by: \.signingIdentifier)
+        let identities = try rules.map { rule -> ApplicationFlowPlan.Identity in
+            guard let id = rule.applicationIdentifier, let list = matches[id], list.count == 1,
+                  let app = list.first, rule.target == app.displayName, let code = app.verifiedCode else {
+                throw ApplicationSplitFailure.missing
+            }
+            return .init(identifier: id, code: code)
+        }
+        return try ApplicationFlowPlan(applications: identities, interfaceIndex: interfaceIndex).validated()
+    }
+}
+
+struct ApplicationPath: Equatable, Sendable {
+    let physical: ExternalPhysicalPath
+    let link: ExternalInterface
+    let vpn: ExternalInterface
+    let pattern: ExternalRoutingPattern
+    let routes: Set<ExternalRoute>
+    let dns: [String]
+
+    init(_ observation: ExternalObservation, now: TimeInterval) throws {
+        guard let path = try? ExternalPlanner.topology(observation, now: now),
+              let physical = observation.interfaces.first(where: { $0.name == path.physical.interface }),
+              let index = physical.linkIndex, index != 0,
+              let vpn = observation.interfaces.first(where: { $0.name == path.tunnelInterface }) else {
+            throw ApplicationSplitFailure.network
+        }
+        self.physical = path.physical
+        self.link = physical
+        self.vpn = vpn
+        pattern = path.pattern
+        routes = ExternalRouteEpoch.rows(observation.routes)
+        dns = observation.observedDNSServers.map(\.description)
+    }
+}
+
+@MainActor
+protocol ApplicationProxyPort: AnyObject {
+    func activate() async throws
+    func inspect() async throws -> UUID?
+    func start(_ id: UUID) async throws
+    func exchange(_ request: ApplicationFlowRequest) async throws -> ApplicationFlowReply
+    func remove(_ id: UUID) async throws
+}
+
+@MainActor
+final class ApplicationSplit: ObservableObject {
+    enum Phase { case idle, reviewing, authorizing, starting, running, stopping, recovery }
+    static let available: Bool = {
+        #if VPN_APPLICATION_HOST
+        return Bundle.main.bundleIdentifier == "io.github.xiaodou997.VPNSplitter.FlowProbe" &&
+            Bundle.main.object(forInfoDictionaryKey: "VPNApplicationSplit") as? String == "TrialV1"
+        #else
+        return false
+        #endif
+    }()
+    private static let recoveryKey = "applicationSplitPendingV1"
+    @Published private(set) var phase: Phase = .idle
+    @Published private(set) var feedback: String?
+    @Published private(set) var report: ExternalFlowProbeReport?
+    @Published private(set) var selection: ApplicationSelection?
+    @Published private(set) var unverifiedSources = 0
+    @Published private(set) var authorized = false
+    private let port: (any ApplicationProxyPort)?
+    private let defaults: UserDefaults
+    private let path: @MainActor () async throws -> ApplicationPath
+    private let resolve: @MainActor (ApplicationSelection, UInt32) async throws -> ApplicationFlowPlan
+    private var sleepSubscription: AnyCancellable?
+    private var activity: NSObjectProtocol?
+    private var job: Task<Void, Never>?
+    private var pending: UUID? {
+        get { defaults.string(forKey: Self.recoveryKey).flatMap(UUID.init(uuidString:)) }
+        set {
+            if let newValue { defaults.set(newValue.uuidString, forKey: Self.recoveryKey) }
+            else { defaults.removeObject(forKey: Self.recoveryKey) }
+        }
+    }
+    var locked: Bool { phase != .idle }
+    var canStop: Bool { phase == .starting || phase == .running }
+    var status: String {
+        switch phase {
+        case .idle: "应用直连 · 内部验证"
+        case .reviewing: "等待确认"
+        case .authorizing: "等待系统授权"
+        case .starting: "正在核对应用与网络"
+        case .running: "规则已载入 · 出口待核实"
+        case .stopping: "正在关闭并核对"
+        case .recovery: "上次关闭待核对"
+        }
+    }
+
+    convenience init() {
+        #if VPN_APPLICATION_HOST
+        let driver: (any ApplicationProxyPort)? = Self.available ? NativeApplicationProxy() : nil
+        #else
+        let driver: (any ApplicationProxyPort)? = nil
+        #endif
+        let reader = ExternalSystemReader()
+        self.init(port: driver, defaults: .standard, path: {
+            let base = "io.github.xiaodou997.VPNSplitter"
+            guard [base, base + ".ExternalControl", base + ".FlowProbe"].allSatisfy({ identifier in
+                NSRunningApplication.runningApplications(withBundleIdentifier: identifier)
+                    .allSatisfy { $0.processIdentifier == ProcessInfo.processInfo.processIdentifier }
+            }) else { throw ApplicationSplitFailure.conflict }
+            var info = stat()
+            guard lstat("/private/var/run/io.github.xiaodou997.VPNSplitter.ExternalLease/active", &info) == -1,
+                  errno == ENOENT else { throw ApplicationSplitFailure.conflict }
+            guard let observation = try? await reader.capture() else { throw ApplicationSplitFailure.network }
+            return try ApplicationPath(observation, now: ProcessInfo.processInfo.systemUptime)
+        }, resolve: { selection, index in
+            let apps = try await ExternalApplicationCatalog.shared.scan(
+                verifying: Set(selection.rules.compactMap(\.applicationIdentifier)))
+            return try selection.resolve(apps, interfaceIndex: index)
+        })
+        if driver != nil {
+            sleepSubscription = NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.willSleepNotification)
+                .sink { [weak self] _ in Task { @MainActor in self?.stop() } }
+        }
+    }
+
+    init(port: (any ApplicationProxyPort)?, defaults: UserDefaults,
+         path: @escaping @MainActor () async throws -> ApplicationPath,
+         resolve: @escaping @MainActor (ApplicationSelection, UInt32) async throws -> ApplicationFlowPlan) {
+        self.port = port
+        self.defaults = defaults
+        self.path = path
+        self.resolve = resolve
+        if port != nil && pending != nil { phase = .recovery }
+    }
+
+    func review(_ workspace: ExternalProfileWorkspace) {
+        guard port != nil, phase == .idle else { return }
+        feedback = nil
+        report = nil
+        unverifiedSources = 0
+        do {
+            selection = try ApplicationSelection(workspace)
+            phase = .reviewing
+        } catch { feedback = Self.message(error) }
+    }
+
+    func dismiss() {
+        guard phase == .reviewing || phase == .idle else { return }
+        selection = nil
+        feedback = nil
+        phase = .idle
+    }
+
+    func activate(consent: Bool) {
+        guard let port, consent, phase == .reviewing else { return }
+        phase = .authorizing
+        feedback = nil
+        job = Task {
+            do {
+                _ = try await path()
+                try await port.activate()
+                authorized = true
+            } catch { feedback = Self.message(error) }
+            phase = .reviewing
+            job = nil
+        }
+    }
+
+    /// One task owns begin, renewals and unwind. Cancellation cannot race a
+    /// late preferences write with removal, or start a second generation.
+    func start(consent: Bool, current: @escaping @MainActor () async throws -> ApplicationSelection) {
+        guard let port, authorized, consent, phase == .reviewing, let selection, pending == nil else { return }
+        phase = .starting
+        feedback = nil
+        job = Task {
+            var failure: String?
+            do {
+                guard try await port.inspect() == nil else { throw ApplicationSplitFailure.ownership }
+                try Task.checkCancellation()
+                let initial = try await path()
+                guard let index = initial.link.linkIndex else { throw ApplicationSplitFailure.network }
+                let plan = try await resolve(selection, index).validated()
+                guard plan.interfaceIndex == index, plan.applications.map(\.identifier) == selection.rules.compactMap(\.applicationIdentifier) else {
+                    throw ApplicationSplitFailure.changed
+                }
+                try Task.checkCancellation()
+                guard try await current() == selection else { throw ApplicationSplitFailure.changed }
+                guard try await path() == initial else { throw ApplicationSplitFailure.network }
+                try Task.checkCancellation()
+                let id = UUID()
+                pending = id
+                activity = ProcessInfo.processInfo.beginActivity(options: [.userInitiatedAllowingIdleSystemSleep],
+                    reason: "保持应用直连期间的网络核查")
+                try await port.start(id)
+                var sequence: UInt64 = 0
+                while true {
+                    try Task.checkCancellation()
+                    guard try await current() == selection else { throw ApplicationSplitFailure.changed }
+                    guard try await path() == initial else { throw ApplicationSplitFailure.network }
+                    try Task.checkCancellation()
+                    let request = ApplicationFlowRequest(session: id, sequence: sequence, plan: sequence == 0 ? plan : nil)
+                    let response = try await port.exchange(request)
+                    try Task.checkCancellation()
+                    report = try response.verified(for: request, count: plan.applications.count)
+                    unverifiedSources = response.unverifiedSources
+                    phase = .running
+                    sequence += 1
+                    try await Task.sleep(for: .seconds(2))
+                }
+            } catch {
+                if !Task.isCancelled { failure = Self.message(error) }
+            }
+            // Cleanup starts in an uncancelled task even on quit / sleep.
+            finish(failure: failure)
+        }
+    }
+
+    func stop() {
+        if phase == .reviewing { dismiss(); return }
+        guard canStop else { return }
+        phase = .stopping
+        job?.cancel()
+    }
+
+    func recover() {
+        guard phase == .recovery || phase == .idle, port != nil else { return }
+        finish(failure: nil)
+    }
+
+    private func finish(failure: String?) {
+        guard let port else { return }
+        phase = .stopping
+        let id = pending
+        job = Task {
+            defer {
+                job = nil
+                selection = nil
+                if let activity { ProcessInfo.processInfo.endActivity(activity); self.activity = nil }
+            }
+            do {
+                if let id { try await port.remove(id) }
+                guard try await port.inspect() == nil else { throw ApplicationSplitFailure.ownership }
+                pending = nil
+                feedback = failure ?? "已核对，没有本次应用代理配置。原 VPN 仍由原客户端管理。"
+                phase = .idle
+            } catch {
+                feedback = "无法确认已清理。请保留记录并重新检查。\(Self.message(error))"
+                phase = .recovery
+            }
+        }
+    }
+
+    private static func message(_ error: Error) -> String {
+        if let failure = error as? ApplicationSplitFailure { return failure.message }
+        if error is ExternalProfileError { return ApplicationSplitFailure.changed.message }
+        if error is ApplicationFlowError { return ApplicationSplitFailure.response.message }
+        return "操作未完成。请检查系统授权、应用版本及原 VPN 状态。"
+    }
+}
+#endif

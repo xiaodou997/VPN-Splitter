@@ -20,16 +20,24 @@ final class FlowProbeController: NSObject, ObservableObject, OSSystemExtensionRe
             return
         }
         busy = true
-        let request = OSSystemExtensionRequest.activationRequest(
-            forExtensionWithIdentifier: Self.extensionID, queue: .main)
-        request.delegate = self
-        extensionStatus = "已提交系统扩展激活请求；等待系统结果/用户批准。"
-        OSSystemExtensionManager.shared.submitRequest(request)
+        Task {
+            do {
+                _ = try await Self.probeManagers()
+                let request = OSSystemExtensionRequest.activationRequest(
+                    forExtensionWithIdentifier: Self.extensionID, queue: .main)
+                request.delegate = self
+                extensionStatus = "已提交系统扩展激活请求，等待系统批准。"
+                OSSystemExtensionManager.shared.submitRequest(request)
+            } catch {
+                extensionStatus = "无法确认代理配置归属。请先在原版本停止并核对清理。"
+                busy = false
+            }
+        }
     }
 
     func refreshConfiguration() {
         perform {
-            let managers = try await NETransparentProxyManager.loadAllFromPreferences()
+            let managers = try await Self.probeManagers()
             let matching = managers.filter { Self.bundleIdentifier($0) == Self.extensionID }
             self.configurationStatus = matching.isEmpty ? "未保存 Transparent Proxy 配置" :
                 "已有 \(matching.count) 个本应用配置；状态 " + Self.connectionSummary(matching[0])
@@ -38,7 +46,7 @@ final class FlowProbeController: NSObject, ObservableObject, OSSystemExtensionRe
 
     func saveProbeConfiguration() {
         perform {
-            let managers = try await NETransparentProxyManager.loadAllFromPreferences()
+            let managers = try await Self.probeManagers()
             let manager: NETransparentProxyManager
             if let existing = managers.first(where: { Self.bundleIdentifier($0) == Self.extensionID }) {
                 manager = existing
@@ -109,7 +117,7 @@ final class FlowProbeController: NSObject, ObservableObject, OSSystemExtensionRe
 
     func removeProbeConfiguration() {
         perform {
-            let managers = try await NETransparentProxyManager.loadAllFromPreferences()
+            let managers = try await Self.probeManagers()
             for manager in managers where Self.bundleIdentifier(manager) == Self.extensionID {
                 manager.connection.stopVPNTunnel()
                 try await manager.removeFromPreferences()
@@ -120,7 +128,7 @@ final class FlowProbeController: NSObject, ObservableObject, OSSystemExtensionRe
 
     func publishSnapshot() {
         perform {
-            let managers = try await NETransparentProxyManager.loadAllFromPreferences()
+            let managers = try await Self.probeManagers()
             let matching = managers.filter { Self.bundleIdentifier($0) == Self.extensionID }
             let selected = matching.first
             let attempt: (String?, ExternalFlowProbeReport?)
@@ -251,8 +259,22 @@ final class FlowProbeController: NSObject, ObservableObject, OSSystemExtensionRe
         }
     }
 
-    private static func requireManager() async throws -> NETransparentProxyManager {
+    /// Both builds use the same provisioned ID. Never reload, stop, delete
+    /// or overwrite an application session from the diagnostic controller.
+    private static func probeManagers() async throws -> [NETransparentProxyManager] {
         let managers = try await NETransparentProxyManager.loadAllFromPreferences()
+        guard managers.count <= 1, managers.allSatisfy({ manager in
+            guard let provider = manager.protocolConfiguration as? NETunnelProviderProtocol,
+                  let config = provider.providerConfiguration else { return false }
+            return provider.providerBundleIdentifier == extensionID &&
+                config[ApplicationFlowRequest.preference] == nil &&
+                config["VPNSplitterFlowProbe"] as? String == "metadata-only-v1"
+        }) else { throw FlowProbeControlError.conflictingConfiguration }
+        return managers
+    }
+
+    private static func requireManager() async throws -> NETransparentProxyManager {
+        let managers = try await Self.probeManagers()
         guard let manager = managers.first(where: { bundleIdentifier($0) == extensionID }) else {
             throw FlowProbeControlError.configurationMissing
         }
@@ -299,6 +321,7 @@ final class FlowProbeController: NSObject, ObservableObject, OSSystemExtensionRe
 }
 
 enum FlowProbeControlError: String, Error {
+    case conflictingConfiguration
     case configurationMissing
     case probeNotConnected
     case unsupportedSession

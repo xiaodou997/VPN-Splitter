@@ -2,12 +2,12 @@
 
 面向 macOS 的 VPN 分流客户端与第三方 VPN 兼容层，把“连接 VPN”与“哪些流量走 VPN”分离。
 
-**统一使用 `main`。当前优先支持第三方 VPN 的 IPv4 直连例外，完整 v0.1 尚未发行。**
+**统一使用 `main`。当前优先实现第三方 VPN 下按应用直连，完整 v0.1 尚未发行。**
 
-[P2.5 普通用户界面](docs/evidence/s4-04-consumer-swiftui.md)已接入同一套原生 SwiftUI 窗口。首次使用可以选择已有 VPN 或 WireGuard 配置文件，后续从左下角的连接卡片切换。新版已完成构建、验签和离线回归，尚未安装验证。
+[P2.5 普通用户界面](docs/evidence/s4-04-consumer-swiftui.md)已接入同一套原生 SwiftUI 窗口。首次使用可以选择已有 VPN 或 WireGuard 配置文件，后续从左下角的连接卡片切换。构建号 6 已在开发机安装并核对签名。
 
 - **产品试用入口是签名的 `VPN-Splitter-ExternalControl.app`，构建号 6。** 在「应用 → 选择应用」中可搜索和多选保存，应用规则保持停用。已有 VPN 由原客户端连接，所选 IPv4 目标直连。WireGuard 可以配置 IP、保存应用并检查范围，暂不提供连接。操作见[试用步骤](docs/evidence/s4-04-consumer-swiftui.md#体验路径)。
-- 应用规则目前可保存，真实应用直连待验收。WireGuard 连接和 Flow 数据面有各自的开发联调入口，供验证扩展、实际出口和恢复。[联调说明](docs/evidence/ex-flow-04a-wg-int-11.md)
+- [按应用直连进度](docs/evidence/ex-flow-05-application-session.md)　内部签名构建已将应用开关、确认、转发和停止接入同一主窗口。两款应用访问同一公网服务时的实际出口与恢复尚未验收。无需安装其他试用包。
 - `/bin/bash dev.sh external-run` 打开只读预览。实际分流需要[签名控制版与系统 Helper](docs/external-helper.md)。[分段默认路由](docs/adr/ADR-EX-INT-14-segmented-default.md)已通过本机只读核查，真实出口待验证。
 - `/bin/bash dev.sh run` 仍打开 [LocalDev 模拟界面](docs/evidence/localdev-03b-lifecycle.md)。本机配置、WireGuard 开发与 External 试用相互独立。
 
