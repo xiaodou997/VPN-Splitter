@@ -130,6 +130,8 @@ final class ConnectionSelection: ObservableObject {
     }
     enum RemovalError: Error { case hasRules }
 
+    func dismissNotice() { resetReview() }
+
     func review() {
         guard canReview, let chosen = selected, let metadata = chosen.draft.wireGuard,
               let profile = chosen.rules.editor.workspace.selected else { return }
@@ -148,10 +150,10 @@ final class ConnectionSelection: ObservableObject {
                 }.value
                 guard selected?.rules === chosen.rules, chosen.rules.changeID == token,
                       !chosen.rules.hasUnsavedChanges else { return }
-                notice = "范围检查通过，可合并为 \(count) 条 IPv4 路由。尚未连接 WireGuard。"
+                notice = "范围检查通过，共 \(count) 组 IPv4 地址。此次检查不会连接 VPN。"
             } catch {
                 warning = true
-                notice = (error as? ManagedWireGuardInputError)?.message ??
+                notice = (error as? ManagedWireGuardInputError)?.consumerMessage ??
                     (error as? ExternalProfileError)?.message ?? "无法核对草稿，请重新选择配置。"
             }
         }
@@ -163,7 +165,10 @@ struct ExternalConnections: View {
     @ObservedObject var connections: ConnectionSelection
     let locked: Bool
     let trial: Bool
+    var importOnly = false
     let showRules: () -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var name = ""
     @State private var saved: [ProfileDraft] = []
     @State private var pending: ProfileDraft?
     @State private var removal: ProfileDraft?
@@ -173,81 +178,107 @@ struct ExternalConnections: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
-                Text("连接方式").font(.system(size: 25, weight: .bold))
-                if locked {
-                    SplitNotice(text: "请先完成规则编辑、保存或停止当前分流，再切换连接方式。")
-                }
-                SplitPanel {
-                    HStack(spacing: 12) {
-                        SplitIcon(symbol: "network")
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("使用已有 VPN").font(.headline)
-                            Text(connections.managed ? "由原客户端管理" : model.detectionTitle).foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                        Button(connections.managed ? "切换到此方式" : "编辑直连规则") {
-                            guard !locked else { return }
-                            connections.select(nil)
-                            showRules()
-                        }.disabled(locked || busy)
-                    }.padding()
-                }
-                Text("默认使用原 VPN，选中的目标直连。连接与断开仍由原客户端管理。")
-                    .foregroundStyle(.secondary)
-                Divider()
-                HStack {
-                    Text("WireGuard").font(.title2.bold())
-                    Spacer()
-                    if busy { ProgressView().controlSize(.small) }
-                    Button("导入配置…", systemImage: "square.and.arrow.down") { choose() }
-                        .disabled(busy || locked).buttonStyle(.bordered)
-                }
-                Text(trial ? "默认直连，选中的 IPv4 目标走 WireGuard。导入只保存结构，正式保存时需再次选择原始配置。" : "默认直连，选中的 IPv4 目标计划走 WireGuard。目前可保存规则和检查范围，暂不连接。请保留原始 .conf 文件。")
-                    .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                if let error { SplitNotice(text: error, warning: true) }
-                ForEach(saved) { draft in
+                if importOnly {
+                    HStack {
+                        SplitHeading(symbol: "doc.text", title: "添加 WireGuard 连接")
+                        Button("取消") { dismiss() }.keyboardShortcut(.cancelAction).disabled(busy)
+                    }
+                    Text("使用公司或服务商提供的配置文件。").foregroundStyle(SplitStyle.muted)
+                    VStack(spacing: 12) {
+                        SplitIcon(symbol: "square.and.arrow.down", size: 52)
+                        Text("选择 .conf 文件").font(.headline)
+                        Text("仅在这台 Mac 上检查").foregroundStyle(SplitStyle.muted)
+                        Button("选择文件…") { choose() }.buttonStyle(SplitPrimaryStyle()).disabled(busy || locked)
+                    }.padding(20).frame(maxWidth: .infinity)
+                        .background(SplitStyle.background, in: .rect(cornerRadius: 16))
+                    if let error { SplitNotice(text: error, warning: true) }
+                } else {
+                    SplitHeading(symbol: "link", title: "切换连接方式")
+                    if locked {
+                        SplitNotice(text: "请先完成规则编辑、保存或停止当前分流，再切换连接方式。")
+                    }
                     SplitPanel {
-                        HStack {
-                            SplitIcon(symbol: "doc.badge.gearshape", color: .teal)
-                            VStack(alignment: .leading) {
-                                Text(draft.name).lineLimit(1).truncationMode(.middle)
-                                if saved.filter({ $0.name == draft.name }).count > 1 {
-                                    Text("配置 " + draft.id.uuidString.prefix(8)).font(.caption).foregroundStyle(.secondary)
-                                }
-                                Text("\(draft.wireGuard?.peers.count ?? 0) 个对端 · 仅保存配置结构")
-                                    .font(.caption).foregroundStyle(.secondary)
+                        HStack(spacing: 12) {
+                            SplitIcon(symbol: "link")
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("已有 VPN").font(.headline)
+                                Text(connections.managed ? "由原客户端管理" : model.detectionTitle).foregroundStyle(.secondary)
                             }
                             Spacer()
-                            Button(connections.selected?.draft.id == draft.id ? "编辑规则" : "选择并配置") {
+                            Button(connections.managed ? "切换" : "当前选择") {
                                 guard !locked else { return }
-                                connections.select(draft)
+                                connections.select(nil)
                                 showRules()
-                            }.disabled(busy || locked)
-                            Button("移除") { removal = draft }.disabled(busy || locked)
+                            }.disabled(locked || busy)
                         }.padding()
+                    }
+                    Text("选中的网站和 IP 直接连接。请在原应用中连接或断开 VPN。")
+                        .foregroundStyle(.secondary)
+                    Divider()
+                    HStack {
+                        Text("WireGuard").font(.title2.bold())
+                        Spacer()
+                        if busy { ProgressView().controlSize(.small) }
+                        Button("导入配置…", systemImage: "square.and.arrow.down") { choose() }
+                            .disabled(busy || locked).buttonStyle(.bordered)
+                    }
+                    Text(trial ? "仅选中的 IP 走 VPN。请保留原文件，首次连接时需要再次选择。" : "当前版本可保存规则和检查地址范围，暂时不能连接 WireGuard。请保留原始 .conf 文件。")
+                        .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    if let error { SplitNotice(text: error, warning: true) }
+                    ForEach(saved) { draft in
+                        SplitPanel {
+                            HStack {
+                                SplitIcon(symbol: "doc.badge.gearshape", color: .teal)
+                                VStack(alignment: .leading) {
+                                    Text(draft.name).lineLimit(1).truncationMode(.middle)
+                                    if saved.filter({ $0.name == draft.name }).count > 1 {
+                                        Text("配置 " + draft.id.uuidString.prefix(8)).font(.caption).foregroundStyle(.secondary)
+                                    }
+                                    Text("WireGuard · 仅指定 IP 走 VPN")
+                                        .font(.caption).foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                Button(connections.selected?.draft.id == draft.id ? "当前选择" : "切换") {
+                                    guard !locked else { return }
+                                    connections.select(draft)
+                                    showRules()
+                                }.disabled(busy || locked)
+                                Button("移除") { removal = draft }.disabled(busy || locked)
+                            }.padding()
+                        }
                     }
                 }
             }
         }
-        .task { await refresh() }
+        .task { if !importOnly { await refresh() } }
         .sheet(item: $pending) { draft in
             VStack(alignment: .leading, spacing: 14) {
-                Text("导入 WireGuard 设置").font(.title2.bold())
-                Text(draft.name).lineLimit(2)
+                SplitHeading(symbol: "doc.text", title: "确认添加连接")
+                Text("连接名称").fontWeight(.medium)
+                TextField("例如 办公网络", text: $name).textFieldStyle(.roundedBorder).controlSize(.large)
                 if let metadata = draft.wireGuard {
-                    Text("\(metadata.peers.count) 个对端 · \(metadata.addresses.count) 个接口地址")
-                    if let issue = metadata.compatibilityIssues.first { SplitNotice(text: issue.message, warning: true) }
+                    let ranges = metadata.peers.flatMap(\.allowedIPs)
+                    SplitPanel {
+                        SplitFact(title: "配置允许的地址", value: ranges.prefix(3).map(\.text).joined(separator: "、") +
+                            (ranges.count > 3 ? " 等 \(ranges.count) 项" : ""))
+                        Divider()
+                        SplitFact(title: "连接方式", value: "仅选中的 IP 走 VPN")
+                    }
                 }
-                Text("仅在本机保存配置结构，不保存密钥，不改变当前连接。")
+                SplitNotice(text: "这里只保存连接信息，不保存原始文件和密钥。请保留原文件，首次连接时仍需选择。")
                 HStack {
                     Spacer()
                     Button("取消") { pending = nil }.keyboardShortcut(.cancelAction)
-                    Button("保存并配置规则") {
+                    Button("保存连接") {
+                        guard !locked else { return }
+                        var updated = draft
+                        updated.name = name.trimmingCharacters(in: .whitespacesAndNewlines)
                         pending = nil
-                        Task { await refresh(adding: draft) }
-                    }.buttonStyle(.borderedProminent).disabled(locked)
+                        Task { await refresh(adding: updated) }
+                    }.buttonStyle(SplitPrimaryStyle())
+                        .disabled(locked || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || name.count > 120)
                 }
-            }.padding(24).frame(width: 420)
+            }.padding(24).frame(width: 452)
         }
         .alert("移除本机配置草稿？", isPresented: Binding(get: { removal != nil },
             set: { if !$0 { removal = nil } }), presenting: removal) { item in
@@ -282,11 +313,30 @@ struct ExternalConnections: View {
             panel.resolvesAliases = false
             guard await panel.begin() == .OK, let url = panel.url else { return }
             do {
-                let metadata = try await Task.detached { try WGImportFileReader.read(url) }.value
+                let metadata = try await Task.detached {
+                    let projection = try WGImportFileReader.read(url)
+                    try ManagedWireGuardInput.validateDraftScope(projection)
+                    return projection
+                }.value
                 var draft = ProfileDraft(name: String(url.deletingPathExtension().lastPathComponent.prefix(120)))
                 draft.wireGuard = metadata
+                name = draft.name
                 pending = draft
-            } catch { self.error = (error as? WGImportError)?.message ?? "无法读取配置文件。" }
+            } catch {
+                self.error = (error as? ManagedWireGuardInputError)?.consumerMessage ?? (error as? WGImportError)?.message ?? "无法读取文件，请选择原始 .conf 配置。"
+            }
+        }
+    }
+}
+extension ManagedWireGuardInputError {
+    var consumerMessage: String {
+        switch self {
+        case .outsideAllowedIPs: "地址超出此配置允许的范围，请检查 IP 地址或网段。"
+        case .dnsNotSupported: "此文件要求更改 DNS。请向提供方索取不带 DNS 设置的配置。"
+        case .singlePeer: "此文件设置了多个服务器。请选择只连接一台服务器的配置。"
+        case .endpoint: "服务器地址需要使用 IPv4 数字地址。请向提供方确认。"
+        case .ipv6: "暂不支持含 IPv6 的配置。请向提供方索取仅含 IPv4 的文件。"
+        default: message
         }
     }
 }

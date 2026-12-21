@@ -82,6 +82,7 @@ final class ExternalModel: ObservableObject {
 @main
 struct ExternalPreviewApp: App {
     @NSApplicationDelegateAdaptor(ExternalTerminationDelegate.self) private var delegate
+    @StateObject private var preferences: ConsumerPreferences
     @StateObject private var model: ExternalModel
     @StateObject private var profiles: ExternalProfilesModel
     @StateObject private var connections: ConnectionSelection
@@ -91,6 +92,8 @@ struct ExternalPreviewApp: App {
     @StateObject private var watchdog: ExternalWatchdogModel
     @State private var section: ExternalSidebarSection = .rules
     init() {
+        let prefs = ConsumerPreferences()
+        _preferences = StateObject(wrappedValue: prefs)
         let network = ExternalModel()
         let documents = ExternalProfilesModel()
         let modes = ConnectionSelection()
@@ -111,22 +114,33 @@ struct ExternalPreviewApp: App {
         _helper = StateObject(wrappedValue: control)
         _flowBridge = StateObject(wrappedValue: flow)
         _watchdog = StateObject(wrappedValue: monitor)
-        ExternalTerminationDelegate.shouldTerminate = { [weak network, weak documents, weak control, weak modes, weak managed] in
+        ExternalTerminationDelegate.shouldTerminate = { [weak network, weak documents, weak control, weak modes, weak managed, weak prefs] in
             if managed?.submitted == true || managed?.working == true {
+                guard prefs?.confirmQuit(wireGuard: true) != false else { return false }
                 managed?.stop()
                 return false
             }
+            let mandatory = control?.cleanupUnconfirmed == true
             guard modes?.busy != true, modes?.selected?.rules.confirmDiscard() != false,
                   documents?.confirmDiscard() != false, control?.confirmQuit() != false else { return false }
+            if managed?.recovery == true {
+                let alert = NSAlert()
+                alert.messageText = "网络设置还需要检查"
+                alert.informativeText = "退出后将保留待检查记录，下次打开时仍需核查。"
+                alert.addButton(withTitle: "返回检查")
+                alert.addButton(withTitle: "保留记录并退出")
+                guard alert.runModal() == .alertSecondButtonReturn else { return false }
+            } else if !mandatory && prefs?.confirmQuit(wireGuard: false) == false { return false }
             network?.cancel(); return true
         }
     }
     private var current: ExternalProfilesModel { connections.selected?.rules ?? profiles }
 
     var body: some Scene {
-        WindowGroup("VPN Splitter") {
+        Window("VPN Splitter", id: "splitter") {
             ExternalRootView(model: model, profiles: profiles, connections: connections, tunnel: tunnel, helper: helper,
-                             flowBridge: flowBridge, watchdog: watchdog, selection: $section)
+                             flowBridge: flowBridge, watchdog: watchdog, selection: $section, preferences: preferences)
+                .preferredColorScheme(preferences.appearance.scheme)
                 .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.willSleepNotification)) { _ in
                     tunnel.stop(); model.cancel(); helper.invalidate(); watchdog.stop()
                 }
@@ -135,8 +149,9 @@ struct ExternalPreviewApp: App {
                     healDegeneratedWindows()
                 }
         }
-        .defaultSize(width: 930, height: 625)
+        .defaultSize(width: 980, height: 660)
         .windowStyle(.hiddenTitleBar)
+        .windowResizability(.contentMinSize)
         .restorationBehavior(.disabled)
         .commands {
             CommandGroup(replacing: .newItem) {}
@@ -145,10 +160,16 @@ struct ExternalPreviewApp: App {
                 Button("连接方式") { section = .connections }.keyboardShortcut("2", modifiers: .command)
                 Button("诊断与监测") { section = .diagnostics }.keyboardShortcut("3", modifiers: .command)
                 Button("恢复") { section = .recovery }.keyboardShortcut("4", modifiers: .command)
+                #if DEBUG
                 Button("Flow 实验") { section = .flow }.keyboardShortcut("5", modifiers: .command)
                     .disabled(connections.managed)
+                #endif
             }
             CommandMenu("规则") {
+                Button("查看应用") {
+                    section = .rules
+                    NotificationCenter.default.post(name: .splitShowApplications, object: nil)
+                }.keyboardShortcut("a", modifiers: [.command, .shift])
                 Button("新建方案") { section = .rules; current.newProfile() }
                     .keyboardShortcut("n", modifiers: [.command, .shift])
                     .disabled(tunnel.locked || helper.locksRules || connections.busy || current.busy)
@@ -187,15 +208,20 @@ struct ExternalPreviewApp: App {
                     .keyboardShortcut(".", modifiers: .command)
                     .disabled(!helper.active && !helper.prepared && !tunnel.submitted)
                 Button("核查恢复状态") { section = .recovery; helper.auditRecovery() }
-                    .disabled(tunnel.locked || helper.busy || helper.prepared || helper.active)
+                    .disabled(tunnel.locked || !ExternalDetection.hasEmbeddedHelper || helper.busy || helper.prepared || helper.active)
             }
             CommandGroup(replacing: .appTermination) {
                 Button("退出 VPN-Splitter") { NSApplication.shared.terminate(nil) }
                     .keyboardShortcut("q")
             }
         }
+        MenuBarExtra("VPN Splitter", systemImage: "arrow.triangle.branch", isInserted: $preferences.menuBar) {
+            ConsumerMenu(connections: connections, helper: helper, tunnel: tunnel, section: $section)
+        }
         Settings {
-            ExternalSettingsView(helper: helper).disabled(tunnel.locked || (tunnel.integrated && !tunnel.trial))
+            ExternalSettingsView(preferences: preferences, helper: helper, tunnel: tunnel,
+                                 model: model, profiles: profiles, connections: connections, section: $section)
+                .preferredColorScheme(preferences.appearance.scheme)
         }
     }
 }

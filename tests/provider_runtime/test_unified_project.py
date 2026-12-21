@@ -42,7 +42,7 @@ class UnifiedProjectTests(unittest.TestCase):
                     self.assertEqual(info['VPNUnifiedHost'], 'P2Trial' if trial else 'P2Review')
                     self.assertIs(info['VPNUnifiedTrial'], trial)
                     self.assertTrue(info['VPNPacketFlowRuntime'])
-                    self.assertEqual(settings['CURRENT_PROJECT_VERSION'], '5')
+                    self.assertEqual(settings['CURRENT_PROJECT_VERSION'], '7')
                 self.assertIn('VPN_UNIFIED_HOST', get('app.Release')['buildSettings']['SWIFT_ACTIVE_COMPILATION_CONDITIONS'])
 
     def test_unsigned_or_standalone_trial_is_refused_before_compilation(self):

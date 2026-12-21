@@ -104,8 +104,7 @@ public enum ManagedWireGuardInput {
     /// quietly widening an address when a user intended a single host.
     public static func reviewDraft(_ metadata: WGMetadata, targets: String) throws -> Int {
         guard targets.utf8.count <= maximumBytes else { throw ManagedWireGuardInputError.policyLimit }
-        do { try metadata.validate() } catch { throw ManagedWireGuardInputError.configuration }
-        try checkScope(metadata)
+        try validateDraftScope(metadata)
         let lines = targets.split(whereSeparator: \.isNewline)
             .map { String($0).trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
         guard (1...maximumRules).contains(lines.count) else { throw ManagedWireGuardInputError.policyLimit }
@@ -172,6 +171,12 @@ public enum ManagedWireGuardInput {
         } catch { throw ManagedWireGuardInputError.configuration }
         try checkScope(metadata)
         return metadata
+    }
+
+    /// Admission for the metadata-only import preview. No credential or system access.
+    public static func validateDraftScope(_ metadata: WGMetadata) throws {
+        do { try metadata.validate() } catch { throw ManagedWireGuardInputError.configuration }
+        try checkScope(metadata)
     }
 
     private static func checkScope(_ metadata: WGMetadata) throws {

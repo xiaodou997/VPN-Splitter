@@ -1,0 +1,169 @@
+// SPDX-License-Identifier: MIT
+#if os(macOS)
+import AppKit
+import SwiftUI
+import ExternalCore
+
+extension EnvironmentValues {
+    @Entry var splitCompact = false
+}
+
+enum SplitAppearance: String, CaseIterable {
+    case light = "浅色", dark = "深色", system = "跟随系统"
+    var scheme: ColorScheme? {
+        switch self { case .light: .light; case .dark: .dark; case .system: nil }
+    }
+}
+
+@MainActor
+final class ConsumerPreferences: ObservableObject {
+    private let store: UserDefaults
+    @Published var appearance: SplitAppearance { didSet { store.set(appearance.rawValue, forKey: "splitAppearance") } }
+    @Published var menuBar: Bool { didSet { store.set(menuBar, forKey: "splitMenuBar") } }
+    @Published var welcomed: Bool { didSet { store.set(welcomed, forKey: "splitWelcomed") } }
+    @Published var remind: Bool { didSet { store.set(remind, forKey: "splitQuitReminder") } }
+
+    init(store: UserDefaults = .standard) {
+        self.store = store
+        appearance = store.string(forKey: "splitAppearance").flatMap(SplitAppearance.init(rawValue:)) ?? .system
+        menuBar = store.object(forKey: "splitMenuBar") as? Bool ?? true
+        welcomed = store.bool(forKey: "splitWelcomed")
+        remind = store.object(forKey: "splitQuitReminder") as? Bool ?? true
+    }
+
+    func confirmQuit(wireGuard: Bool) -> Bool {
+        guard remind else { return true }
+        let alert = NSAlert()
+        alert.messageText = wireGuard ? "先停止 VPN 连接？" : "退出 VPN Splitter？"
+        alert.informativeText = wireGuard ? "我们将请求断开连接。请检查网络恢复结果后再退出。" : "原 VPN 仍由原应用管理。"
+        alert.addButton(withTitle: wireGuard ? "停止连接" : "退出")
+        alert.addButton(withTitle: "取消")
+        return alert.runModal() == .alertFirstButtonReturn
+    }
+}
+
+struct ConsumerWelcome: View {
+    let useExisting: () -> Void
+    let importFile: () -> Void
+    @State private var help = false
+    @Environment(\.colorScheme) private var scheme
+    var body: some View {
+        GeometryReader { geo in
+            HStack(spacing: 0) {
+                ZStack(alignment: .top) {
+                    SplitLandscape(tall: true).clipped()
+                    VStack(spacing: 26) {
+                        SplitMascot(size: 93).padding(10).background(.white, in: .circle)
+                            .background(Circle().fill(.white.opacity(0.3)).padding(-8))
+                            .background(Circle().fill(.white.opacity(0.14)).padding(-24))
+                            .shadow(color: .indigo.opacity(0.13), radius: 16, y: 9)
+                        Text("VPN Splitter").font(.system(size: 29, weight: .bold, design: .rounded))
+                            .foregroundStyle(scheme == .dark ? Color.white : Color(splitHex: 0x241B4C))
+                    }.padding(.top, geo.size.height * 0.12)
+                }.frame(width: geo.size.width * 0.4)
+                VStack(alignment: .leading, spacing: 16) {
+                    Text("你平时怎么连接 VPN？").font(.system(size: 30, weight: .bold))
+                    Text("选一种方式开始。稍后可以随时切换。")
+                        .font(.system(size: 15)).foregroundStyle(SplitStyle.muted).padding(.bottom, 16)
+                    choice("我在用其他 VPN 应用", "继续用原来的应用连接，在这里选择哪些网站直接访问。",
+                           "link", primary: true, action: useExisting)
+                    choice("我有 WireGuard 配置文件", "导入 .conf 文件，选择需要通过 VPN 访问的 IP 地址。",
+                           "doc.text", primary: false, action: importFile)
+                    Button("不确定怎么选？", systemImage: "questionmark.circle") { help = true }
+                        .buttonStyle(.borderless).padding(.top, 12)
+                }.padding(.horizontal, geo.size.width * 0.06).frame(maxWidth: .infinity)
+            }
+        }
+        .background(SplitStyle.paper).tint(SplitStyle.tint)
+        .alert("从哪里开始？", isPresented: $help) {
+            Button("知道了", role: .cancel) {}
+        } message: {
+            Text("如果已有 VPN 应用，请使用第一项。公司或服务商给了你 WireGuard 文件时，请使用第二项。VPN Splitter 不提供服务器或账号。")
+        }
+    }
+
+    private func choice(_ title: String, _ detail: String, _ symbol: String,
+                        primary: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            SplitPanel {
+                HStack(spacing: 16) {
+                    if primary {
+                        Image(systemName: symbol).font(.system(size: 24, weight: .medium)).foregroundStyle(.white)
+                            .frame(width: 52, height: 52).background(SplitStyle.gradient, in: .rect(cornerRadius: 16))
+                    } else { SplitIcon(symbol: symbol, size: 52) }
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(title).font(.system(size: 16, weight: .semibold))
+                        Text(detail).foregroundStyle(SplitStyle.muted).lineSpacing(3).fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer(minLength: 0)
+                    Image(systemName: "chevron.right")
+                }.padding(18).frame(minHeight: 96)
+            }.contentShape(.rect)
+        }.buttonStyle(.plain)
+    }
+}
+
+struct SplitScope: View {
+    let managed: Bool
+    @Environment(\.dismiss) private var dismiss
+    var body: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            SplitHeading(symbol: "globe", title: "哪些连接会受影响？")
+            Text(managed ? "只有选中的 IPv4 地址或网段走 WireGuard。其他地址直接连接，网站和应用暂不能用于分流。" :
+                "网站按解析到的 IPv4 地址直接连接。共用这些 IP 的网站也可能直连。域名后缀只处理填写的域名本身，不自动包含子域名。")
+            Text("保留原有域名解析（DNS）设置。IPv6 不在此次分流范围内，断线后不会自动阻止网络访问。")
+            SplitNotice(text: "分流状态只说明规则是否已应用，实际出口仍需另行核实。")
+            HStack { Spacer(); Button("知道了") { dismiss() }.keyboardShortcut(.cancelAction) }
+        }.lineSpacing(4).padding(26).frame(width: 450)
+    }
+}
+
+@MainActor
+func confirmSplitStop(managed: Bool) -> Bool {
+    let alert = NSAlert()
+    alert.messageText = managed ? "停止 WireGuard？" : "关闭分流？"
+    alert.informativeText = managed ? "将请求停止本次连接或检查。断开后请核对网络设置。" :
+        "关闭后，直连规则会停止生效。原 VPN 仍由原应用管理。已保存的规则会保留。"
+    alert.addButton(withTitle: "取消")
+    alert.addButton(withTitle: managed ? "停止" : "关闭分流")
+    return alert.runModal() == .alertSecondButtonReturn
+}
+
+struct ConsumerMenu: View {
+    @ObservedObject var connections: ConnectionSelection
+    @ObservedObject var helper: ExternalHelperModel
+    @ObservedObject var tunnel: UnifiedTunnel
+    @Environment(\.openWindow) private var openWindow
+    @Environment(\.openSettings) private var openSettings
+    @Binding var section: ExternalSidebarSection
+
+    var body: some View {
+        Text(helper.active ? "分流已开启" : helper.needsRecovery ? "网络需要检查" :
+             tunnel.locked || connections.managed ? tunnel.status : helper.prepared ? "等待确认" : "分流未开启")
+        Text(connections.managed ? "WireGuard · 仅指定 IPv4" : "已有 VPN · 仅指定 IPv4")
+        Divider()
+        Button("打开 VPN Splitter") { show(.rules) }
+        if tunnel.submitted || helper.active {
+            Button(tunnel.submitted ? "断开 VPN" : "关闭分流") {
+                let managed = tunnel.submitted
+                guard confirmSplitStop(managed: managed) else { return }
+                if managed { tunnel.stop() } else if helper.active { helper.stop() }
+                show(.rules)
+            }
+        } else if helper.needsRecovery || tunnel.recovery {
+            Button("检查网络…") { show(.recovery) }
+        } else {
+            Button(connections.managed ? (tunnel.trial ? "连接 VPN…" : "检查分流范围…") : (ExternalDetection.hasEmbeddedHelper ? "开启分流…" : "预览规则…")) { show(.start) }
+                .disabled(tunnel.locked || helper.locksRules || connections.busy)
+        }
+        Button("设置…") { NSApp.activate(); openSettings() }
+        Divider()
+        Button("退出 VPN Splitter") { NSApp.terminate(nil) }
+    }
+    private func show(_ next: ExternalSidebarSection) {
+        section = next
+        openWindow(id: "splitter")
+        NSApp.activate()
+    }
+}
+#endif

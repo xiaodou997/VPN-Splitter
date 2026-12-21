@@ -5,7 +5,7 @@ import ExternalCore
 import ExternalControl
 
 enum ExternalSidebarSection: String {
-    case rules, connections, diagnostics, recovery, flow, permission
+    case rules, connections, diagnostics, recovery, flow, permission, start, help
 }
 
 struct ExternalRootView: View {
@@ -17,6 +17,10 @@ struct ExternalRootView: View {
     @ObservedObject var flowBridge: ExternalFlowBridgeModel
     @ObservedObject var watchdog: ExternalWatchdogModel
     @Binding var selection: ExternalSidebarSection
+    @ObservedObject var preferences: ConsumerPreferences
+    @State private var importing = false
+    @State private var missedVPN = false
+    @State private var stopped: String?
     @Environment(\.openSettings) private var openSettings
     @State private var showBlocked = false
     @State private var showTunnel = false
@@ -28,23 +32,23 @@ struct ExternalRootView: View {
     private var title: String {
         if helper.active { return "关闭分流" }
         if helper.prepared { return helper.cleanupUnconfirmed ? "正在开启…" : "请确认规则" }
-        if helper.needsRecovery { return "检查恢复状态" }
-        if tunnel.submitted { return "停止 WireGuard" }
+        if helper.needsRecovery { return "检查网络" }
+        if tunnel.submitted { return "断开连接" }
         if tunnel.working || tunnel.activating { return "正在处理…" }
-        if tunnel.recovery { return "核查停止恢复" }
+        if tunnel.recovery { return "检查网络" }
         if helper.busy { return "正在检查…" }
         if connections.busy { return "正在检查…" }
         if let rules = connections.selected?.rules {
             if rules.hasUnsavedChanges { return "完成编辑" }
             if tunnel.trial && connections.canReview {
-                return tunnel.matches(connections) ? "连接 WireGuard…" : "设置 WireGuard…"
+                return "连接 VPN"
             }
-            return connections.canReview ? "检查分流范围" : "添加 IPv4 目标"
+            return connections.canReview ? "检查分流范围" : rules.editor.draft?.rules.contains(where: { $0.kind == .ipCIDR }) == true ? "选择规则" : "添加规则"
         }
         if !profiles.batchText.isEmpty { return "完成添加" }
         if profiles.hasRouteUnsupportedRules { return "检查规则" }
         if profiles.hasUnsavedChanges { return "完成编辑" }
-        if selectedRules.isEmpty { return "添加规则" }
+        if selectedRules.isEmpty { return profiles.editor.draft?.rules.contains(where: { $0.kind != .application }) == true ? "选择规则" : "添加规则" }
         return ExternalDetection.hasEmbeddedHelper ? "开启分流" : "预览规则"
     }
     private var status: String {
@@ -52,7 +56,7 @@ struct ExternalRootView: View {
         if helper.needsRecovery { return "上次清理未确认" }
         if helper.prepared { return "正在核对本次变更" }
         if tunnel.trial && (connections.managed || tunnel.locked) { return tunnel.status }
-        if connections.managed { return "WireGuard 草稿 · 未连接" }
+        if connections.managed { return "仅检查范围 · 未连接" }
         if !ExternalDetection.hasEmbeddedHelper { return "只读预览" }
         if profiles.hasUnsavedChanges { return "有未保存的修改" }
         return "分流未开启"
@@ -68,9 +72,89 @@ struct ExternalRootView: View {
         return helper.busy || helper.prepared || profiles.busy || !profiles.editor.loaded || profiles.editor.mustReload
     }
 
+    private var welcome: Bool {
+        !preferences.welcomed && !connections.managed && connections.notice == nil &&
+        profiles.editor.workspace.profiles.isEmpty && !profiles.hasUnsavedChanges &&
+        !helper.locksRules && !tunnel.locked && (selection == .rules || selection == .start)
+    }
     var body: some View {
+        GeometryReader { geo in
+            let compact = geo.size.height < 611 || geo.size.width < 900
+            Group {
+                if welcome && (profiles.busy || connections.busy) {
+                    ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else if welcome && profiles.editor.loaded {
+                    ConsumerWelcome {
+                        preferences.welcomed = true
+                        selection = .rules
+                        if model.observation == nil || model.detectionError != nil { missedVPN = true }
+                    } importFile: { importing = true }
+                } else {
+                    workspace(geo.size, compact: compact)
+                }
+            }.environment(\.splitCompact, compact)
+        }
+        .frame(minWidth: 832, minHeight: 570)
+        .background(SplitStyle.paper).tint(SplitStyle.tint)
+        .sheet(isPresented: $importing) {
+            ExternalConnections(model: model, connections: connections, locked: switchLocked,
+                                trial: tunnel.trial, importOnly: true) {
+                preferences.welcomed = true
+                importing = false
+                selection = .rules
+            }.padding(24).frame(width: 470, height: 360)
+        }
+        .alert("先连接你常用的 VPN", isPresented: $missedVPN) {
+            Button("先添加规则", role: .cancel) {}
+            Button("重新检查") { model.detect(previewRules: false) }
+        } message: { Text("请在原来的 VPN 应用中连接，再回到这里。你也可以先添加规则。") }
+        .onChange(of: selection, initial: true) { _, next in
+            if next == .start {
+                selection = .rules
+                if !welcome { primary() }
+            }
+        }
+        .onChange(of: profiles.editor.loaded, initial: true) { _, loaded in
+            if loaded && !profiles.editor.workspace.profiles.isEmpty { preferences.welcomed = true }
+        }
+        .onChange(of: connections.managed, initial: true) { _, managed in
+            if managed { preferences.welcomed = true; importing = false }
+        }
+        .sheet(isPresented: $showTunnel) {
+            UnifiedTunnelPanel(tunnel: tunnel, connections: connections, helper: helper)
+        }
+        .modifier(ExternalDetection(model: model, helper: helper, externalSelected: connections.externalSelected))
+        .onChange(of: connections.selected?.draft.id) {
+            model.cancel()
+            if connections.managed { watchdog.stop() }
+            showBlocked = false; stopped = nil
+            if !helper.locksRules && !helper.active { helper.invalidate() }
+            selection = .rules
+        }
+        .onChange(of: profiles.changeID) { _, _ in
+            model.rules = profiles.enabledRules
+            if !helper.cleanupUnconfirmed && !helper.busy { helper.invalidate() }
+            showBlocked = false
+        }
+        .onChange(of: helper.needsRecovery) { _, value in if value { selection = .recovery } }
+        .onChange(of: helper.active) { previous, value in
+            if value { selection = .rules; stopped = nil }
+            else if previous && !helper.cleanupUnconfirmed && helper.response?.result.state == .closed && helper.feedback == nil {
+                stopped = "分流已关闭。原 VPN 仍由原应用管理。"
+            }
+        }
+        .onChange(of: tunnel.recovery) { previous, pending in
+            if previous && !pending && !tunnel.problem { stopped = "已断开并核对 IPv4 路由和 DNS 设置。" }
+        }
+        .onChange(of: tunnel.working) { if tunnel.working { stopped = nil } }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            if selection == .permission && ExternalDetection.hasEmbeddedHelper { helper.refresh() }
+        }
+    }
+
+    private func workspace(_ size: CGSize, compact: Bool) -> some View {
         HStack(spacing: 0) {
-            sidebar.frame(width: 294)
+            sidebar(height: size.height, compact: compact).frame(width: min(400, max(278, size.width * 0.335)))
             Rectangle().fill(SplitStyle.separator).frame(width: 1)
             VStack(alignment: .leading, spacing: 14) {
                 if let event = watchdog.activeAlert {
@@ -88,106 +172,89 @@ struct ExternalRootView: View {
                 } else {
                     page
                 }
-            }.padding(.horizontal, 28).padding(.bottom, 26).padding(.top, 38)
+            }.padding(.horizontal, compact ? 24 : 34).padding(.bottom, compact ? 20 : 24)
+                .padding(.top, compact ? 29 : 38)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 .background(SplitStyle.background)
         }
-        .frame(minWidth: 832, minHeight: 570)
-        .background(SplitStyle.paper)
-        .tint(SplitStyle.tint)
-        .sheet(isPresented: $showTunnel) {
-            UnifiedTunnelPanel(tunnel: tunnel, connections: connections, helper: helper)
-        }
-        .modifier(ExternalDetection(model: model, helper: helper, externalSelected: connections.externalSelected))
-        .onChange(of: connections.selected?.draft.id) {
-            model.cancel()
-            if connections.managed { watchdog.stop() }
-            showBlocked = false
-            if !helper.locksRules && !helper.active { helper.invalidate() }
-            selection = .rules
-        }
-        .onChange(of: profiles.changeID) { _, _ in
-            model.rules = profiles.enabledRules
-            if !helper.cleanupUnconfirmed && !helper.busy { helper.invalidate() }
-            showBlocked = false
-        }
-        .onChange(of: helper.needsRecovery) { _, value in if value { selection = .recovery } }
-        .onChange(of: helper.active) { _, value in if value { selection = .rules } }
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-            if selection == .permission { helper.refresh() }
-        }
     }
 
-    private var sidebar: some View {
-        VStack(spacing: 0) {
+    private func sidebar(height: CGFloat, compact: Bool) -> some View {
+        let diameter: CGFloat = compact ? 104 : 116
+        let live = helper.active || tunnel.submitted
+        let warning = helper.needsRecovery || (tunnel.recovery && !tunnel.submitted) || tunnel.problem
+        return VStack(spacing: 0) {
             ZStack(alignment: .top) {
-                SplitLandscape(active: helper.active || tunnel.submitted)
-                Label("VPN Splitter", systemImage: "arrow.triangle.branch")
-                    .font(.system(size: 19, weight: .bold, design: .rounded)).padding(.top, 42)
+                SplitLandscape()
+                HStack(spacing: 8) {
+                    SplitMascot(size: 33)
+                    Text("VPN Splitter").font(.system(size: 21, weight: .bold, design: .rounded))
+                }.padding(.top, compact ? 45 : 53)
             }
-            .frame(height: 197)
-            .overlay(alignment: .bottom) {
-                Button(action: primary) {
-                    Image(systemName: helper.needsRecovery ? "exclamationmark.shield" : connections.managed && !tunnel.trial ? "checklist" : "power")
-                        .font(.system(size: 42, weight: .medium))
-                        .foregroundStyle(helper.active ? .white : helper.needsRecovery ? Color.orange : SplitStyle.tint)
-                        .frame(width: 104, height: 104)
-                        .background(helper.active ? Color.teal : SplitStyle.paper, in: .circle)
-                        .overlay(Circle().strokeBorder(.white.opacity(0.26), lineWidth: 1))
-                        .shadow(color: .indigo.opacity(0.14), radius: 14, y: 6)
-                        .background(Circle().fill(.white.opacity(0.22)).padding(-8))
-                        .contentShape(.circle)
-                }.buttonStyle(.plain).offset(y: 52).accessibilityLabel(title)
-                    .disabled(disabled)
-            }
-            Button(title, action: primary).buttonStyle(.plain).font(.system(size: 23, weight: .semibold))
-                .disabled(disabled).padding(.top, 70)
+            .frame(height: min(330, height * 0.4))
+            Button(action: primary) {
+                Image(systemName: warning ? "exclamationmark.triangle" : "power")
+                    .font(.system(size: 44, weight: .medium))
+                    .foregroundStyle(live ? .white : warning ? SplitStyle.amber : SplitStyle.tint)
+                    .frame(width: diameter, height: diameter)
+                    .background {
+                        if live { Circle().fill(SplitStyle.gradient) }
+                        else { Circle().fill(SplitStyle.paper).overlay(Circle().fill(SplitStyle.tint.opacity(0.025))) }
+                    }
+                    .overlay(Circle().strokeBorder(SplitStyle.paper, lineWidth: 5))
+                    .shadow(color: .indigo.opacity(0.2), radius: 15, y: 7)
+                    .background(Circle().fill(.white.opacity(0.23)).padding(-8))
+                    .contentShape(.circle)
+            }.buttonStyle(.plain).padding(.top, -diameter/2).accessibilityLabel(title).disabled(disabled)
+            Button(title, action: primary).buttonStyle(.plain).font(.system(size: 24, weight: .bold))
+                .disabled(disabled).padding(.top, compact ? 17 : 24)
             HStack(spacing: 7) {
-                Circle().fill(helper.active ? Color.teal : helper.needsRecovery ? .orange : .secondary.opacity(0.45))
+                Circle().fill(warning ? Color.orange : helper.active ? .green : .secondary.opacity(0.45))
                     .frame(width: 7, height: 7)
-                Text(status).foregroundStyle(.secondary)
+                Text(status).foregroundStyle(SplitStyle.muted)
             }.padding(.top, 7)
-            if helper.active {
-                Text("实际出口待验证").font(.caption).foregroundStyle(.secondary).padding(.top, 3)
+            if live {
+                Text("仅指定 IPv4 · 实际出口待核实").font(.caption).foregroundStyle(.secondary).padding(.top, 4)
             }
             if let reason = model.detectionError, !helper.active, connections.externalSelected {
-                Text(reason == .tunnelUnknown ? "请先在原 VPN 应用中连接" : "请检查原 VPN，点击下方连接卡片重试")
-                    .font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
-                    .padding(.horizontal, 20).padding(.top, 10)
+                Button(reason == .tunnelUnknown ? "请在原应用连接 VPN 后重新检查" : "检查原 VPN 后重试") {
+                    model.detect(previewRules: false)
+                }.font(.callout).buttonStyle(.borderless).padding(.top, 8).disabled(model.busy)
             }
-            Spacer(minLength: 18)
+            if tunnel.trial && (connections.managed || tunnel.locked) {
+                HStack(spacing: 15) {
+                    if connections.managed && !tunnel.locked {
+                        Button("检查范围") { connections.review() }.disabled(!connections.canReview)
+                    }
+                    Button("连接详情…") { showTunnel = true }
+                }.disabled(helper.locksRules).buttonStyle(.borderless).padding(.top, 10)
+            }
+            Spacer(minLength: 10)
             Button {
-                if !helper.prepared { selection = .connections }
-                if !connections.managed { model.detect(previewRules: false) }
+                selection = .connections
             } label: {
-                HStack(spacing: 10) {
-                    Image(systemName: connections.managed ? "shield" : model.busy ? "clock" : "point.3.connected.trianglepath.dotted")
-                        .font(.title2).foregroundStyle(connections.managed || model.detectionError == nil ? SplitStyle.tint : .orange)
+                HStack(spacing: 12) {
+                    SplitIcon(symbol: connections.managed ? "shield" : "link")
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(connections.managed ? "WireGuard" : "使用已有 VPN").fontWeight(.semibold)
-                        Text(connections.selected?.draft.name ?? model.detectionTitle).lineLimit(1).truncationMode(.middle)
-                        Text(connections.managed ? "切换连接方式" : "切换连接方式 · WireGuard").font(.caption).foregroundStyle(SplitStyle.tint)
+                        Text(connections.selected?.draft.name ?? "已有 VPN").font(.system(size: 15, weight: .semibold))
+                            .lineLimit(1).truncationMode(.middle)
+                        Text(connections.managed ? "WireGuard" : model.detectionTitle)
+                            .font(.system(size: 12.5)).foregroundStyle(SplitStyle.muted).lineLimit(1)
                     }
                     Spacer()
-                    Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
-                }.padding(14).background(SplitStyle.tint.opacity(0.065), in: .rect(cornerRadius: 13))
+                    Image(systemName: "chevron.up.chevron.down").foregroundStyle(SplitStyle.muted)
+                }.padding(15).background(SplitStyle.background, in: .rect(cornerRadius: 15))
+                    .overlay(RoundedRectangle(cornerRadius: 15).strokeBorder(SplitStyle.separator))
                     .contentShape(.rect)
-            }.buttonStyle(.plain).disabled(helper.prepared).padding(.horizontal, 20)
+            }.buttonStyle(.plain).disabled(helper.prepared).padding(.horizontal, compact ? 16 : 23)
+                .accessibilityHint("切换连接方式")
             HStack {
-                Button { selection = .rules } label: { Label("规则", systemImage: "list.bullet") }
+                Button("设置", systemImage: "gearshape") { openSettings() }
                 Spacer()
-                Button { openSettings() } label: { Label("设置", systemImage: "gearshape") }
-                Spacer()
-                Menu {
-                    Button("诊断与监测") { selection = .diagnostics }
-                    Button("恢复检查") { selection = .recovery }
-                    Divider()
-                    Button("Flow 实验") { selection = .flow }.disabled(connections.managed)
-                } label: { Image(systemName: "ellipsis.circle") }
-                    .menuStyle(.borderlessButton).fixedSize().accessibilityLabel("更多工具")
-            }.buttonStyle(.plain).foregroundStyle(.secondary).padding(.horizontal, 30)
-                .padding(.vertical, 24).disabled(helper.prepared)
-        }.background(SplitStyle.paper)
+                Button("帮助与恢复", systemImage: "questionmark.circle") { selection = .help }
+            }.buttonStyle(.plain).foregroundStyle(SplitStyle.muted).padding(.horizontal, compact ? 22 : 31)
+                .frame(height: compact ? 64 : 75).disabled(helper.prepared)
+        }.frame(maxHeight: .infinity).background(SplitStyle.paper)
     }
 
     @ViewBuilder private var page: some View {
@@ -195,20 +262,33 @@ struct ExternalRootView: View {
             Button("返回分流规则", systemImage: "chevron.left") { selection = .rules }.buttonStyle(.borderless)
         }
         switch selection {
+        case .start:
+            ProgressView()
+        case .help:
+            SplitHeading(symbol: "questionmark.circle", title: "帮助与恢复")
+            SplitPanel {
+                helpRow("恢复检查", "检查上次分流留下的更改。", "arrow.clockwise", .recovery)
+                Divider()
+                helpRow("诊断摘要", "查看连接状态和网络检查结果。", "waveform.path.ecg", .diagnostics)
+                Divider()
+                helpRow("连接方式", "切换 VPN 或添加 WireGuard 配置。", "link", .connections)
+            }
         case .rules:
-            if tunnel.trial && (connections.managed || tunnel.locked) {
+            if let stopped, !helper.active && !tunnel.locked {
                 HStack {
-                    Text(tunnel.message).font(.callout).foregroundStyle(tunnel.problem ? Color.orange : .secondary)
-                        .lineLimit(2).help(tunnel.message)
-                    Spacer()
-                    if connections.managed && !tunnel.locked {
-                        Button("检查范围") { connections.review() }.disabled(!connections.canReview)
-                    }
-                    Button("连接详情…") { showTunnel = true }
-                }.disabled(helper.locksRules)
+                    SplitNotice(text: stopped)
+                    Button("知道了") { self.stopped = nil }
+                }
+            }
+            if tunnel.trial && (tunnel.locked || connections.managed && tunnel.problem) {
+                SplitNotice(text: tunnel.message, warning: tunnel.problem || (tunnel.recovery && !tunnel.submitted))
             }
             if let notice = connections.notice, !tunnel.locked {
-                SplitNotice(text: notice, warning: connections.warning)
+                HStack {
+                    SplitNotice(text: notice, warning: connections.warning)
+                    Button { connections.dismissNotice() } label: { Image(systemName: "xmark") }
+                        .buttonStyle(.plain).accessibilityLabel("关闭检查结果")
+                }
             }
             if showBlocked && !connections.managed && profiles.hasRouteUnsupportedRules {
                 Button("停用全部不支持的规则并保存") {
@@ -219,7 +299,7 @@ struct ExternalRootView: View {
                 }.disabled(helper.locksRules || profiles.hasUnsavedChanges || !profiles.canSave)
             }
             if let chosen = connections.selected {
-                ExternalProfilesPanel(profiles: chosen.rules, locked: tunnel.locked || connections.busy || helper.locksRules)
+                ExternalProfilesPanel(profiles: chosen.rules, locked: tunnel.locked || connections.busy || helper.locksRules, metadata: chosen.draft.wireGuard)
                     .id(chosen.draft.id)
             } else {
                 ExternalProfilesPanel(profiles: profiles, locked: helper.locksRules)
@@ -230,10 +310,18 @@ struct ExternalRootView: View {
         case .diagnostics:
             diagnostics
         case .recovery:
-            Text("恢复检查").font(.title.bold())
+            SplitHeading(symbol: "arrow.clockwise", title: "检查网络")
             Text("核查上次分流是否已清理。只处理本应用添加的例外，不会断开原 VPN。")
                 .foregroundStyle(.secondary)
-            ExternalRecoveryPanel(helper: helper).disabled(tunnel.locked)
+            if tunnel.recovery || tunnel.submitted {
+                SplitNotice(text: tunnel.message, warning: true)
+                Button("查看 WireGuard 状态") { showTunnel = true }.buttonStyle(SplitPrimaryStyle())
+            } else if ExternalDetection.hasEmbeddedHelper {
+                ExternalRecoveryPanel(helper: helper).disabled(tunnel.locked)
+            } else {
+                SplitNotice(text: "请使用原来开启分流的签名应用检查网络。此预览版不能操作辅助服务。")
+
+            }
         case .flow:
             if !connections.managed && !tunnel.locked {
                 ExternalFlowPage(profiles: profiles, flowBridge: flowBridge, locked: helper.locksRules)
@@ -243,12 +331,29 @@ struct ExternalRootView: View {
         }
     }
 
+    private func helpRow(_ title: String, _ detail: String, _ icon: String, _ next: ExternalSidebarSection) -> some View {
+        Button {
+            selection = next
+        } label: {
+            HStack(spacing: 12) {
+                SplitIcon(symbol: icon)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(title).font(.headline)
+                    Text(detail).foregroundStyle(SplitStyle.muted)
+                }
+                Spacer()
+                Image(systemName: "chevron.right").foregroundStyle(.secondary)
+            }.padding().contentShape(.rect)
+        }.buttonStyle(.plain)
+    }
+
     private func primary() {
         guard !disabled else { return }
-        if helper.active { helper.stop(); return }
+        stopped = nil
+        if helper.active { if confirmSplitStop(managed: false), helper.active { helper.stop() }; return }
         if helper.needsRecovery { selection = .recovery; helper.auditRecovery(); return }
         selection = .rules
-        if tunnel.submitted { tunnel.stop(); return }
+        if tunnel.submitted { if confirmSplitStop(managed: true), tunnel.submitted { tunnel.stop() }; return }
         if tunnel.recovery || (connections.managed && tunnel.trial && connections.canReview) {
             showTunnel = true
             return
@@ -266,6 +371,7 @@ struct ExternalRootView: View {
         guard ExternalDetection.hasEmbeddedHelper else {
             preview(); return
         }
+        if model.detectionError == .tunnelUnknown { missedVPN = true; return }
         helper.refresh()
         guard helper.registration == "enabled" else { selection = .permission; return }
         helper.prepare(profiles)
@@ -279,8 +385,8 @@ struct ExternalRootView: View {
 
     private var permission: some View {
         VStack(alignment: .leading, spacing: 18) {
-            Text("允许管理分流").font(.title.bold())
-            Text("首次使用需批准本机辅助服务。它只能管理有限的直连例外，开启前你还可以核对目标。")
+            SplitHeading(symbol: "checkmark.shield", title: "系统辅助服务需要你的允许")
+            Text("辅助服务负责让选中的地址绕过 VPN，并在停止分流时撤销更改。允许后仍需你确认本次操作。")
             switch helper.registration {
             case "enabled":
                 Label("已获得系统授权", systemImage: "checkmark.circle.fill").foregroundStyle(.teal)
@@ -305,42 +411,47 @@ struct ExternalRootView: View {
     private var diagnostics: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                Text("诊断与监测").font(.title.bold())
-                HStack {
-                    Button("检测当前网络") { model.detect(previewRules: false) }.disabled(model.busy)
-                    if !connections.managed {
-                        Button("预览 IPv4 规则") { model.rules = profiles.enabledRules; model.detect(previewRules: true) }
-                            .disabled(model.busy || profiles.busy || profiles.hasUnsavedChanges ||
-                                      profiles.hasRouteUnsupportedRules || profiles.enabledRules.isEmpty)
+                SplitHeading(symbol: "waveform.path.ecg", title: "诊断摘要")
+                ConsumerDiagnostics(helper: helper, tunnel: tunnel, managed: connections.managed)
+                DisclosureGroup("详细网络信息与监测") {
+                    VStack(alignment: .leading, spacing: 14) {
+                        HStack {
+                            Button("检测当前网络") { model.detect(previewRules: false) }.disabled(model.busy)
+                            if !connections.managed {
+                                Button("预览 IPv4 规则") { model.rules = profiles.enabledRules; model.detect(previewRules: true) }
+                                    .disabled(model.busy || profiles.busy || profiles.hasUnsavedChanges ||
+                                              profiles.hasRouteUnsupportedRules || profiles.enabledRules.isEmpty)
+                            }
+                            Button(watchdog.running ? "停止监测" : "开始只读监测") {
+                                if watchdog.running { watchdog.stop() } else { watchdog.start() }
+                            }
+                        }
+                        Text(model.message).textSelection(.enabled)
+                        if model.notificationsUnavailable { SplitNotice(text: "网络变化通知不可用，请手动重新检测。", warning: true) }
+                        if let snapshot = model.observation {
+                            Text("IPv4 路由 \(snapshot.routes.count) 条")
+                            ForEach(snapshot.physicalPaths, id: \.self) { path in Text("\(path.interface) → \(path.gateway.description)") }
+                            Text("隧道候选 " + snapshot.interfaces.filter { $0.isUp && $0.isTunnelCandidate }.map(\.name).joined(separator: ", "))
+                        }
+                        if let preview = model.preview {
+                            ForEach(preview.proposals) { item in
+                                Text("\(String(describing: item.destination)) → \(String(describing: item.gateway)) / \(item.interface) · \(item.disposition.rawValue)")
+                            }
+                        }
+                        Text(connections.managed ? "这里显示第三方 VPN 的网络诊断。WireGuard 目标请在规则页检查。" : "此处只预览 IPv4 地址和网段，域名由签名控制版开启前解析。").foregroundStyle(.secondary)
+                        Divider()
+                        Text("系统服务").font(.headline)
+                        Text(helper.message).textSelection(.enabled)
+                        if let result = helper.response?.result {
+                            Text("\(result.state.rawValue) · \(result.code) · \(result.diagnostic)").font(.caption.monospaced()).textSelection(.enabled)
+                        }
+                        Divider()
+                        Text(watchdog.healthTitle).font(.headline)
+                        Text(watchdog.healthDetail)
+                        ForEach(watchdog.events.prefix(8)) { record in Text(watchdog.eventSummary(record.event)).font(.caption) }
+                        Text(ExternalCore.ExternalPreview.boundary).font(.caption).foregroundStyle(.secondary)
                     }
-                    Button(watchdog.running ? "停止监测" : "开始只读监测") {
-                        if watchdog.running { watchdog.stop() } else { watchdog.start() }
-                    }
                 }
-                Text(model.message).textSelection(.enabled)
-                if model.notificationsUnavailable { SplitNotice(text: "网络变化通知不可用，请手动重新检测。", warning: true) }
-                if let snapshot = model.observation {
-                    Text("IPv4 路由 \(snapshot.routes.count) 条")
-                    ForEach(snapshot.physicalPaths, id: \.self) { path in Text("\(path.interface) → \(path.gateway.description)") }
-                    Text("隧道候选 " + snapshot.interfaces.filter { $0.isUp && $0.isTunnelCandidate }.map(\.name).joined(separator: ", "))
-                }
-                if let preview = model.preview {
-                    ForEach(preview.proposals) { item in
-                        Text("\(String(describing: item.destination)) → \(String(describing: item.gateway)) / \(item.interface) · \(item.disposition.rawValue)")
-                    }
-                }
-                Text(connections.managed ? "这里显示第三方 VPN 的网络诊断。WireGuard 目标请在规则页检查。" : "此处只预览 IPv4 地址和网段，域名由签名控制版开启前解析。").foregroundStyle(.secondary)
-                Divider()
-                Text("系统服务").font(.headline)
-                Text(helper.message).textSelection(.enabled)
-                if let result = helper.response?.result {
-                    Text("\(result.state.rawValue) · \(result.code) · \(result.diagnostic)").font(.caption.monospaced()).textSelection(.enabled)
-                }
-                Divider()
-                Text(watchdog.healthTitle).font(.headline)
-                Text(watchdog.healthDetail)
-                ForEach(watchdog.events.prefix(8)) { record in Text(watchdog.eventSummary(record.event)).font(.caption) }
-                Text(ExternalCore.ExternalPreview.boundary).font(.caption).foregroundStyle(.secondary)
             }.frame(maxWidth: .infinity, alignment: .leading)
         }
     }
@@ -370,7 +481,7 @@ private struct ExternalWatchdogAlertBanner: View {
             Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.yellow)
             VStack(alignment: .leading, spacing: 4) {
                 Text("VPN 状态异常：" + watchdog.eventSummary(event)).font(.headline)
-                Text("可在此停止 Helper 分流会话（只撤销本工具添加的路由例外，不阻断联网）；Flow DIRECT relay 的暂停需在 Flow Probe App 点「暂停 DIRECT relay」，暂停后匹配的 TCP/UDP flow 会被关闭而不是直连。")
+                Text("请检查原 VPN。关闭分流只会撤销本应用添加的直连规则，不会阻止网络访问。")
                     .font(.caption).foregroundStyle(.secondary)
             }
             Spacer()
@@ -480,23 +591,6 @@ struct ExternalFlowPage: View {
                     .foregroundStyle(.secondary)
             }.padding(24)
         }
-    }
-}
-
-struct ExternalSettingsView: View {
-    @ObservedObject var helper: ExternalHelperModel
-    var body: some View {
-        Form {
-            DetectionPreference()
-            ExternalHelperSettingsPanel(helper: helper)
-            Section("安全边界") {
-                Text("授权 Helper 不等于允许应用规则。实际分流仍需预检、核对和本次明确确认。")
-                Text("仅管理 IPv4 直连例外，不提供全局断网保护。")
-            }
-        }
-        .formStyle(.grouped)
-        .frame(width: 650, height: 445)
-        .padding()
     }
 }
 #endif

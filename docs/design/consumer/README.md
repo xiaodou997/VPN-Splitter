@@ -2,7 +2,7 @@
 
 P2.5 · 2026-12-21 · [统一产品计划](../../product-integration-plan.md) · [原型验证记录](../../evidence/s4-04-consumer-design.md)
 
-**设计提案，待评审。** 在本机用浏览器打开 [index.html](index.html) 即可操作。无需启动客户端、安装组件或提供 VPN 文件。所有状态、应用、网站、地址和权限都是示例。请只输入示例内容。
+**设计已确认。** [原生实现与验证](../../evidence/s4-04-consumer-swiftui.md)单独记录。 在本机用浏览器打开 [index.html](index.html) 即可操作。无需启动客户端、安装组件或提供 VPN 文件。所有状态、应用、网站、地址和权限都是示例。请只输入示例内容。
 
 ![浅色主窗口](preview.png)
 

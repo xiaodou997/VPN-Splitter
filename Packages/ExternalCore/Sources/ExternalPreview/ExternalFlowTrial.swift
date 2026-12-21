@@ -61,7 +61,7 @@ struct ExternalFlowTrial: View {
             }.frame(maxWidth: .infinity, alignment: .leading).padding(16)
         }
         .sheet(isPresented: $picking, onDismiss: { confirming = candidate != nil }) {
-            ExternalApplicationPicker { value in candidate = value }
+            ExternalApplicationPicker(choices: .init(saved: [], single: true)) { candidate = $0.first }
         }
         .alert("替换本机实验规则？", isPresented: $confirming, presenting: candidate) { app in
             Button("取消", role: .cancel) { candidate = nil }

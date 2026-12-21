@@ -104,6 +104,7 @@ actor ExternalApplicationCatalog {
 final class ExternalApplicationSearchModel: ObservableObject {
     @Published var query = ""
     @Published private(set) var applications: [ExternalInstalledApplication] = []
+    private(set) var ambiguousNames = Set<String>()
     @Published private(set) var loading = false
     @Published private(set) var message = "正在读取本机应用列表…"
 
@@ -124,6 +125,7 @@ final class ExternalApplicationSearchModel: ObservableObject {
             defer { loading = false }
             do {
                 applications = try await ExternalApplicationCatalog.shared.scan()
+                ambiguousNames = Set(Dictionary(grouping: applications, by: \.displayName).filter { $0.value.count > 1 }.keys)
                 message = applications.isEmpty ? "没有找到可用的已签名应用。" : "找到 \(applications.count) 个可选择应用。"
             } catch {
                 message = "无法读取应用列表；没有修改规则或网络。"
@@ -142,39 +144,92 @@ struct ExternalAppIcon: View {
     }
 }
 
+/// Keep selection across searches. Commit the entire set or none of it.
+struct ApplicationChoices {
+    let saved: Set<String>
+    let single: Bool
+    private(set) var values: [ExternalInstalledApplication] = []
+
+    mutating func toggle(_ app: ExternalInstalledApplication) {
+        guard !saved.contains(app.id) else { return }
+        if values.contains(where: { $0.id == app.id }) {
+            values.removeAll { $0.id == app.id }
+        } else {
+            if single { values.removeAll() }
+            values.append(app)
+        }
+    }
+}
+
+import ExternalCore
+
+extension ApplicationChoices {
+    static func additions(_ selection: [ExternalInstalledApplication], existing: [ExternalSavedRule]) throws -> [ExternalSavedRule] {
+        guard !selection.isEmpty else { throw RuleInputError.empty }
+        guard selection.count + existing.count <= 64 else { throw RuleInputError.tooMany }
+        var known = Set(existing.compactMap(\.applicationIdentifier))
+        return try selection.map { app in
+            guard known.insert(app.signingIdentifier).inserted else { throw RuleInputError.duplicate }
+            return try ExternalSavedRule(kind: .application, target: app.displayName,
+                                         applicationIdentifier: app.signingIdentifier, enabled: false).validated()
+        }
+    }
+}
+
 struct ExternalApplicationPicker: View {
     @StateObject private var search = ExternalApplicationSearchModel()
-    let selected: (ExternalInstalledApplication) -> Void
+    @State var choices: ApplicationChoices
+    let selected: ([ExternalInstalledApplication]) throws -> Void
     @Environment(\.dismiss) private var dismiss
+    @State private var failure: String?
 
     var body: some View {
-        VStack(spacing: 12) {
+        VStack(alignment: .leading, spacing: 14) {
+            SplitHeading(symbol: "square.grid.2x2", title: "选择应用")
+            TextField("搜索应用名称", text: $search.query).textFieldStyle(.roundedBorder).controlSize(.large)
+            if search.loading { ProgressView(search.message) }
+            else if search.results.isEmpty {
+                ContentUnavailableView(search.applications.isEmpty ? search.message : "没有找到匹配的应用",
+                                       systemImage: "magnifyingglass")
+            } else {
+                List(search.results) { app in
+                    let saved = choices.saved.contains(app.id)
+                    let checked = choices.values.contains { $0.id == app.id }
+                    Button {
+                        choices.toggle(app); failure = nil
+                    } label: {
+                        HStack(spacing: 11) {
+                            Image(nsImage: NSWorkspace.shared.icon(forFile: app.location.path))
+                                .resizable().frame(width: 34, height: 34)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(app.displayName).fontWeight(.medium).lineLimit(1).truncationMode(.middle)
+                                if search.ambiguousNames.contains(app.displayName) {
+                                    Text(app.signingIdentifier).font(.caption).foregroundStyle(.secondary)
+                                        .lineLimit(1).truncationMode(.middle)
+                                }
+                            }
+                            Spacer()
+                            if saved { Text("已保存").foregroundStyle(.secondary) }
+                            else {
+                                Image(systemName: checked ? "checkmark.square.fill" : "square")
+                                    .font(.title2).foregroundStyle(checked ? SplitStyle.tint : .secondary)
+                            }
+                        }.contentShape(.rect).padding(.vertical, 4)
+                    }.buttonStyle(.plain).disabled(saved).help(app.signingIdentifier)
+                        .accessibilityValue(saved ? "已保存" : checked ? "已选" : "未选")
+                }.listStyle(.inset).clipShape(.rect(cornerRadius: 12))
+            }
+            SplitNotice(text: failure ?? "保存后可在“应用”中查看。目前还不能按应用分流。", warning: failure != nil)
             HStack {
-                Text("选择应用").font(.title2).bold()
                 Spacer()
-                Button("取消") { dismiss() }
+                Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("保存选择（\(choices.values.count)）") {
+                    do { try selected(choices.values); dismiss() }
+                    catch { failure = (error as? RuleInputError)?.message ?? (error as? ExternalProfileError)?.message ?? "无法保存，请重新选择应用。" }
+                }.buttonStyle(SplitPrimaryStyle()).disabled(choices.values.isEmpty)
             }
-            TextField("搜索应用名称", text: $search.query)
-                .textFieldStyle(.roundedBorder)
-            Text(search.message).font(.caption).foregroundStyle(.secondary)
-            List(search.results) { app in
-                Button {
-                    selected(app); dismiss()
-                } label: {
-                    HStack(spacing: 10) {
-                        Image(nsImage: NSWorkspace.shared.icon(forFile: app.location.path))
-                            .resizable().frame(width: 34, height: 34)
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(app.displayName)
-                            Text(app.signingIdentifier).font(.caption).foregroundStyle(.secondary)
-                        }
-                    }.frame(maxWidth: .infinity, alignment: .leading)
-                }.buttonStyle(.plain)
-            }
-            if search.loading { ProgressView() }
         }
-        .padding(20)
-        .frame(minWidth: 620, minHeight: 520)
+        .padding(24).frame(width: 470, height: 520)
         .task { search.load() }
     }
 }

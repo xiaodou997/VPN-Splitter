@@ -52,7 +52,7 @@ def generate(root: Path, run: Path, generator=None, *, unified=False, trial=Fals
             settings["CODE_SIGN_ENTITLEMENTS"] = str(root / "apps/macos" / settings["CODE_SIGN_ENTITLEMENTS"])
             settings["CODE_SIGN_INJECT_BASE_ENTITLEMENTS"] = "NO"
             if unified:
-                settings["CURRENT_PROJECT_VERSION"] = "5"
+                settings["CURRENT_PROJECT_VERSION"] = "7"
                 if role == "app":
                     settings["SWIFT_ACTIVE_COMPILATION_CONDITIONS"] = ["$(inherited)", "VPN_UNIFIED_HOST", "EXTERNAL_HELPER_SUSTAINED"]
             if role == "tunnel":

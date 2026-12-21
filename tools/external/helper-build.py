@@ -102,7 +102,7 @@ def main() -> int:
             (app / 'Contents/Info.plist').write_bytes(plistlib.dumps({
                 'CFBundleIconFile': install_brand(app, development=not args.route_trial),
                 'CFBundleIdentifier': APP_ID, 'CFBundleExecutable': 'VPNExternalPreview', 'CFBundlePackageType': 'APPL',
-                'CFBundleName': 'VPN-Splitter External Control', 'CFBundleVersion': '4', 'CFBundleShortVersionString': '0.1',
+                'CFBundleName': 'VPN-Splitter External Control', 'CFBundleVersion': '6', 'CFBundleShortVersionString': '0.1',
                 'LSMinimumSystemVersion': '26.0', 'NSPrincipalClass': 'NSApplication', 'NSHighResolutionCapable': True}))
             daemon = app / 'Contents/Library/LaunchDaemons' / (SERVICE + '.plist')
             daemon.parent.mkdir(parents=True, mode=0o700); daemon.write_bytes(plistlib.dumps(launch_plist()))

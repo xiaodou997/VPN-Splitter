@@ -209,6 +209,7 @@ final class ExternalProfilesModel: ObservableObject {
 @MainActor
 final class ExternalTerminationDelegate: NSObject, NSApplicationDelegate {
     static var shouldTerminate: (@MainActor () -> Bool)?
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         Self.shouldTerminate?() == false ? .terminateCancel : .terminateNow
     }

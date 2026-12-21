@@ -58,7 +58,7 @@ def verify_components(root, app, extension, commands, signed, trial):
         if bundle != daemon:
             info = plistlib.loads((bundle / "Contents/Info.plist").read_bytes())
             if (info.get("VPNUnifiedHost") != marker or info.get("CFBundleIdentifier") != identifier or
-                    info.get("VPNPacketFlowRuntime") is not True or info.get("CFBundleVersion") != "5" or
+                    info.get("VPNPacketFlowRuntime") is not True or info.get("CFBundleVersion") != "7" or
                     info.get("VPNUnifiedTrial") is not trial):
                 raise ValueError("E_PRODUCT_INFO")
             if signed and not (bundle / "Contents/embedded.provisionprofile").is_file():

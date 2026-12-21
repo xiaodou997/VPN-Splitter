@@ -71,7 +71,7 @@ final class ExternalHelperModel: ObservableObject {
     func clearRecovery() {
         guard canClearRecovery else { return }
         let alert = NSAlert(); alert.messageText = "清除本工具的恢复标记？"
-        alert.informativeText = "Helper 会重新采集当前网络；只有全部候选及更具体路由仍不存在时才删除 marker。不会删除任何路由或修改 DNS。"
+        alert.informativeText = "辅助服务会重新检查网络。只有确认没有残留时才会清除记录，不会删除路由或修改 DNS。"
         alert.addButton(withTitle: "取消"); alert.addButton(withTitle: "重新核查并清除标记")
         guard alert.runModal() == .alertSecondButtonReturn else { return }
         perform { [self] in
@@ -81,7 +81,7 @@ final class ExternalHelperModel: ObservableObject {
     }
     func unregister() {
         guard !locksRules else { return }
-        let alert = NSAlert(); alert.messageText = "注销 External Helper？"
+        let alert = NSAlert(); alert.messageText = "注销系统辅助服务？"
         alert.informativeText = "将先查询服务，只有无活动会话且无未确认清理时才请求注销。不会删除恢复记录。"
         alert.addButton(withTitle: "取消"); alert.addButton(withTitle: "查询并注销")
         guard alert.runModal() == .alertSecondButtonReturn else { return }
@@ -235,11 +235,11 @@ final class ExternalHelperModel: ObservableObject {
         if cleanupUnconfirmed {
             detail = "清理未确认，请在恢复页核查并保留恢复记录。"
         } else if code == ExternalControlError.serviceNotEnabled.rawValue {
-            detail = "请在应用设置中检查 Helper 状态，完成系统授权后测试通信。"
+            detail = "请在“设置”中的“网络与安全”检查系统辅助服务是否已允许。"
         } else if code == ExternalControlError.authentication.rawValue {
-            detail = "请从“应用程序”打开签名控制版，确认 App 和 Helper 来自同一构建。"
+            detail = "请从“应用程序”打开签名控制版，确认应用和辅助服务来自同一版本。"
         } else {
-            detail = "没有提交应用，请保留签名检查。"
+            detail = "请检查系统权限和连接状态后重试。"
         }
         feedback = detail
         message = "操作未完成（\(code)）。" + detail
@@ -273,8 +273,8 @@ struct ExternalHelperSessionPanel: View {
     var body: some View {
         if let response = helper.response, response.result.state == .prepared {
             VStack(alignment: .leading, spacing: 16) {
-                Text("确认开启分流").font(.system(size: 25, weight: .bold))
-                Text("以下 IPv4 目标将直接连接，其他流量沿用原 VPN 设置。请核对地址和出口。")
+                SplitHeading(symbol: "arrow.triangle.branch", title: "确认开启分流？")
+                Text("以下 IPv4 地址将绕过 VPN。其他流量仍走原 VPN，域名解析（DNS）保持原样。应用选择不参与分流。")
                     .fixedSize(horizontal: false, vertical: true)
                 ScrollView {
                     SplitPanel {
@@ -328,22 +328,39 @@ struct ExternalHelperSessionPanel: View {
 
 struct ExternalRecoveryPanel: View {
     @ObservedObject var helper: ExternalHelperModel
+    private var summary: String {
+        if helper.busy { return "正在检查上次分流留下的更改…" }
+        if let result = helper.response?.result {
+            switch result.code {
+            case "noRecovery", "recoveryCleared": return "没有待处理的分流记录。"
+            case "recoveryAbsent": return "未发现上次的直连规则。请再检查一次，确认后可清除记录。"
+            case "recoveryPresent": return "发现可能仍在使用的设置。请回到原来的网络重新检查，暂时无法清除记录。"
+            default: break
+            }
+        }
+        if helper.needsRecovery { return "上次更改尚未核对。请先检查，再开启分流。" }
+        if let feedback = helper.feedback { return feedback }
+        return "检查只读取当前网络状态，不会删除路由或修改 DNS。"
+    }
     var body: some View {
-        GroupBox("恢复与异常处理") {
-            VStack(alignment: .leading, spacing: 12) {
-                Text(helper.message).textSelection(.enabled)
-                if let result = helper.response?.result, result.state == .recoveryRequired {
-                    LabeledContent("恢复候选") { Text("\(result.recoveryCandidates)") }
-                    LabeledContent("仍存在 / 歧义") { Text("\(result.recoveryPresent)") }
+        VStack(alignment: .leading, spacing: 16) {
+            SplitNotice(text: summary, warning: helper.needsRecovery)
+            if let result = helper.response?.result, result.state == .recoveryRequired {
+                SplitPanel {
+                    SplitFact(title: "上次更改", value: "\(result.recoveryCandidates) 项")
+                    Divider()
+                    SplitFact(title: "仍存在或需要核对", value: "\(result.recoveryPresent) 项")
                 }
-                HStack {
-                    Button("核查恢复状态（只读）") { helper.auditRecovery() }
-                    Button("重新核查并清除恢复标记") { helper.clearRecovery() }
-                        .disabled(!helper.canClearRecovery)
-                }.disabled(helper.busy || helper.prepared || helper.active)
-                Text("不会在这里强制删除路由。只有两次新鲜观察均确认候选不存在时，才删除本工具的恢复标记。")
-                    .font(.footnote).foregroundStyle(.secondary)
-            }.frame(maxWidth: .infinity, alignment: .leading)
+            }
+            HStack {
+                Button("重新检查") { helper.auditRecovery() }.buttonStyle(SplitPrimaryStyle())
+                if helper.canClearRecovery {
+                    Button("重新核对并清除记录…") { helper.clearRecovery() }
+                }
+            }.disabled(helper.busy || helper.prepared || helper.active)
+            DisclosureGroup("检查详情") {
+                Text(helper.message).textSelection(.enabled).foregroundStyle(.secondary)
+            }
         }
     }
 }
@@ -351,22 +368,21 @@ struct ExternalRecoveryPanel: View {
 struct ExternalHelperSettingsPanel: View {
     @ObservedObject var helper: ExternalHelperModel
     var body: some View {
-        GroupBox("系统 Helper") {
-            VStack(alignment: .leading, spacing: 12) {
-                LabeledContent("注册状态") { Text(helper.registration) }
-                Text(helper.message).font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
-                HStack {
-                    Button("检查状态") { helper.refresh() }
-                    Button("测试 Helper 通信（只读）") { helper.probeTransport() }
-                        .disabled(helper.cleanupUnconfirmed)
-                    Button("申请系统授权") { helper.register() }
-                    Button("打开系统设置") { helper.openSettings() }
-                    Button("注销 Helper") { helper.unregister() }.disabled(helper.cleanupUnconfirmed)
-                }.disabled(helper.locksRules)
-                Text("系统授权只允许控制 App 与 Helper 建立受限连接；不会自动应用任何分流规则。")
-                    .font(.footnote).foregroundStyle(.secondary)
-            }.frame(maxWidth: .infinity, alignment: .leading)
-        }
+        HStack {
+            Button("检查状态") { helper.refresh() }
+            if helper.registration == "requiresApproval" {
+                Button("打开系统设置") { helper.openSettings() }
+            } else if helper.registration == "enabled" {
+                Button("注销辅助服务…") { helper.unregister() }.disabled(helper.cleanupUnconfirmed)
+            } else {
+                Button("申请系统授权…") { helper.register() }
+            }
+            #if DEBUG
+            Button("测试 Helper 通信（只读）") { helper.probeTransport() }.disabled(helper.cleanupUnconfirmed)
+            #endif
+            Spacer()
+        }.disabled(helper.locksRules)
+        if let failure = helper.feedback { SplitNotice(text: failure, warning: true) }
     }
 }
 

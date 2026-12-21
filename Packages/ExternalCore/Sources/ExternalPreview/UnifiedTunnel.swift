@@ -264,7 +264,7 @@ final class UnifiedTunnel: NSObject, ObservableObject, @preconcurrency OSSystemE
                     loaded = false
                     fail("系统保存结果尚未确认，请重新读取后核对。")
                 } else if let failure = error as? UnifiedFailure { fail(failure.message) }
-                else if let failure = error as? ManagedWireGuardInputError { fail(failure.message) }
+                else if let failure = error as? ManagedWireGuardInputError { fail(failure.consumerMessage) }
                 else if error is CancellationError { fail("操作已取消，请核查当前状态。") }
                 else {
                     let code = (error as? ManagedTransferError)?.rawValue ?? (error as? ExternalControlError)?.rawValue ?? "unavailable"
@@ -303,7 +303,7 @@ final class UnifiedTunnel: NSObject, ObservableObject, @preconcurrency OSSystemE
                         if !observed { observed = (try? await value.handshakeObserved()) == true }
                         try Task.checkCancellation()
                         self.status = observed ? "已观察到握手" : "系统已连接 · 握手待确认"
-                        self.message = "系统状态与握手不能证明实际出口。请分别核对目标和对照连接。"
+                        self.message = "系统报告已连接，实际出口仍需核实。"
                     case .connecting: self.status = "正在连接"
                     case .stopping: self.status = "正在断开"
                     case .idle: break

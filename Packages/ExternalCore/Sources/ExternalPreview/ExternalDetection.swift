@@ -114,8 +114,8 @@ extension ExternalModel {
         case .some: return "网络状态待确认"
         case nil: break
         }
-        if pattern.isEmpty { return "检测 VPN" }
-        return observation == nil ? "上次检测到 VPN 路径" : "已识别 VPN 路径"
+        if pattern.isEmpty { return "尚未检查连接" }
+        return observation == nil ? "上次检测到 VPN 路径" : "已检测到 VPN"
     }
 }
 #endif
