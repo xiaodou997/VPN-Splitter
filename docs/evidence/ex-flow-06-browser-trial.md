@@ -25,4 +25,11 @@
 
 ## 系统与发布
 
-公证归档 SHA-256 为 `c6e80a003797b7b9f33543b1a89eee56bde3ccb9d381fd277e1df53481d7fc42`。本次公证与安装已获用户授权。签名及归档不代表 Apple 已受理。扩展授权、开启分流和公网对照由用户自行操作，未计入本次代码与离线验收。回退使用原版本停止和清理，保留全部方案和恢复记录。
+公证归档 SHA-256 为 `c6e80a003797b7b9f33543b1a89eee56bde3ccb9d381fd277e1df53481d7fc42`。用户授权提交 Apple 公证，通过后放入「应用程序」。用户自行完成认证。未保存账户或密码到项目。
+
+| 2026-12-21 验证项 | 结果 |
+| --- | --- |
+| Apple 公证 | USER_REPORTED Accepted，提交 ID `ab74078b-eb66-48c3-89c4-fd89c151e40f`。本机安装后 `xcrun stapler validate` 复核通过 |
+| 安装和签名 | PASS。安装位置为 `/Applications/VPN-Splitter-FlowProbe.app`，显示名「VPN Splitter · 应用直连验证」。主程序与唯一内嵌的系统扩展均为 `20261221.1343`、TrialV2。已检查同团队身份、签名、权限、描述文件和严格验签，两个可执行文件均与提交归档逐字节相同 |
+| 系统评估 | `spctl` 返回 accepted、Notarized Developer ID，同时报告 `override=security disabled`。保留本机既有系统设置，未验证默认 Gatekeeper 环境 |
+| 未执行 | 未代用户启动试用版、申请或批准扩展、开启分流、验证公网出口或停止恢复。保留构建号 6 和用户规则。回退须先在验证版停止并确认清理，再退出并切回原控制版和原方案 |
