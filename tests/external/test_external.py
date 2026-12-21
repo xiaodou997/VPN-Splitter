@@ -22,7 +22,7 @@ class ExternalContracts(unittest.TestCase):
                                         (ROOT / 'Packages/ProviderConfiguration').resolve()})
         core = next(t for t in package['targets'] if t['name'] == 'ExternalCore')
         self.assertEqual(core['dependencies'], [{'byName': ['PolicyCore', None]}])
-        self.assertEqual({t['name'] for t in package['targets']}, {'ExternalCore', 'ExternalPreview', 'ExternalCoreTests'})
+        self.assertEqual({t['name'] for t in package['targets']}, {'ExternalCore', 'ExternalPreview', 'ExternalCoreTests', 'ExternalPreviewTests'})
         source = (PACKAGE / 'Sources/ExternalCore/ExternalPreview.swift').read_text()
         self.assertIn('IPv4PolicyCompiler.compile(', source)
         self.assertIn('defaultAction: .vpn', source)
@@ -54,7 +54,7 @@ class ExternalContracts(unittest.TestCase):
         self.assertIn('model.detect(previewRules: true)', navigation)
         self.assertIn('model.detect(previewRules: false)', navigation)
         self.assertIn('ExternalProfilesPanel(profiles: profiles, locked: helper.locksRules)', navigation)
-        self.assertIn('ExternalDetection(model: model, helper: helper)', navigation)
+        self.assertIn('ExternalDetection(model: model, helper: helper, externalSelected: connections.externalSelected)', navigation)
         detector = (PACKAGE / 'Sources/ExternalPreview/ExternalDetection.swift').read_text()
         for token in ['ExternalControl" && hasEmbeddedHelper', 'automaticVPNDetection', 'SCDynamicStoreSetNotificationKeys',
                       'guard automatic && !asleep', 'pending?.cancel()', 'model?.detect(previewRules: false)']:
@@ -71,6 +71,19 @@ class ExternalContracts(unittest.TestCase):
         self.assertIn('Settings {', app)
         self.assertIn('ExternalFlowBridgeModel', app)
         self.assertIn('flowBridge.reload()', navigation)
+
+    def test_shortcuts_target_only_the_current_document(self):
+        ui = PACKAGE / 'Sources/ExternalPreview'
+        app = (ui / 'ExternalPreviewApp.swift').read_text()
+        for token in ['connections.selected?.rules ?? profiles', 'current.newProfile()', 'current.save()',
+                      'current.reload()', 'connections.review()', 'connections.canReview']:
+            self.assertIn(token, app)
+        navigation = (ui / 'ExternalNavigationView.swift').read_text()
+        primary = navigation.split('private func primary()')[1].split('private func preview()')[0]
+        self.assertLess(primary.index('connections.review()'), primary.index('helper.prepare(profiles)'))
+        self.assertIn('ExternalProfilesPanel(profiles: chosen.rules', navigation)
+        detector = (ui / 'ExternalDetection.swift').read_text()
+        self.assertIn('guard automatic && !asleep && externalSelected else', detector)
 
     def test_all_native_sources_parse_for_mac(self):
         sources = sorted((PACKAGE / 'Sources/ExternalPreview').glob('*.swift'))

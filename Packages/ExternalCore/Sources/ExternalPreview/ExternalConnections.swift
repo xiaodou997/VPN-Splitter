@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #if os(macOS)
 import SwiftUI
+import Combine
 import UniformTypeIdentifiers
 import AppCore
 import ProviderConfiguration
@@ -8,7 +9,7 @@ import ExternalCore
 
 /// A separate metadata-only workspace. Never open or upgrade LocalDev data.
 actor ConnectionDrafts {
-    private let directory: URL?
+    let directory: URL?
     init(directory: URL? = nil) {
         self.directory = directory ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)
             .first?.appendingPathComponent("io.github.xiaodou997.VPNSplitter.ConnectionDrafts", isDirectory: true)
@@ -34,12 +35,136 @@ actor ConnectionDrafts {
     }
 }
 
+/// The Helper always receives the External model. A WireGuard selection owns
+/// a different instance of the same editor, keyed by the imported draft UUID.
+@MainActor
+final class ConnectionSelection: ObservableObject {
+    struct Selection {
+        let draft: ProfileDraft
+        let rules: ExternalProfilesModel
+        let store: ExternalProfileStore
+    }
+    let drafts: ConnectionDrafts
+    private let defaults: UserDefaults
+    private let preference = "selectedWireGuardDraftID"
+    private var observation: AnyCancellable?
+    @Published private(set) var selected: Selection?
+    @Published private(set) var busy = false
+    @Published private(set) var notice: String?
+    @Published private(set) var warning = false
+
+    init(drafts: ConnectionDrafts = ConnectionDrafts(), defaults: UserDefaults = .standard) {
+        self.drafts = drafts
+        self.defaults = defaults
+        guard let id = defaults.string(forKey: preference).flatMap(UUID.init(uuidString:)) else { return }
+        busy = true
+        Task {
+            defer { busy = false }
+            do {
+                guard let draft = try await drafts.update().first(where: { $0.id == id }) else {
+                    throw DraftError.noProfile
+                }
+                activate(draft)
+            } catch {
+                warning = true
+                notice = "未能恢复上次的 WireGuard 草稿。请在连接方式中重新选择。"
+            }
+        }
+    }
+
+    var managed: Bool { selected != nil }
+    var externalSelected: Bool { !managed && !busy }
+    var locked: Bool { busy || selected?.rules.busy == true || selected?.rules.hasUnsavedChanges == true }
+    var canReview: Bool {
+        guard let rules = selected?.rules else { return false }
+        return !locked && rules.canSave && rules.editor.draft?.enabledRules.isEmpty == false
+    }
+
+    private func resetReview() {
+        if notice != nil { notice = nil }
+        if warning { warning = false }
+    }
+
+    func select(_ draft: ProfileDraft?) {
+        guard !locked else { return }
+        activate(draft)
+    }
+
+    private func activate(_ draft: ProfileDraft?) {
+        observation = nil
+        resetReview()
+        guard let draft else {
+            selected = nil
+            defaults.removeObject(forKey: preference)
+            return
+        }
+        guard let directory = drafts.directory, draft.wireGuard != nil else { return }
+        let store = ExternalProfileStore(directory: directory, wireGuardDraftID: draft.id)
+        let rules = ExternalProfilesModel(store: store)
+        selected = Selection(draft: draft, rules: rules, store: store)
+        observation = rules.objectWillChange.sink { [weak self] _ in
+            self?.resetReview()
+            self?.objectWillChange.send()
+        }
+        defaults.set(draft.id.uuidString, forKey: preference)
+    }
+
+    func add(_ draft: ProfileDraft) async throws -> [ProfileDraft] {
+        guard !locked else { throw ExternalProfileError.busy }
+        busy = true
+        defer { busy = false }
+        let values = try await drafts.update(adding: draft)
+        activate(draft)
+        return values
+    }
+
+    func remove(_ id: UUID) async throws -> [ProfileDraft] {
+        guard !locked, let directory = drafts.directory else { throw ExternalProfileError.busy }
+        busy = true
+        defer { busy = false }
+        let store = ExternalProfileStore(directory: directory, wireGuardDraftID: id)
+        guard try await store.load().profiles.isEmpty else { throw RemovalError.hasRules }
+        let values = try await drafts.update(removing: id)
+        if selected?.draft.id == id { activate(nil) }
+        return values
+    }
+    enum RemovalError: Error { case hasRules }
+
+    func review() {
+        guard canReview, let chosen = selected, let metadata = chosen.draft.wireGuard,
+              let profile = chosen.rules.editor.workspace.selected else { return }
+        let before = chosen.rules.editor.workspace
+        let token = chosen.rules.changeID
+        busy = true
+        resetReview()
+        Task {
+            defer { busy = false }
+            do {
+                guard try await drafts.update().contains(chosen.draft),
+                      try await chosen.store.load() == before else { throw ExternalProfileError.staleRevision }
+                let targets = try profile.wireGuardReviewTargets()
+                let count = try await Task.detached {
+                    try ManagedWireGuardInput.reviewDraft(metadata, targets: targets)
+                }.value
+                guard selected?.rules === chosen.rules, chosen.rules.changeID == token,
+                      !chosen.rules.hasUnsavedChanges else { return }
+                notice = "范围检查通过，可合并为 \(count) 条 IPv4 路由。尚未连接 WireGuard。"
+            } catch {
+                warning = true
+                notice = (error as? ManagedWireGuardInputError)?.message ??
+                    (error as? ExternalProfileError)?.message ?? "无法核对草稿，请重新选择配置。"
+            }
+        }
+    }
+}
+
 struct ExternalConnections: View {
     @ObservedObject var model: ExternalModel
-    @State private var drafts = ConnectionDrafts()
+    @ObservedObject var connections: ConnectionSelection
+    let locked: Bool
+    let showRules: () -> Void
     @State private var saved: [ProfileDraft] = []
     @State private var pending: ProfileDraft?
-    @State private var reviewing: ProfileDraft?
     @State private var removal: ProfileDraft?
     @State private var busy = false
     @State private var error: String?
@@ -48,18 +173,25 @@ struct ExternalConnections: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 Text("连接方式").font(.system(size: 25, weight: .bold))
+                if locked {
+                    SplitNotice(text: "请先完成规则编辑、保存或停止当前分流，再切换连接方式。")
+                }
                 SplitPanel {
                     HStack(spacing: 12) {
                         SplitIcon(symbol: "network")
                         VStack(alignment: .leading, spacing: 4) {
                             Text("使用已有 VPN").font(.headline)
-                            Text(model.detectionTitle).foregroundStyle(.secondary)
+                            Text(connections.managed ? "由原客户端管理" : model.detectionTitle).foregroundStyle(.secondary)
                         }
                         Spacer()
-                        Button("重新检测") { model.detect(previewRules: false) }.disabled(model.busy)
+                        Button(connections.managed ? "切换到此方式" : "编辑直连规则") {
+                            guard !locked else { return }
+                            connections.select(nil)
+                            showRules()
+                        }.disabled(locked || busy)
                     }.padding()
                 }
-                Text("请在原 VPN 应用中连接或断开。分流只管理你选择的直连目标。")
+                Text("默认使用原 VPN，选中的目标直连。连接与断开仍由原客户端管理。")
                     .foregroundStyle(.secondary)
                 Divider()
                 HStack {
@@ -67,9 +199,9 @@ struct ExternalConnections: View {
                     Spacer()
                     if busy { ProgressView().controlSize(.small) }
                     Button("导入配置…", systemImage: "square.and.arrow.down") { choose() }
-                        .disabled(busy).buttonStyle(.bordered)
+                        .disabled(busy || locked).buttonStyle(.bordered)
                 }
-                Text("当前可导入 .conf 的网络设置，暂不支持建立隧道。密钥不会保存，请保留原文件。")
+                Text("默认直连，选中的 IPv4 目标计划走 WireGuard。目前可保存规则和检查范围，暂不连接。请保留原始 .conf 文件。")
                     .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 if let error { SplitNotice(text: error, warning: true) }
                 ForEach(saved) { draft in
@@ -77,24 +209,26 @@ struct ExternalConnections: View {
                         HStack {
                             SplitIcon(symbol: "doc.badge.gearshape", color: .teal)
                             VStack(alignment: .leading) {
-                                Text(draft.name).lineLimit(1)
+                                Text(draft.name).lineLimit(1).truncationMode(.middle)
+                                if saved.filter({ $0.name == draft.name }).count > 1 {
+                                    Text("配置 " + draft.id.uuidString.prefix(8)).font(.caption).foregroundStyle(.secondary)
+                                }
                                 Text("\(draft.wireGuard?.peers.count ?? 0) 个对端 · 仅保存配置结构")
                                     .font(.caption).foregroundStyle(.secondary)
                             }
                             Spacer()
-                            Button("检查分流范围") { reviewing = draft }.disabled(busy)
-                            Button("移除") { removal = draft }.disabled(busy)
+                            Button(connections.selected?.draft.id == draft.id ? "编辑规则" : "选择并配置") {
+                                guard !locked else { return }
+                                connections.select(draft)
+                                showRules()
+                            }.disabled(busy || locked)
+                            Button("移除") { removal = draft }.disabled(busy || locked)
                         }.padding()
                     }
                 }
             }
         }
         .task { await refresh() }
-        .sheet(item: $reviewing) { draft in
-            if let metadata = draft.wireGuard {
-                WireGuardReview(name: draft.name, metadata: metadata)
-            }
-        }
         .sheet(item: $pending) { draft in
             VStack(alignment: .leading, spacing: 14) {
                 Text("导入 WireGuard 设置").font(.title2.bold())
@@ -107,10 +241,10 @@ struct ExternalConnections: View {
                 HStack {
                     Spacer()
                     Button("取消") { pending = nil }.keyboardShortcut(.cancelAction)
-                    Button("保存配置结构") {
+                    Button("保存并配置规则") {
                         pending = nil
                         Task { await refresh(adding: draft) }
-                    }.buttonStyle(.borderedProminent)
+                    }.buttonStyle(.borderedProminent).disabled(locked)
                 }
             }.padding(24).frame(width: 420)
         }
@@ -124,8 +258,18 @@ struct ExternalConnections: View {
     private func refresh(adding: ProfileDraft? = nil, removing: UUID? = nil) async {
         busy = true; error = nil
         defer { busy = false }
-        do { saved = try await drafts.update(adding: adding, removing: removing) }
-        catch { self.error = "无法读取或保存配置草稿，请确认其他窗口已退出并保留原文件。" }
+        do {
+            if let adding {
+                saved = try await connections.add(adding)
+                showRules()
+            } else if let removing {
+                saved = try await connections.remove(removing)
+            } else {
+                saved = try await connections.drafts.update()
+            }
+        } catch ConnectionSelection.RemovalError.hasRules {
+            error = "此配置仍有规则方案。请先导出需要保留的规则并删除关联方案。"
+        } catch { self.error = "无法读取或保存配置草稿，请确认其他窗口已退出并保留原文件。" }
     }
 
     private func choose() {
@@ -143,54 +287,6 @@ struct ExternalConnections: View {
                 pending = draft
             } catch { self.error = (error as? WGImportError)?.message ?? "无法读取配置文件。" }
         }
-    }
-}
-
-private struct WireGuardReview: View {
-    let name: String
-    let metadata: WGMetadata
-    @State private var targets = ""
-    @State private var result: Result<Int, ManagedWireGuardInputError>?
-    @State private var checking = false
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text("检查 WireGuard 分流范围").font(.title2.bold())
-            Text(name).lineLimit(1)
-            Text("填写希望通过 WireGuard 访问的 IPv4 地址或网段，每行一项。这里的方向与第三方 VPN 的直连规则相反。")
-                .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            TextEditor(text: $targets).font(.body.monospaced()).frame(height: 110)
-                .border(.separator).disabled(checking).accessibilityLabel("通过 WireGuard 访问的目标")
-                .onChange(of: targets) { result = nil }
-            if let result {
-                switch result {
-                case .success(let count):
-                    SplitNotice(text: "范围检查通过，合并为 \(count) 条 VPN 路由。尚未建立连接或验证出口。")
-                case .failure(let error):
-                    SplitNotice(text: error == .policy ? "请输入 IPv4 地址或对齐的网段，例如 10.0.0.7 或 10.0.0.0/24。" : error.message,
-                                warning: true)
-                }
-            }
-            Text("只检查已导入的配置结构。不会保存这些输入、访问密钥或更改网络。")
-                .font(.callout).foregroundStyle(.secondary)
-            HStack {
-                Spacer()
-                Button("关闭") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button(checking ? "检查中…" : "检查范围") {
-                    checking = true
-                    let input = targets
-                    Task { @MainActor in
-                        result = await Task.detached { [metadata] in
-                            do { return Result<Int, ManagedWireGuardInputError>.success(
-                                try ManagedWireGuardInput.reviewDraft(metadata, targets: input)) }
-                            catch { return .failure(error as? ManagedWireGuardInputError ?? .configuration) }
-                        }.value
-                        checking = false
-                    }
-                }.buttonStyle(.borderedProminent).disabled(checking || targets.isEmpty)
-            }
-        }.frame(width: 445).padding(24)
     }
 }
 #endif

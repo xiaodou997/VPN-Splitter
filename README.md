@@ -4,9 +4,9 @@
 
 **统一使用 `main`。当前优先支持第三方 VPN 的 IPv4 直连例外，完整 v0.1 尚未发行。**
 
-下一步按[产品统一与整合实施计划](docs/product-integration-plan.md)把第三方 VPN 和 WireGuard 接入同一窗口。统一版尚未构建，当前试用入口如下。
+[产品整合第一阶段](docs/evidence/s4-04-unified-rules.md)已把两种连接方式的规则编辑放进同一窗口。WireGuard 真实连接和应用分流仍在[后续计划](docs/product-integration-plan.md)中。
 
-- **产品试用入口是签名的 `VPN-Splitter-ExternalControl.app`。** 打开后在「网站与 IP」配置直连目标，在「应用」选择和保存应用，在左侧连接卡片导入 WireGuard 配置并检查范围。使用第三方 VPN 时，由原客户端连接。[操作与验证步骤](docs/evidence/ex-ui-01-consumer-window.md)
+- **产品试用入口是签名的 `VPN-Splitter-ExternalControl.app`。** 构建号 4。在左下角「切换连接方式」选已有 VPN 或导入 WireGuard 配置。两种方式都能在「应用」中选择并保存应用，均保持停用。已有 VPN 由原客户端连接，所选目标直连。WireGuard 单独保存希望走 VPN 的 IPv4 目标，只能检查范围。[操作与验证步骤](docs/evidence/s4-04-unified-rules.md)
 - 应用规则目前可保存，真实应用直连待验收。WireGuard 连接和 Flow 数据面有各自的开发联调入口，供验证扩展、实际出口和恢复。[联调说明](docs/evidence/ex-flow-04a-wg-int-11.md)
 - `/bin/bash dev.sh external-run` 打开只读预览。实际分流需要[签名控制版与系统 Helper](docs/external-helper.md)。[分段默认路由](docs/adr/ADR-EX-INT-14-segmented-default.md)已通过本机只读核查，真实出口待验证。
 - `/bin/bash dev.sh run` 仍打开 [LocalDev 模拟界面](docs/evidence/localdev-03b-lifecycle.md)。本机配置、WireGuard 开发与 External 试用相互独立。

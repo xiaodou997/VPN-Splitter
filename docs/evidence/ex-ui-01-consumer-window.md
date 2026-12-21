@@ -4,6 +4,8 @@
 
 ## 给试用者
 
+构建号 4 起，WireGuard 目标与停用的应用规则可在主窗口分别保存。请先看[新版操作步骤](s4-04-unified-rules.md)，下文保留构建号 3 的验证过程。
+
 打开签名的 `VPN-Splitter-ExternalControl.app` 即进入新版主窗口。右侧可在「网站与 IP」和「应用」间切换。仅选择、保存或导出规则时可直接打开。准备验证直连时，先从已有客户端连接 VPN。首次需要管理直连目标时，按提示批准本机辅助服务。遇到恢复提示先核查，确认已无待恢复记录再继续。
 
 `dev.sh provider-build --sign` 生成的 `VPN-Splitter.app` 会显示「WireGuard 联调」，用于验证受限 IPv4 隧道。Flow Probe 用于应用命中及实际出口实验。用户试用新版窗口从签名控制版进入。

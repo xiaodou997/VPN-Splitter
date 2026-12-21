@@ -86,7 +86,8 @@ class ProjectTests(unittest.TestCase):
         self.assertIn('throw SpikeError.foreignProfile',controller)
     def test_task_oriented_tabs_and_settings_developer_tools(self):
         app=read('apps/macos/App/VPNSplitterApp.swift')
-        self.assertIn('WindowGroup("VPN-Splitter")',app)
+        self.assertIn('WindowGroup(managed.runtimeAvailable ? "VPN-Splitter · WireGuard 联调" : "VPN-Splitter")',app)
+        self.assertIn('ManagedConfigurationView().disabled(model.busy)',app)
         self.assertIn('Settings {',app);self.assertIn('DeveloperToolsView(model: model)',app)
         self.assertNotIn('TabView',app)
         for text in ('正式配置 / 交付','S1 签名测试'):

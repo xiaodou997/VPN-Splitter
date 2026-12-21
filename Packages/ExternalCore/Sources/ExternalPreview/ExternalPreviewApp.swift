@@ -84,6 +84,7 @@ struct ExternalPreviewApp: App {
     @NSApplicationDelegateAdaptor(ExternalTerminationDelegate.self) private var delegate
     @StateObject private var model: ExternalModel
     @StateObject private var profiles: ExternalProfilesModel
+    @StateObject private var connections: ConnectionSelection
     @StateObject private var helper: ExternalHelperModel
     @StateObject private var flowBridge: ExternalFlowBridgeModel
     @StateObject private var watchdog: ExternalWatchdogModel
@@ -91,6 +92,8 @@ struct ExternalPreviewApp: App {
     init() {
         let network = ExternalModel()
         let documents = ExternalProfilesModel()
+        let modes = ConnectionSelection()
+        _connections = StateObject(wrappedValue: modes)
         let control = ExternalHelperModel()
         let flow = ExternalFlowBridgeModel()
         let monitor = ExternalWatchdogModel()
@@ -99,14 +102,17 @@ struct ExternalPreviewApp: App {
         _helper = StateObject(wrappedValue: control)
         _flowBridge = StateObject(wrappedValue: flow)
         _watchdog = StateObject(wrappedValue: monitor)
-        ExternalTerminationDelegate.shouldTerminate = { [weak network, weak documents, weak control] in
-            guard documents?.confirmDiscard() != false, control?.confirmQuit() != false else { return false }
+        ExternalTerminationDelegate.shouldTerminate = { [weak network, weak documents, weak control, weak modes] in
+            guard modes?.busy != true, modes?.selected?.rules.confirmDiscard() != false,
+                  documents?.confirmDiscard() != false, control?.confirmQuit() != false else { return false }
             network?.cancel(); return true
         }
     }
+    private var current: ExternalProfilesModel { connections.selected?.rules ?? profiles }
+
     var body: some Scene {
         WindowGroup("VPN Splitter") {
-            ExternalRootView(model: model, profiles: profiles, helper: helper,
+            ExternalRootView(model: model, profiles: profiles, connections: connections, helper: helper,
                              flowBridge: flowBridge, watchdog: watchdog, selection: $section)
                 .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.willSleepNotification)) { _ in
                     model.cancel(); helper.invalidate(); watchdog.stop()
@@ -127,16 +133,17 @@ struct ExternalPreviewApp: App {
                 Button("诊断与监测") { section = .diagnostics }.keyboardShortcut("3", modifiers: .command)
                 Button("恢复") { section = .recovery }.keyboardShortcut("4", modifiers: .command)
                 Button("Flow 实验") { section = .flow }.keyboardShortcut("5", modifiers: .command)
+                    .disabled(connections.managed)
             }
             CommandMenu("规则") {
-                Button("新建方案") { section = .rules; profiles.newProfile() }
+                Button("新建方案") { section = .rules; current.newProfile() }
                     .keyboardShortcut("n", modifiers: [.command, .shift])
-                    .disabled(helper.locksRules || profiles.busy)
-                Button("保存方案") { profiles.save() }
+                    .disabled(helper.locksRules || connections.busy || current.busy)
+                Button("保存方案") { current.save() }
                     .keyboardShortcut("s", modifiers: .command)
-                    .disabled(helper.locksRules || !profiles.canSave)
-                Button("重新载入方案") { profiles.reload() }
-                    .disabled(helper.locksRules || profiles.busy)
+                    .disabled(helper.locksRules || connections.busy || !current.canSave)
+                Button("重新载入方案") { current.reload() }
+                    .disabled(helper.locksRules || connections.busy || current.busy)
             }
             CommandMenu("分流") {
                 Button("检测当前网络") { section = .diagnostics; model.detect(previewRules: false) }
@@ -146,14 +153,20 @@ struct ExternalPreviewApp: App {
                     section = .diagnostics
                     if watchdog.running { watchdog.stop() } else { watchdog.start() }
                 }
-                Button("预览 IPv4 地址和网段") {
-                    section = .diagnostics
-                    model.rules = profiles.enabledRules
-                    model.detect(previewRules: true)
+                if connections.managed {
+                    Button("检查 WireGuard 分流范围") { section = .rules; connections.review() }
+                        .keyboardShortcut("p", modifiers: [.command, .shift])
+                        .disabled(!connections.canReview || helper.locksRules)
+                } else {
+                    Button("预览 IPv4 地址和网段") {
+                        section = .diagnostics
+                        model.rules = profiles.enabledRules
+                        model.detect(previewRules: true)
+                    }
+                    .keyboardShortcut("p", modifiers: [.command, .shift])
+                    .disabled(connections.busy || model.busy || profiles.busy || profiles.editor.mustReload ||
+                              profiles.hasUnsavedChanges || profiles.hasRouteUnsupportedRules || profiles.enabledRules.isEmpty)
                 }
-                .keyboardShortcut("p", modifiers: [.command, .shift])
-                .disabled(model.busy || profiles.busy || profiles.editor.mustReload ||
-                          profiles.hasUnsavedChanges || profiles.enabledRules.isEmpty)
                 Divider()
                 Button("关闭分流") { helper.stop() }
                     .keyboardShortcut(".", modifiers: .command)

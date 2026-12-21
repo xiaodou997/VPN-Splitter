@@ -4,6 +4,10 @@
 
 配套[产品统一与整合实施计划](../product-integration-plan.md)。沿用[单主程序架构](../architecture.md)、[新版窗口](ADR-EX-UI-01-consumer-window.md)和[External 优先顺序](ADR-EX-INT-01-external-first.md)。现有签名、协议、授权和数据格式继续有效。采纳本提案前须补齐下列验证结果。
 
+## 2026-12-21 验证进展
+
+[P0/P1](../evidence/s4-04-unified-rules.md) 仅落地控制版中的双向规则编辑和无密钥草稿隔离。每个 WireGuard 结构草稿以 UUID 绑定独立的规则文件，保留 External 原格式。主程序与服务的身份和授权均未调整。临时包已核查两个组件的目录布局，旧客户端隔离与实际授权仍待 P2，以下采纳条件继续开放。
+
 ## 为什么要先验证身份
 
 当前 [Helper 的身份检查](../../Packages/ExternalControl/Sources/ExternalControl/ExternalControlIdentity.swift)只接受签名匹配的 ExternalControl。WireGuard 的 [XPC](../../Packages/ProviderConfiguration/Sources/ProviderConfiguration/ManagedAuthenticatedXPC.swift)、[主程序私有钥匙串](../../Packages/ProviderConfiguration/Sources/ProviderConfiguration/ManagedAppKeychain.swift)和 [Packet Tunnel 标识](../../apps/macos/Config/Base.xcconfig)依赖另一组身份。改显示名或复制内嵌程序无法满足这些约束。

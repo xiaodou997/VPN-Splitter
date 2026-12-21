@@ -11,6 +11,7 @@ enum ExternalSidebarSection: String {
 struct ExternalRootView: View {
     @ObservedObject var model: ExternalModel
     @ObservedObject var profiles: ExternalProfilesModel
+    @ObservedObject var connections: ConnectionSelection
     @ObservedObject var helper: ExternalHelperModel
     @ObservedObject var flowBridge: ExternalFlowBridgeModel
     @ObservedObject var watchdog: ExternalWatchdogModel
@@ -18,12 +19,20 @@ struct ExternalRootView: View {
     @Environment(\.openSettings) private var openSettings
     @State private var showBlocked = false
 
+    private var switchLocked: Bool {
+        helper.locksRules || helper.active || profiles.busy || profiles.hasUnsavedChanges || connections.locked
+    }
     private var selectedRules: [ExternalSavedRule] { profiles.editor.draft?.enabledRules ?? [] }
     private var title: String {
         if helper.active { return "关闭分流" }
         if helper.prepared { return helper.cleanupUnconfirmed ? "正在开启…" : "请确认规则" }
         if helper.needsRecovery { return "检查恢复状态" }
         if helper.busy { return "正在检查…" }
+        if connections.busy { return "正在检查…" }
+        if let rules = connections.selected?.rules {
+            if rules.hasUnsavedChanges { return "完成编辑" }
+            return connections.canReview ? "检查分流范围" : "添加 IPv4 目标"
+        }
         if !profiles.batchText.isEmpty { return "完成添加" }
         if profiles.hasRouteUnsupportedRules { return "检查规则" }
         if profiles.hasUnsavedChanges { return "完成编辑" }
@@ -34,12 +43,17 @@ struct ExternalRootView: View {
         if helper.active { return "分流已开启" }
         if helper.needsRecovery { return "上次清理未确认" }
         if helper.prepared { return "正在核对本次变更" }
+        if connections.managed { return "WireGuard 草稿 · 未连接" }
         if !ExternalDetection.hasEmbeddedHelper { return "只读预览" }
         if profiles.hasUnsavedChanges { return "有未保存的修改" }
         return "分流未开启"
     }
     private var disabled: Bool {
         if helper.active || helper.needsRecovery { return helper.busy }
+        if connections.busy { return true }
+        if let rules = connections.selected?.rules {
+            return helper.locksRules || rules.busy || rules.editor.mustReload || !rules.editor.loaded
+        }
         return helper.busy || helper.prepared || profiles.busy || !profiles.editor.loaded || profiles.editor.mustReload
     }
 
@@ -51,7 +65,7 @@ struct ExternalRootView: View {
                 if let event = watchdog.activeAlert {
                     ExternalWatchdogAlertBanner(event: event, watchdog: watchdog, helper: helper)
                 }
-                if let feedback = helper.feedback, !helper.needsRecovery, !helper.prepared {
+                if let feedback = helper.feedback, !connections.managed, !helper.needsRecovery, !helper.prepared {
                     HStack {
                         SplitNotice(text: feedback, warning: true)
                         Button { helper.dismissFeedback() } label: { Image(systemName: "xmark") }
@@ -70,7 +84,14 @@ struct ExternalRootView: View {
         .frame(minWidth: 832, minHeight: 570)
         .background(SplitStyle.paper)
         .tint(SplitStyle.tint)
-        .modifier(ExternalDetection(model: model, helper: helper))
+        .modifier(ExternalDetection(model: model, helper: helper, externalSelected: connections.externalSelected))
+        .onChange(of: connections.selected?.draft.id) {
+            model.cancel()
+            if connections.managed { watchdog.stop() }
+            showBlocked = false
+            if !helper.locksRules && !helper.active { helper.invalidate() }
+            selection = .rules
+        }
         .onChange(of: profiles.changeID) { _, _ in
             model.rules = profiles.enabledRules
             if !helper.cleanupUnconfirmed && !helper.busy { helper.invalidate() }
@@ -93,7 +114,7 @@ struct ExternalRootView: View {
             .frame(height: 197)
             .overlay(alignment: .bottom) {
                 Button(action: primary) {
-                    Image(systemName: helper.needsRecovery ? "exclamationmark.shield" : "power")
+                    Image(systemName: helper.needsRecovery ? "exclamationmark.shield" : connections.managed ? "checklist" : "power")
                         .font(.system(size: 42, weight: .medium))
                         .foregroundStyle(helper.active ? .white : helper.needsRecovery ? Color.orange : SplitStyle.tint)
                         .frame(width: 104, height: 104)
@@ -115,7 +136,7 @@ struct ExternalRootView: View {
             if helper.active {
                 Text("实际出口待验证").font(.caption).foregroundStyle(.secondary).padding(.top, 3)
             }
-            if let reason = model.detectionError, !helper.active {
+            if let reason = model.detectionError, !helper.active, connections.externalSelected {
                 Text(reason == .tunnelUnknown ? "请先在原 VPN 应用中连接" : "请检查原 VPN，点击下方连接卡片重试")
                     .font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
                     .padding(.horizontal, 20).padding(.top, 10)
@@ -123,14 +144,15 @@ struct ExternalRootView: View {
             Spacer(minLength: 18)
             Button {
                 if !helper.prepared { selection = .connections }
-                model.detect(previewRules: false)
+                if !connections.managed { model.detect(previewRules: false) }
             } label: {
                 HStack(spacing: 10) {
-                    Image(systemName: model.busy ? "clock" : "point.3.connected.trianglepath.dotted")
-                        .font(.title2).foregroundStyle(model.detectionError == nil ? SplitStyle.tint : .orange)
+                    Image(systemName: connections.managed ? "shield" : model.busy ? "clock" : "point.3.connected.trianglepath.dotted")
+                        .font(.title2).foregroundStyle(connections.managed || model.detectionError == nil ? SplitStyle.tint : .orange)
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(model.detectionTitle).fontWeight(.medium)
-                        Text("连接方式与 WireGuard").font(.caption).foregroundStyle(.secondary)
+                        Text(connections.managed ? "WireGuard" : "使用已有 VPN").fontWeight(.semibold)
+                        Text(connections.selected?.draft.name ?? model.detectionTitle).lineLimit(1).truncationMode(.middle)
+                        Text(connections.managed ? "切换连接方式" : "切换连接方式 · WireGuard").font(.caption).foregroundStyle(SplitStyle.tint)
                     }
                     Spacer()
                     Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
@@ -146,7 +168,7 @@ struct ExternalRootView: View {
                     Button("诊断与监测") { selection = .diagnostics }
                     Button("恢复检查") { selection = .recovery }
                     Divider()
-                    Button("Flow 实验") { selection = .flow }
+                    Button("Flow 实验") { selection = .flow }.disabled(connections.managed)
                 } label: { Image(systemName: "ellipsis.circle") }
                     .menuStyle(.borderlessButton).fixedSize().accessibilityLabel("更多工具")
             }.buttonStyle(.plain).foregroundStyle(.secondary).padding(.horizontal, 30)
@@ -160,7 +182,10 @@ struct ExternalRootView: View {
         }
         switch selection {
         case .rules:
-            if showBlocked && profiles.hasRouteUnsupportedRules {
+            if let notice = connections.notice {
+                SplitNotice(text: notice, warning: connections.warning)
+            }
+            if showBlocked && !connections.managed && profiles.hasRouteUnsupportedRules {
                 Button("停用全部不支持的规则并保存") {
                     for item in selectedRules where !item.kind.routeResolvable {
                         profiles.editRule(item.id, enabled: false)
@@ -168,9 +193,15 @@ struct ExternalRootView: View {
                     profiles.save()
                 }.disabled(helper.locksRules || profiles.hasUnsavedChanges || !profiles.canSave)
             }
-            ExternalProfilesPanel(profiles: profiles, locked: helper.locksRules)
+            if let chosen = connections.selected {
+                ExternalProfilesPanel(profiles: chosen.rules, locked: connections.busy || helper.locksRules)
+                    .id(chosen.draft.id)
+            } else {
+                ExternalProfilesPanel(profiles: profiles, locked: helper.locksRules)
+                    .disabled(connections.busy)
+            }
         case .connections:
-            ExternalConnections(model: model)
+            ExternalConnections(model: model, connections: connections, locked: switchLocked) { selection = .rules }
         case .diagnostics:
             diagnostics
         case .recovery:
@@ -179,7 +210,9 @@ struct ExternalRootView: View {
                 .foregroundStyle(.secondary)
             ExternalRecoveryPanel(helper: helper)
         case .flow:
-            ExternalFlowPage(profiles: profiles, flowBridge: flowBridge, locked: helper.locksRules)
+            if !connections.managed {
+                ExternalFlowPage(profiles: profiles, flowBridge: flowBridge, locked: helper.locksRules)
+            }
         case .permission:
             permission
         }
@@ -190,6 +223,11 @@ struct ExternalRootView: View {
         if helper.active { helper.stop(); return }
         if helper.needsRecovery { selection = .recovery; helper.auditRecovery(); return }
         selection = .rules
+        if connections.managed {
+            if connections.canReview { connections.review() }
+            else { NotificationCenter.default.post(name: .splitFocusTarget, object: nil) }
+            return
+        }
         if profiles.hasRouteUnsupportedRules && !profiles.hasUnsavedChanges { showBlocked = true; return }
         if profiles.hasUnsavedChanges || selectedRules.isEmpty {
             NotificationCenter.default.post(name: .splitFocusTarget, object: nil)
@@ -240,8 +278,11 @@ struct ExternalRootView: View {
                 Text("诊断与监测").font(.title.bold())
                 HStack {
                     Button("检测当前网络") { model.detect(previewRules: false) }.disabled(model.busy)
-                    Button("预览 IPv4 规则") { model.rules = profiles.enabledRules; model.detect(previewRules: true) }
-                        .disabled(model.busy || profiles.busy || profiles.hasUnsavedChanges || profiles.enabledRules.isEmpty)
+                    if !connections.managed {
+                        Button("预览 IPv4 规则") { model.rules = profiles.enabledRules; model.detect(previewRules: true) }
+                            .disabled(model.busy || profiles.busy || profiles.hasUnsavedChanges ||
+                                      profiles.hasRouteUnsupportedRules || profiles.enabledRules.isEmpty)
+                    }
                     Button(watchdog.running ? "停止监测" : "开始只读监测") {
                         if watchdog.running { watchdog.stop() } else { watchdog.start() }
                     }
@@ -258,7 +299,7 @@ struct ExternalRootView: View {
                         Text("\(String(describing: item.destination)) → \(String(describing: item.gateway)) / \(item.interface) · \(item.disposition.rawValue)")
                     }
                 }
-                Text("此处只预览 IPv4 地址和网段，域名由签名控制版开启前解析。").foregroundStyle(.secondary)
+                Text(connections.managed ? "这里显示第三方 VPN 的网络诊断。WireGuard 目标请在规则页检查。" : "此处只预览 IPv4 地址和网段，域名由签名控制版开启前解析。").foregroundStyle(.secondary)
                 Divider()
                 Text("系统服务").font(.headline)
                 Text(helper.message).textSelection(.enabled)

@@ -19,8 +19,9 @@ private enum RuleSheet: Identifiable {
 struct ExternalProfilesPanel: View {
     @ObservedObject var profiles: ExternalProfilesModel
     var locked = false
-    @State private var applications = false
+    @State var applications = false
     @State private var sheet: RuleSheet?
+    private var managed: Bool { profiles.mode == .wireGuard }
     private var input: String { profiles.batchText }
     @State private var error: String?
     @State private var transferring = false
@@ -30,6 +31,7 @@ struct ExternalProfilesPanel: View {
     private var disabled: Bool {
         locked || profiles.busy || !profiles.editor.loaded || profiles.editor.mustReload || transferring
     }
+    private var applicationCount: Int { draft?.rules.filter { $0.kind == .application }.count ?? 0 }
     private var filtered: [ExternalSavedRule] {
         draft?.rules.filter { ($0.kind == .application) == applications } ?? []
     }
@@ -42,8 +44,8 @@ struct ExternalProfilesPanel: View {
             }
             HStack(spacing: 14) {
                 Picker("规则类型", selection: $applications) {
-                    Text("网站与 IP").tag(false)
-                    Text("应用").tag(true)
+                    Text(managed ? "IPv4 目标" : "网站与 IP").tag(false)
+                    Text(applicationCount == 0 ? "应用" : "应用 \(applicationCount)").tag(true)
                 }.pickerStyle(.segmented).labelsHidden().controlSize(.large).fixedSize()
                     .disabled(!input.isEmpty)
                 Spacer()
@@ -55,7 +57,7 @@ struct ExternalProfilesPanel: View {
             if !locked {
                 if applications {
                     HStack {
-                        Text("按应用直连尚未开放。可以先保存应用，网站与 IP 规则仍可单独使用。")
+                        Text(managed ? "应用仅保存，暂不能按应用走 WireGuard。范围检查只包含 IPv4 目标。" : "按应用直连尚未开放。可以先保存应用，网站与 IP 规则仍可单独使用。")
                             .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                         Spacer()
                         Button("选择应用", systemImage: "plus") { sheet = .application(nil) }
@@ -64,7 +66,7 @@ struct ExternalProfilesPanel: View {
                 } else {
                     HStack(spacing: 10) {
                         Image(systemName: "globe").foregroundStyle(.secondary)
-                        TextField("输入域名、IPv4 地址或网段", text: $profiles.batchText)
+                        TextField(managed ? "输入走 WireGuard 的 IPv4 地址或网段" : "输入域名、IPv4 地址或网段", text: $profiles.batchText)
                             .textFieldStyle(.plain).focused($focused)
                             .onSubmit { addTarget() }
                             .onChange(of: input) { error = nil }
@@ -110,11 +112,11 @@ struct ExternalProfilesPanel: View {
             }
             HStack {
                 Image(systemName: locked ? "lock" : "arrow.triangle.branch")
-                Text(locked ? "关闭分流后可以修改规则" : "未选中的流量沿用原 VPN 的设置")
+                Text(locked ? (managed ? "正在核对配置与规则" : "关闭分流后可以修改规则") : managed ? "计划默认直连，选中目标走 WireGuard" : "默认沿用原 VPN，选中目标直连")
                 Spacer()
                 if profiles.busy { ProgressView().controlSize(.small) }
-                else if let draft, !profiles.hasUnsavedChanges {
-                    Text("\(draft.enabledRules.count) / \(draft.rules.count) 条已启用")
+                else if !profiles.hasUnsavedChanges && !filtered.isEmpty {
+                    Text(applications ? "已保存 \(filtered.count) 个应用" : "\(filtered.filter(\.enabled).count) / \(filtered.count) 条已选")
                 }
             }.font(.callout).foregroundStyle(.secondary)
         }
@@ -176,14 +178,14 @@ struct ExternalProfilesPanel: View {
                     .font(.system(size: 34, weight: .medium)).foregroundStyle(SplitStyle.tint)
                     .frame(width: 78, height: 78).background(SplitStyle.tint.opacity(0.08), in: .circle)
             }
-            Text(applications ? "还没有保存应用" : "让指定网站直接连接")
+            Text(applications ? "还没有保存应用" : managed ? "添加走 WireGuard 的目标" : "让指定网站直接连接")
                 .font(.system(size: 18, weight: .semibold))
             if !locked {
-                Text(applications ? "选择本机安装的应用，稍后可在这里管理。" : "添加一个域名或 IP，也可以导入已有的规则文件。")
+                Text(applications ? "选择本机安装的应用，稍后可在这里管理。" : managed ? "输入配置允许的 IPv4 地址或网段，再检查范围。" : "添加一个域名或 IP，也可以导入已有的规则文件。")
                     .foregroundStyle(.secondary)
                 if !applications {
                     HStack(spacing: 8) {
-                        ForEach(["example.com", "192.0.2.8", "192.0.2.0/24"], id: \.self) { value in
+                        ForEach(managed ? ["10.0.0.7", "10.0.0.0/24"] : ["example.com", "192.0.2.8", "192.0.2.0/24"], id: \.self) { value in
                             Text(value).font(.system(.caption, design: .monospaced)).padding(.horizontal, 8).padding(.vertical, 5)
                                 .background(.quaternary.opacity(0.6), in: .rect(cornerRadius: 6))
                         }
@@ -202,7 +204,7 @@ struct ExternalProfilesPanel: View {
         case .domain: "域名"
         case .domainSuffix: "域名后缀 · 仅根域"
         case .domainKeyword: "域名关键字 · 仅实验"
-        case .application: rule.applicationIdentifier == nil ? "尚未绑定应用" : "已保存 · 暂不支持直连"
+        case .application: rule.applicationIdentifier == nil ? "尚未绑定应用" : managed ? "已停用 · 暂不支持按应用走 VPN" : "已保存 · 暂不支持直连"
         }
         return HStack(spacing: 12) {
             if isApp {
@@ -221,11 +223,11 @@ struct ExternalProfilesPanel: View {
             if unsupported && !rule.enabled {
                 Text("仅保存").foregroundStyle(.secondary)
             } else {
-                Toggle(unsupported ? "需停用" : rule.enabled ? "直连" : "跟随 VPN", isOn: Binding(get: { rule.enabled }, set: { enabled in
+                Toggle(unsupported ? "需停用" : managed ? (rule.enabled ? "走 VPN" : "直连") : (rule.enabled ? "直连" : "跟随 VPN"), isOn: Binding(get: { rule.enabled }, set: { enabled in
                     profiles.editRule(rule.id, enabled: enabled); profiles.save()
                 })).toggleStyle(.switch).controlSize(.small).fixedSize()
                     .foregroundStyle(rule.enabled ? SplitStyle.tint : Color.secondary)
-                    .accessibilityLabel(rule.target + " 直连")
+                    .accessibilityLabel(rule.target + (managed ? " 走 WireGuard" : " 直连"))
             }
             Menu {
                 Button(isApp ? "重新选择应用…" : "编辑…") {
@@ -255,6 +257,7 @@ struct ExternalProfilesPanel: View {
         guard !disabled, !input.isEmpty, !profiles.editor.isDirty else { return }
         do {
             let rule = try ExternalRuleTransfer.target(input)
+            try profiles.mode.validate([rule])
             guard !contains(rule) else { throw RuleInputError.duplicate }
             let original = input
             profiles.batchText = ""
@@ -275,8 +278,8 @@ struct ExternalProfilesPanel: View {
         Task { @MainActor in
             defer { transferring = false }
             do {
-                if importing, let selected = try await ExternalRuleFiles.choose() { sheet = .importing(selected) }
-                else if !importing, let draft { try await ExternalRuleFiles.export(draft) }
+                if importing, let selected = try await ExternalRuleFiles.choose(mode: profiles.mode) { sheet = .importing(selected) }
+                else if !importing, let draft { try await ExternalRuleFiles.export(draft, mode: profiles.mode) }
             } catch { self.error = describe(error) }
         }
     }
@@ -286,11 +289,11 @@ struct ExternalProfilesPanel: View {
         case .application(let id):
             ExternalApplicationPicker { app in
                 do {
+                    guard draft?.rules.contains(where: { $0.id != id && $0.applicationIdentifier == app.signingIdentifier }) != true
+                        else { throw RuleInputError.duplicate }
                     if let id {
                         profiles.bindApplication(id, app: app); profiles.save()
                     } else {
-                        guard draft?.rules.contains(where: { $0.applicationIdentifier == app.signingIdentifier }) != true
-                            else { throw RuleInputError.duplicate }
                         try profiles.insert([.init(kind: .application, target: app.displayName,
                             applicationIdentifier: app.signingIdentifier, enabled: false)])
                     }
@@ -298,8 +301,8 @@ struct ExternalProfilesPanel: View {
                 sheet = nil
             }
         case .batch:
-            RuleEditorSheet(title: "批量添加", hint: "每行填写一个域名、IP 或网段，也支持原有带类型的规则。", multiline: true) { text in
-                let rules = try ExternalRuleTransfer.textRules(text)
+            RuleEditorSheet(title: "批量添加", hint: managed ? "每行一个 IPv4 地址或对齐的网段，计划通过 WireGuard 访问。" : "每行填写一个域名、IP 或网段，也支持原有带类型的规则。", multiline: true) { text in
+                let rules = try ExternalRuleTransfer.textRules(text, mode: profiles.mode)
                 try profiles.insert(rules)
             }
         case .edit(let rule):
@@ -319,14 +322,14 @@ struct ExternalProfilesPanel: View {
             }
         case .importing(let incoming):
             VStack(alignment: .leading, spacing: 16) {
-                Text("导入为新方案").font(.title2.bold())
+                Text(managed ? "导入为 WireGuard 方案" : "导入为直连方案").font(.title2.bold())
                 Text("\(incoming.name) · 共 \(incoming.rules.count) 条，启用 \(incoming.enabledRules.count) 条")
                 List(incoming.rules) { rule in
                     HStack {
                         Text(rule.kind.displayName).foregroundStyle(.secondary)
                         Text(rule.target).lineLimit(1).truncationMode(.middle)
                         Spacer()
-                        Text(!rule.enabled ? "停用" : rule.kind.routeResolvable ? "直连" : "不支持")
+                        Text(!rule.enabled ? "停用" : managed ? "走 VPN" : rule.kind.routeResolvable ? "直连" : "不支持")
                     }
                 }.frame(height: 210)
                 if incoming.hasEnabledRouteUnsupportedRules {

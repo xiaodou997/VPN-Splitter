@@ -162,7 +162,7 @@ class ProfileAppTests(unittest.TestCase):
         panel = (UI / 'ExternalProfilesPanel.swift').read_text()
         app = (UI / 'ExternalPreviewApp.swift').read_text()
         navigation = (UI / 'ExternalNavigationView.swift').read_text()
-        for token in ['profiles.select(', 'profiles.save()', 'ExternalRuleTransfer.textRules(text)', 'profiles.insert(', 'profiles.replace(', 'profiles.moveRule(', 'profiles.deleteSelected()', 'profiles.bindApplication(']:
+        for token in ['profiles.select(', 'profiles.save()', 'ExternalRuleTransfer.textRules(text, mode: profiles.mode)', 'profiles.insert(', 'profiles.replace(', 'profiles.moveRule(', 'profiles.deleteSelected()', 'profiles.bindApplication(']:
             self.assertIn(token,panel)
         catalog = (UI / 'ExternalApplicationCatalog.swift').read_text()
         for token in ['/Applications', '/System/Applications', 'SecStaticCodeCreateWithPath', 'kSecCodeInfoIdentifier',

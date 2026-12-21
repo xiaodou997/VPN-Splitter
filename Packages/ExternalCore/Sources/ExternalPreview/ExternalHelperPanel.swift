@@ -91,7 +91,7 @@ final class ExternalHelperModel: ObservableObject {
     }
     private func savedSelection(_ profiles: ExternalProfilesModel) async throws -> (UUID, UUID, String) {
         try Task.checkCancellation()
-        guard !profiles.busy, !profiles.hasUnsavedChanges, !profiles.editor.mustReload,
+        guard profiles.mode == .external, !profiles.busy, !profiles.hasUnsavedChanges, !profiles.editor.mustReload,
               let profile = profiles.editor.workspace.selected, let revision = profiles.editor.workspace.revision else {
             throw ExternalControlError.staleSelection
         }

@@ -24,7 +24,9 @@ struct SavedProfile: Equatable, Sendable {
 }
 struct Workspace: Equatable, Sendable { var selected: SavedProfile? = SavedProfile(); var revision: UUID? = UUID() }
 struct Editor { var mustReload = false; var workspace: Workspace }
+enum SplitRuleMode { case external, wireGuard }
 @MainActor final class ExternalProfilesModel {
+    var mode = SplitRuleMode.external
     var busy = false, hasUnsavedChanges = false
     var changeID = UUID()
     var editor = Editor(workspace: Disk.shared.read())
@@ -77,8 +79,9 @@ HARNESS = r'''
             fixture.mode = 4
             helper.auditRecovery(); try await wait { !helper.busy }
             check(helper.message.contains("xpcTransport") && helper.response == nil)
-        } else if scenario == "dirty" {
-            profiles.hasUnsavedChanges = true
+        } else if scenario == "dirty" || scenario == "wireguard" {
+            profiles.mode = scenario == "wireguard" ? .wireGuard : .external
+            profiles.hasUnsavedChanges = scenario == "dirty"
             helper.prepare(profiles); try await wait { !helper.busy }
             check(fixture.opened == 0 && helper.message.contains("staleSelection"))
         } else {
@@ -153,7 +156,7 @@ class HelperPanelTests(unittest.TestCase):
             compiled = subprocess.run(['swiftc', '-swift-version', '6', '-strict-concurrency=complete', '-warnings-as-errors',
                 optimization, '-parse-as-library', str(file), '-o', str(binary)], capture_output=True, text=True, timeout=60)
             self.assertEqual(compiled.returncode, 0, compiled.stdout + compiled.stderr)
-            for scenario in ['probe', 'prepare-refused', 'sleep-audit', 'audit-idle', 'audit-disconnected', 'dirty', 'apply-stop', 'disk-changed', 'cancel-pending', 'edit-invalidates', 'recovery']:
+            for scenario in ['probe', 'prepare-refused', 'sleep-audit', 'audit-idle', 'audit-disconnected', 'dirty', 'wireguard', 'apply-stop', 'disk-changed', 'cancel-pending', 'edit-invalidates', 'recovery']:
                 with self.subTest(scenario=scenario):
                     run = subprocess.run([str(binary), scenario], capture_output=True, text=True, timeout=10)
                     self.assertEqual(run.returncode, 0, run.stdout + run.stderr)

@@ -57,21 +57,23 @@ struct ExternalDetection: ViewModifier {
     @StateObject private var events = ExternalNetworkEvents()
     @ObservedObject var model: ExternalModel
     @ObservedObject var helper: ExternalHelperModel
+    let externalSelected: Bool
     @State private var asleep = false
 
     func body(content: Content) -> some View {
         content
             .onAppear { update() }
             .onChange(of: automatic) { update() }
+            .onChange(of: externalSelected) { update() }
             .onDisappear { events.stop() }
             .onReceive(NotificationCenter.default.publisher(for: .splitNetworkChanged)) { _ in
-                guard !asleep, automatic else { return }
+                guard externalSelected, !asleep, automatic else { return }
                 model.cancel()
                 if helper.response?.result.state == .prepared && !helper.cleanupUnconfirmed { helper.invalidate() }
                 requestCheck()
             }
             .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-                if automatic && !asleep && model.preview == nil { requestCheck() }
+                if externalSelected && automatic && !asleep && model.preview == nil { requestCheck() }
             }
             .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.willSleepNotification)) { _ in
                 asleep = true; events.stop()
@@ -84,7 +86,7 @@ struct ExternalDetection: ViewModifier {
         events.schedule { [weak model] in model?.detect(previewRules: false) }
     }
     private func update() {
-        guard automatic && !asleep else { events.stop(); model.notificationsUnavailable = false; model.cancel(); return }
+        guard automatic && !asleep && externalSelected else { events.stop(); model.notificationsUnavailable = false; model.cancel(); return }
         model.notificationsUnavailable = !events.subscribe()
         requestCheck()
     }
@@ -95,7 +97,7 @@ struct DetectionPreference: View {
     var body: some View {
         Section("网络") {
             Toggle("自动检测 VPN", isOn: $automatic)
-            Text("在打开应用和网络变化时只读检查本机网络。不会自动开启分流。").foregroundStyle(.secondary)
+            Text("使用已有 VPN 时，在打开应用和网络变化时只读检测。不会自动开启分流。").foregroundStyle(.secondary)
         }
     }
 }

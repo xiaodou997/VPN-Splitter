@@ -14,12 +14,13 @@ final class ExternalProfilesModel: ObservableObject {
     @Published var batchText = ""
     private var store: ExternalProfileStore?
     private var operation: Task<Void, Never>?
+    var mode: SplitRuleMode { store?.wireGuardDraftID == nil ? .external : .wireGuard }
     var hasUnsavedChanges: Bool { editor.isDirty || !batchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     /// Read-only overview preview input: literal IPv4 rules only; domain rows resolve in the Helper.
-    var enabledRules: String { (try? editor.draft?.validated().routePreviewRulesText()) ?? "" }
+    var enabledRules: String { mode == .external ? (try? editor.draft?.validated().routePreviewRulesText()) ?? "" : "" }
     var hasEnabledFlowRules: Bool { (try? editor.draft?.validated().hasEnabledFlowRules) ?? false }
     var hasRouteUnsupportedRules: Bool { (try? editor.draft?.validated().hasEnabledRouteUnsupportedRules) ?? false }
-    var routeExecutionRules: String { (try? editor.draft?.validated().routeExecutionRulesText()) ?? "" }
+    var routeExecutionRules: String { mode == .external ? (try? editor.draft?.validated().routeExecutionRulesText()) ?? "" : "" }
     var canRouteExecute: Bool { !hasRouteUnsupportedRules && !routeExecutionRules.isEmpty }
     var canSave: Bool { editor.loaded && editor.draft != nil && !editor.mustReload && !busy }
 
@@ -76,6 +77,7 @@ final class ExternalProfilesModel: ObservableObject {
         guard !busy, editor.loaded, !editor.mustReload, !hasUnsavedChanges else {
             throw ExternalProfileError.unsavedChanges
         }
+        try mode.validate(rules)
         var next = editor
         if name != nil || next.draft == nil {
             let base = name ?? "日常使用"
@@ -95,6 +97,7 @@ final class ExternalProfilesModel: ObservableObject {
     }
     func replace(_ id: UUID, with rule: ExternalSavedRule) throws {
         guard !busy, canSave, !hasUnsavedChanges else { throw ExternalProfileError.unsavedChanges }
+        try mode.validate([rule])
         let updated = try rule.validated()
         try editor.edit { profile in
             guard let i = profile.rules.firstIndex(where: { $0.id == id }) else {

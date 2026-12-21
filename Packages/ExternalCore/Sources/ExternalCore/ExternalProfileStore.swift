@@ -11,7 +11,28 @@ import Glibc
 public actor ExternalProfileStore {
     public static let maximumBytes = 262_144
     private let directory: URL
-    public init(directory: URL) { self.directory = directory }
+    // Reuse the private directory, locking, bounds and atomic writer, never
+    // the External document identity. The UUID is generated on .conf import.
+    private struct IncludeDocument: Codable {
+        static let schema = "wireguard-include-drafts-v1"
+        let format: String
+        let connection: UUID
+        let revision: UUID
+        let profiles: [ExternalSavedProfile]
+        let selectedID: UUID?
+    }
+    public nonisolated let wireGuardDraftID: UUID?
+    private let fileName: String
+    public init(directory: URL, wireGuardDraftID: UUID? = nil) {
+        self.directory = directory
+        self.wireGuardDraftID = wireGuardDraftID
+        fileName = wireGuardDraftID.map { "include-" + $0.uuidString + ".json" } ?? "profiles.json"
+    }
+    private func validateScope(_ workspace: ExternalProfileWorkspace) throws {
+        if wireGuardDraftID != nil {
+            for profile in workspace.profiles { try SplitRuleMode.wireGuard.validate(profile.rules) }
+        }
+    }
     public static func applicationStore() throws -> ExternalProfileStore {
         guard getuid() != 0, geteuid() == getuid(),
               let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else {
@@ -21,18 +42,26 @@ public actor ExternalProfileStore {
         return ExternalProfileStore(directory: support.appendingPathComponent("io.github.xiaodou997.VPNSplitter.ExternalProfiles", isDirectory: true))
     }
     public func load() throws -> ExternalProfileWorkspace {
-        try withDirectory { dir in try Self.read(dir) }
+        try withDirectory { dir in try readDocument(dir) }
     }
     public func save(_ candidate: ExternalProfileWorkspace, expectedRevision: UUID?) throws -> ExternalProfileWorkspace {
+        try validateScope(candidate)
         var next = try candidate.validated()
         guard candidate.revision == expectedRevision else { throw ExternalProfileError.staleRevision }
         return try withDirectory { dir in
-            let current = try Self.read(dir)
+            let current = try readDocument(dir)
             guard current.revision == expectedRevision else { throw ExternalProfileError.staleRevision }
             next.revision = UUID()
             let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
             let data: Data
-            do { data = try encoder.encode(next) } catch { throw ExternalProfileError.writeFailed }
+            do {
+                if let connection = wireGuardDraftID, let revision = next.revision {
+                    data = try encoder.encode(IncludeDocument(format: IncludeDocument.schema, connection: connection,
+                        revision: revision, profiles: next.profiles, selectedID: next.selectedID))
+                } else {
+                    data = try encoder.encode(next)
+                }
+            } catch { throw ExternalProfileError.writeFailed }
             guard data.count <= Self.maximumBytes else { throw ExternalProfileError.limitExceeded }
             let name = ".pending-" + UUID().uuidString
             let fd = openat(dir, name, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
@@ -46,12 +75,12 @@ public actor ExternalProfileStore {
             guard fsync(fd) == 0 else { throw ExternalProfileError.writeFailed }
             // Re-read while holding the cooperative lock. No claims of atomic CAS
             // against arbitrary non-cooperating same-user writes outside this store.
-            guard try Self.read(dir) == current else { throw ExternalProfileError.staleRevision }
-            guard renameat(dir, name, dir, "profiles.json") == 0 else { throw ExternalProfileError.writeFailed }
+            guard try readDocument(dir) == current else { throw ExternalProfileError.staleRevision }
+            guard renameat(dir, name, dir, fileName) == 0 else { throw ExternalProfileError.writeFailed }
             renamed = true
             guard fsync(dir) == 0 else { throw ExternalProfileError.saveUncertain }
             do {
-                guard try Self.read(dir) == next else { throw ExternalProfileError.saveUncertain }
+                guard try readDocument(dir) == next else { throw ExternalProfileError.saveUncertain }
             } catch { throw ExternalProfileError.saveUncertain }
             return next
         }
@@ -95,15 +124,15 @@ public actor ExternalProfileStore {
             opened.st_dev == named.st_dev && opened.st_ino == named.st_ino && named.st_nlink == 1 &&
             named.st_mode & mode_t(S_IFMT) == mode_t(S_IFREG)
     }
-    private static func read(_ dir: Int32) throws -> ExternalProfileWorkspace {
-        let fd = openat(dir, "profiles.json", O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC)
+    private func readDocument(_ dir: Int32) throws -> ExternalProfileWorkspace {
+        let fd = openat(dir, fileName, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC)
         if fd < 0 {
             if errno == ENOENT { return ExternalProfileWorkspace() }
             throw ExternalProfileError.unsafeStorage
         }
         defer { close(fd) }
         var info = stat()
-        guard regular(fd), fstat(fd, &info) == 0, info.st_size > 0, info.st_size <= maximumBytes else {
+        guard Self.regular(fd), fstat(fd, &info) == 0, info.st_size > 0, info.st_size <= Self.maximumBytes else {
             throw ExternalProfileError.unsafeStorage
         }
         var bytes = [UInt8](repeating: 0, count: Int(info.st_size) + 1)
@@ -121,11 +150,20 @@ public actor ExternalProfileStore {
             guard n > 0 else { throw ExternalProfileError.readFailed }
             used += n
         }
-        guard used == info.st_size, regular(fd), namedMatches(dir: dir, name: "profiles.json", fd: fd) else {
+        guard used == info.st_size, Self.regular(fd), Self.namedMatches(dir: dir, name: fileName, fd: fd) else {
             throw ExternalProfileError.readFailed
         }
         do {
-            return try JSONDecoder().decode(ExternalProfileWorkspace.self, from: Data(bytes.prefix(used))).validated(persisted: true)
+            let data = Data(bytes.prefix(used))
+            if let id = wireGuardDraftID {
+                let doc = try JSONDecoder().decode(IncludeDocument.self, from: data)
+                guard doc.format == IncludeDocument.schema else { throw ExternalProfileError.unsupportedVersion }
+                guard doc.connection == id else { throw ExternalProfileError.invalidDocument }
+                let value = ExternalProfileWorkspace(revision: doc.revision, profiles: doc.profiles, selectedID: doc.selectedID)
+                try validateScope(value)
+                return try value.validated(persisted: true)
+            }
+            return try JSONDecoder().decode(ExternalProfileWorkspace.self, from: data).validated(persisted: true)
         } catch let failure as ExternalProfileError { throw failure }
         catch { throw ExternalProfileError.invalidDocument }
     }

@@ -13,6 +13,7 @@ let package = Package(
             linkerSettings: [.linkedFramework("SystemConfiguration", .when(platforms: [.macOS]))]),
         .executableTarget(name: "ExternalPreview", dependencies: ["ExternalCore", "PolicyCore", "ExternalControl", "ExternalFlowWire", "AppCore", "ProviderConfiguration"],
             linkerSettings: [.linkedFramework("SystemConfiguration", .when(platforms: [.macOS]))]),
+        .testTarget(name: "ExternalPreviewTests", dependencies: ["ExternalPreview", "ExternalCore", "AppCore"]),
         .testTarget(name: "ExternalCoreTests", dependencies: ["ExternalCore", "PolicyCore"])
     ], swiftLanguageModes: [.v6]
 )
