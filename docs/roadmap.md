@@ -1,8 +1,12 @@
 # v0.1 开发路线图与任务拆分
 
-更新：2026-10-18 / External MVP 关闭与 WG 真机闭环推进：GUI 幻影小窗修复（defaultSize+唤醒 frame 自愈+禁用 frame 恢复，真机验证待做）、EX-FLOW-04 前置分桶计数 [ADR-EX-FLOW-04](adr/ADR-EX-FLOW-04-hostname-bucketing.md) 已立、churn 采样工具入库、[真机运行手册](external-mvp-closure-runbook.md) 落地、WG 签名构建链已通（go1.27.1 本地 SDK + Signing.local.xcconfig=team V6M88BQG7C + development profile 已拉取，`provider-build --sign` PASS；剩余：安装/批准扩展与真实隧道测试）。同日早前：新增 EX-RULE-02 GEOIP 归属规则规划（ADR-EX-RULE-02，Proposed，未实现）。此前 2026-10-15 / EX-INT-09 VPN 隔离守卫真机断开/重连自动隔离闭环通过；EX-INT-03B 协议 v2 真机 XPC 往返与受控 route-trial 闭环通过；FLOW-02 TCP DIRECT relay 数据面真机样本通过。按用户重新确认的业务优先级，**External 第三方 VPN 分流成为当前主线，OpenVPN 降为后续 Backlog，WireGuard 保留已有基本链路成果、暂不抢 External 主线**。排队调整见 [ADR-EX-INT-01](adr/ADR-EX-INT-01-external-first.md)，不修改 S0–S5 验收标准或 v0.1 能力范围。
-
 ## 当前交付与下一步
+
+2026-12-21 · S4-04 [产品统一与整合实施计划](product-integration-plan.md)已完成现状盘点。接下来先验证主程序与 Helper、Packet Tunnel 的签名兼容性，同步在新版窗口按连接方式区分规则方向。保留 External 优先顺序和现有试用入口。统一包、WireGuard 真实出口和按应用公网直连均待验收。[ADR-020](adr/ADR-020-unified-product-host.md) 仍为提案。
+
+### 历史进度与证据
+
+更新：2026-10-18 / External MVP 关闭与 WG 真机闭环推进：GUI 幻影小窗修复（defaultSize+唤醒 frame 自愈+禁用 frame 恢复，真机验证待做）、EX-FLOW-04 前置分桶计数 [ADR-EX-FLOW-04](adr/ADR-EX-FLOW-04-hostname-bucketing.md) 已立、churn 采样工具入库、[真机运行手册](external-mvp-closure-runbook.md) 落地、WG 签名构建链已通（go1.27.1 本地 SDK + Signing.local.xcconfig=team V6M88BQG7C + development profile 已拉取，`provider-build --sign` PASS；剩余：安装/批准扩展与真实隧道测试）。同日早前：新增 EX-RULE-02 GEOIP 归属规则规划（ADR-EX-RULE-02，Proposed，未实现）。此前 2026-10-15 / EX-INT-09 VPN 隔离守卫真机断开/重连自动隔离闭环通过；EX-INT-03B 协议 v2 真机 XPC 往返与受控 route-trial 闭环通过；FLOW-02 TCP DIRECT relay 数据面真机样本通过。按用户重新确认的业务优先级，**External 第三方 VPN 分流成为当前主线，OpenVPN 降为后续 Backlog，WireGuard 保留已有基本链路成果、暂不抢 External 主线**。排队调整见 [ADR-EX-INT-01](adr/ADR-EX-INT-01-external-first.md)，不修改 S0–S5 验收标准或 v0.1 能力范围。
 
 2026-12-18 · S4-04 产品试用从签名控制版进入。WireGuard 签名构建明确标注「WireGuard 联调」。下一阶段先让同一主窗口按连接方式显示可执行的规则和启停状态，再验证如何由同一个安装包承载经验证的运行组件。常规应用规则的执行仍以同一目的地的应用对照、真实出口及停止恢复为验收依据。见[试用入口](evidence/ex-ui-01-consumer-window.md#给试用者)。
 
