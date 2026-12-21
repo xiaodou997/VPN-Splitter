@@ -162,6 +162,7 @@ struct ExternalConnections: View {
     @ObservedObject var model: ExternalModel
     @ObservedObject var connections: ConnectionSelection
     let locked: Bool
+    let trial: Bool
     let showRules: () -> Void
     @State private var saved: [ProfileDraft] = []
     @State private var pending: ProfileDraft?
@@ -201,7 +202,7 @@ struct ExternalConnections: View {
                     Button("导入配置…", systemImage: "square.and.arrow.down") { choose() }
                         .disabled(busy || locked).buttonStyle(.bordered)
                 }
-                Text("默认直连，选中的 IPv4 目标计划走 WireGuard。目前可保存规则和检查范围，暂不连接。请保留原始 .conf 文件。")
+                Text(trial ? "默认直连，选中的 IPv4 目标走 WireGuard。导入只保存结构，正式保存时需再次选择原始配置。" : "默认直连，选中的 IPv4 目标计划走 WireGuard。目前可保存规则和检查范围，暂不连接。请保留原始 .conf 文件。")
                     .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 if let error { SplitNotice(text: error, warning: true) }
                 ForEach(saved) { draft in

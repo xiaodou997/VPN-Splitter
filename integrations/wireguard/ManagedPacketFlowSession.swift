@@ -50,7 +50,15 @@ private final class FlowEngineWorker: @unchecked Sendable {
                 backend = try SplitterPacketFlowBackend.start(provider: provider, configuration: configuration,
                     mtu: mtu, isCurrent: { [epoch] in epoch.current() != nil }, failure: { [failure] _ in failure() })
                 reply(.success(()))
+                watchHandshake()
             } catch { reply(.failure(.backendStart)) }
+        }
+    }
+    private func watchHandshake() {
+        queue.asyncAfter(deadline: .now() + 2) { [weak self] in
+            guard let self, self.epoch.current() != nil, let backend = self.backend else { return }
+            if backend.hasHandshake() { self.epoch.authorization.recordHandshake() }
+            else { self.watchHandshake() }
         }
     }
     func stop(_ reply: @escaping @Sendable () -> Void) {

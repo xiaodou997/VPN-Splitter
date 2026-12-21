@@ -69,7 +69,7 @@ final class ManagedSelectionTransaction {
     }
 
     @discardableResult
-    func save(_ material: ManagedCredentialMaterial) async throws -> ManagedCredentialHandle {
+    func save(_ material: ManagedCredentialMaterial, binding: (draft: UUID, revision: UUID)? = nil) async throws -> ManagedCredentialHandle {
         guard !busy else { throw ManagedTransferError.busy }
         guard loaded, !publicationUnconfirmed else { throw ManagedTransferError.selectionMissing }
         busy = true; defer { busy = false }
@@ -83,8 +83,8 @@ final class ManagedSelectionTransaction {
             try check(mark)
             guard (previous?.profile.generation ?? 0) < UInt64.max else { throw ManagedTransferError.capacity }
             let profile = try ManagedProfileDescriptor(
-                profileID: previous?.profile.profileID ?? UUID(), credentialID: UUID(),
-                policyRevision: UUID(), generation: (previous?.profile.generation ?? 0) + 1)
+                profileID: binding?.draft ?? previous?.profile.profileID ?? UUID(), credentialID: UUID(),
+                policyRevision: binding?.revision ?? UUID(), generation: (previous?.profile.generation ?? 0) + 1)
             let candidate = try await vault.prepare(profile: profile, material: material)
             prepared = candidate
             try check(mark)

@@ -61,6 +61,7 @@ public final class SplitterPacketFlowBackend: @unchecked Sendable,
 
     /// Ends protocol and packet work only. NOT evidence of NE settings/DNS restoration.
     /// Go shutdown may block; call off MainActor and retain until it settles.
+    public func hasHandshake() -> Bool { pump.hasHandshake() }
     public func stop() { pump.close() }
     deinit { pump.close() }
     public var description: String { "SplitterPacketFlowBackend(<redacted>)" }
@@ -97,6 +98,10 @@ private final class PacketPump: @unchecked Sendable {
         guard current() else { fail(.stale); return nil }
         lock.lock(); defer { lock.unlock() }
         return handle
+    }
+    func hasHandshake() -> Bool {
+        guard let id = active(), wgPacketFlowHandshake(id) == 1 else { return false }
+        return active() == id
     }
     private func readNext() {
         guard let expected = active() else { return }

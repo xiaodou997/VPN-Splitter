@@ -8,6 +8,7 @@ import Darwin
 // file path, shell command, Keychain lookup method, or serialized listener endpoint.
 @objc protocol ManagedCredentialXPC {
     func hello(reply: @escaping @Sendable (Data?, String?) -> Void)
+    func handshake(reply: @escaping @Sendable (Data?, String?) -> Void)
     func stage(_ envelope: Data, reply: @escaping @Sendable (Data?, String?) -> Void)
 }
 
@@ -32,7 +33,13 @@ struct ManagedNativeIdentity: Sendable {
               bundle.bundleURL.pathExtension == (provider ? "systemextension" : "app") else {
             throw ManagedTransferError.invalidIdentity
         }
-        let peers = try ManagedPeerRequirement(appID: app, providerID: ext, teamID: team)
+        let marker = bundle.object(forInfoDictionaryKey: "VPNUnifiedHost")
+        let trial = bundle.object(forInfoDictionaryKey: "VPNUnifiedTrial") as? Bool
+        guard (marker == nil && trial == nil) ||
+                (trial != nil && marker as? String == (trial == true ? "P2Trial" : "P2Review")) else {
+            throw ManagedTransferError.invalidIdentity
+        }
+        let peers = try ManagedPeerRequirement(appID: app, providerID: ext, teamID: team, unifiedTrial: trial)
         // Validate syntax before passing to NSXPC setters (malformed strings raise ObjC exceptions).
         for role in [false, true] { _ = try requirement(peers.requirement(provider: role)) }
         var code: SecCode?
@@ -96,6 +103,14 @@ private final class ManagedXPCExport: NSObject, ManagedCredentialXPC, @unchecked
                 guard alive.isLive() else { broker.close(id); throw ManagedTransferError.connectionClosed }
                 reply(Data("staged-v1".utf8), nil)
             } catch { broker.close(id); reply(nil, Self.code(error)) }
+        }
+    }
+    func handshake(reply: @escaping @Sendable (Data?, String?) -> Void) {
+        Task { @MainActor in
+            guard alive.isLive(), let observed = try? broker.handshake(connection: id) else {
+                reply(nil, ManagedTransferError.connectionClosed.rawValue); return
+            }
+            reply(Data([observed ? 1 : 0]), nil)
         }
     }
     private static func code(_ error: Error) -> String {
@@ -243,6 +258,11 @@ final class ManagedXPCClient {
         let challenge = try ManagedDeliveryChallenge(data: data)
         guard challenge.ownerUID == ownerUID else { close(); throw ManagedTransferError.invalidIdentity }
         return challenge
+    }
+    func handshake() async throws -> Bool {
+        let data = try await call { proxy, done in proxy.handshake(reply: done) }
+        guard data == Data([0]) || data == Data([1]) else { throw ManagedTransferError.invalidMessage }
+        return data.first == 1
     }
     func stage(_ envelope: ManagedDeliveryEnvelope) async throws {
         let bytes = try envelope.encodedForAuthenticatedXPC()

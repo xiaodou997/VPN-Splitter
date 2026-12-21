@@ -2,6 +2,8 @@
 
 ## 当前交付与下一步
 
+2026-12-21 · S4-04 [P2 统一运行候选](evidence/s4-04-unified-runtime.md)已将 P1 窗口、WireGuard Packet Tunnel 和认证 Helper 编入同一个内部候选包。开发签名、静态身份核查及离线回归已通过。用户选择暂不改系统，P2.3 的安装授权、真实出口和停止恢复未执行。构建号 4 继续用于试用，应用规则仍仅保存。
+
 2026-12-21 · S4-04 P0/P1 [统一规则窗口及打包核查](evidence/s4-04-unified-rules.md)。控制版构建号 4 继续作为唯一试用入口。已能在一个窗口选择已有 VPN 或 WireGuard 草稿，分别编辑、保存和交换规则。应用只保存，WireGuard 只做离线范围检查。下一步按 P2 验证候选身份、旧版隔离及单会话控制。统一签名宿主、VPN 实际出口和恢复均未验收。
 
 2026-12-21 · S4-04 [产品统一与整合实施计划](product-integration-plan.md)已完成现状盘点。接下来先验证主程序与 Helper、Packet Tunnel 的签名兼容性，同步在新版窗口按连接方式区分规则方向。保留 External 优先顺序和现有试用入口。统一包、WireGuard 真实出口和按应用公网直连均待验收。[ADR-020](adr/ADR-020-unified-product-host.md) 仍为提案。

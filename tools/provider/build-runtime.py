@@ -33,7 +33,11 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--fetch", action="store_true")
     parser.add_argument("--sign", action="store_true")
+    parser.add_argument("--unified", action="store_true", help="Internal single-window integration build")
+    parser.add_argument("--route-trial", action="store_true", help="Enable both user-confirmed trials in a signed unified build")
     args = parser.parse_args(); run = None
+    if args.route_trial and not (args.unified and args.sign):
+        parser.error("--route-trial requires --unified --sign")
     try:
         lock = json.loads(engine.LOCK_PATH.read_text())
         env = engine.clean_environment(); commands = engine.Commands(env)
@@ -49,7 +53,10 @@ def main() -> int:
             commands = engine.Commands(env, run / "build.log")
             candidate = engine.build(commands, lock, tools, output, run, args.fetch, packet_flow=True)
             (run / "engine-result.json").write_text(json.dumps(candidate, indent=2) + "\n")
-            project = generate(ROOT, run)
+            if args.unified:
+                from unified import build_helper, verify_components
+                build_helper(ROOT, run, commands, args.sign, args.route_trial)
+            project = generate(ROOT, run, unified=args.unified, trial=args.route_trial)
             arguments = ["/usr/bin/xcodebuild", "-project", str(project), "-target", "VPN-Splitter",
                 "-configuration", "Release", "-sdk", "macosx", "ARCHS=arm64", "ONLY_ACTIVE_ARCH=NO",
                 "SYMROOT=" + str(run / "Products"), "OBJROOT=" + str(run / "Intermediates"),
@@ -78,6 +85,10 @@ def main() -> int:
                 signed_build=args.sign, signature_acceptance="NOT_RUN", execution="NOT_RUN",
                 network_settings="NOT_APPLIED", extension_activation="NOT_REQUESTED", sources=before,
                 extension_sha256=hashlib.sha256(binary.read_bytes()).hexdigest())
+            if args.unified:
+                digest = verify_components(ROOT, app, extensions[0], commands, args.sign, args.route_trial)
+                result.update(unified=True, trial=args.route_trial, helper_sha256=digest)
+                print("unified=INTERNAL_CANDIDATE\nhelper_registration=NOT_REQUESTED")
             (run / "result.json").write_text(json.dumps(result, indent=2) + "\n")
             print("schema=provider-runtime-build-v1\nprovider_compile_link=PASS\nartifact_execution=NOT_RUN\nnetwork_settings=NOT_APPLIED\nextension_activation=NOT_REQUESTED")
             print("App: " + str(app)); print("Local results: " + str(run))

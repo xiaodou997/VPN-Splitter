@@ -1,10 +1,10 @@
 # VPN-Splitter 产品统一与整合实施计划
 
-2026-12-21 · S4-04 · 源码基线 `main@3a6c8cd` · **P1 规则窗口已接入，运行组件待整合**
+2026-12-21 · S4-04 · 源码基线 `main@3a6c8cd` · **P2 运行候选已构建，现场验收待执行**
 
 **交付目标是一个持续升级的 `VPN-Splitter.app`。** 打开后始终进入新版分流窗口。切换第三方 VPN 与 WireGuard 时，窗口、规则编辑方式、状态和恢复入口保持一致。用户不需要判断该打开哪个测试工程。
 
-当前试用从[构建号 4 的签名控制版](evidence/s4-04-unified-rules.md)进入。统一运行版尚未构建。下文 P0～P4 是 S4-04 的工作安排，原 [S0～S5 验收要求](roadmap.md)继续生效。优先保住第三方 VPN 的可用路径，随后接入 WireGuard。OpenVPN 留在 Backlog。
+当前试用从[构建号 4 的签名控制版](evidence/s4-04-unified-rules.md)进入。[统一运行候选](evidence/s4-04-unified-runtime.md)仅供集成验证。下文 P0～P4 是 S4-04 的工作安排，原 [S0～S5 验收要求](roadmap.md)继续生效。优先保住第三方 VPN 的可用路径，随后接入 WireGuard。OpenVPN 留在 Backlog。
 
 | 里程碑 | 用户能验证什么 | 前置条件 |
 | --- | --- | --- |
@@ -55,6 +55,8 @@
 **通过条件**　用合成配置在同一窗口完成「选应用 → 保存 → 切 WireGuard → 添加 IPv4 目标 → 检查范围 → 选应用并保存 → 切回 → 重开」。两个方案的内容和方向保持正确，应用项均可找回且显示停用。全程不申请 Helper 或扩展授权，不写网络设置、不访问真实凭据。P1 可验收界面，不标记 WireGuard 可连接。
 
 ### P2　将两种运行方式放进同一个 App
+
+P2.1、P2.2 已提交候选实现。单一主窗口、互斥检查、配置绑定、握手信号和恢复摘要已完成构建与离线回归。下列勾选项保留到系统批准、运行时身份与流量验证完成，详见[本批证据](evidence/s4-04-unified-runtime.md)。
 
 - [ ] **P2.1**　在 P0.2 的候选包内接入单一会话控制。保留 External 的只读检测、授权、预检、二次确认、心跳、停止与恢复。核对[自动检测中的固定应用标识](../Packages/ExternalCore/Sources/ExternalPreview/ExternalDetection.swift)。先以合成输入验证状态，再按 ADR-020 验证真实身份和旧版拒绝，确定产品身份后才开放写入。
 - [ ] **P2.2**　从同一窗口调用 `ManagedAppWorkflow`。依次核对已保存版本、重新选择所需原始配置、检查目标、明确授权保存、交付检查、确认连接。复用[正式材料校验](../Packages/ProviderConfiguration/Sources/ProviderConfiguration/ManagedWireGuardInput.swift)和[运行会话](adr/ADR-WG-INT-10-provider-runtime.md)。补齐重开后的真实状态读取、握手证据与停止后的独立路由和 DNS 核查。

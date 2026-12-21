@@ -54,3 +54,5 @@ func bridgeSettings(s *C.char) (string, bool) {
 	return C.GoStringN(s, C.int(n)), true
 }
 func main() {}
+
+func (r *fixtureRegistry) get(_ int32) (string, bool) { return "", false }

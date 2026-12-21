@@ -2,18 +2,30 @@
 import Foundation
 
 public enum ExternalControlIdentity {
-    // Separate from old ad-hoc ExternalPreview and all Managed/WireGuard identities.
-    public static let app = "io.github.xiaodou997.VPNSplitter.ExternalControl"
-    public static let helper = "io.github.xiaodou997.VPNSplitter.ExternalHelper"
-    // v2: sequence-numbered protocol. A same-name generation drift is answered with
-    // protocolMismatch; the service name itself moves so v1 daemons never mix.
-    public static let service = helper + ".v2"
+    // A product daemon is compiled for one peer family only. Both generations
+    // occupy the same launchd slot, so an old registration must be retired first.
+    #if VPN_UNIFIED_HELPER
+    public static let unified = true
+    #if EXTERNAL_HELPER_ROUTE_TRIAL
+    private static let marker = "P2Trial"
+    #else
+    private static let marker = "P2Review"
+    #endif
+    #else
+    private static let marker = Bundle.main.object(forInfoDictionaryKey: "VPNUnifiedTrial") as? Bool == true ? "P2Trial" : "P2Review"
+    public static let unified = Bundle.main.bundleIdentifier == "io.github.xiaodou997.VPNSplitter" &&
+        Bundle.main.object(forInfoDictionaryKey: "VPNUnifiedHost") as? String == marker
+    #endif
+    public static let app = unified ? "io.github.xiaodou997.VPNSplitter" : "io.github.xiaodou997.VPNSplitter.ExternalControl"
+    public static let helper = unified ? "io.github.xiaodou997.VPNSplitter.UnifiedHelper" : "io.github.xiaodou997.VPNSplitter.ExternalHelper"
+    public static let service = "io.github.xiaodou997.VPNSplitter.ExternalHelper.v2"
     public static let plist = service + ".plist"
     public static func requirement(team: String, helper: Bool) throws -> String {
         guard team.utf8.count == 10, team.utf8.allSatisfy({ (65...90).contains($0) || (48...57).contains($0) }) else {
             throw ExternalControlError.authentication
         }
         var value = "anchor apple generic and identifier \"\(helper ? Self.helper : app)\" and certificate leaf[subject.OU] = \"\(team)\""
+        if unified && !helper { value += " and info[VPNUnifiedHost] = \"\(marker)\"" }
         for entitlement in ["com.apple.security.get-task-allow", "com.apple.security.cs.disable-library-validation",
                             "com.apple.security.cs.allow-dyld-environment-variables", "com.apple.security.cs.allow-unsigned-executable-memory"] {
             value += " and ! (entitlement[\"\(entitlement)\"] exists)"

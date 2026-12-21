@@ -216,7 +216,7 @@ public enum ManagedWireGuardInput {
         catch { throw ManagedWireGuardInputError.policy }
     }
 
-    private static func decodePolicy(_ data: Data) throws -> IPv4Policy {
+    static func decodePolicy(_ data: Data) throws -> IPv4Policy {
         do {
             var format = PropertyListSerialization.PropertyListFormat.binary
             guard let fields = try PropertyListSerialization.propertyList(from: data, options: [], format: &format) as? [String: Any],

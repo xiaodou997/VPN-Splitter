@@ -45,6 +45,23 @@ final class ManagedWireGuardInputTests: XCTestCase {
         }
     }
 
+    func testPublishedDraftBindsMetadataPolicyAndRevision() throws {
+        let input = try prepare()
+        let draft = UUID(), revision = UUID()
+        let binding = try ManagedDraftBinding(draft: draft, revision: revision, metadata: input.metadata,
+                                              targets: "10.20.1.0/24")
+        try binding.check(input)
+        XCTAssertThrowsError(try binding.check(prepare(rules: "10.20.2.0/24")))
+        XCTAssertThrowsError(try binding.check(prepare(source(endpoint: "198.51.100.10:51820"))))
+        XCTAssertFalse(binding.matches(nil))
+        XCTAssertTrue(binding.matches(try ManagedProfileDescriptor(profileID: draft, credentialID: UUID(),
+                                                                    policyRevision: revision, generation: 1)))
+        XCTAssertFalse(binding.matches(try ManagedProfileDescriptor(profileID: draft, credentialID: UUID(),
+                                                                     policyRevision: UUID(), generation: 1)))
+        XCTAssertFalse(binding.matches(try ManagedProfileDescriptor(profileID: UUID(), credentialID: UUID(),
+                                                                     policyRevision: revision, generation: 1)))
+    }
+
     func testDraftReviewUsesFormalConstraintsAndNeverWidensHostBits() throws {
         let metadata = try WireGuardImport.parse(source())
         let count = try ManagedWireGuardInput.reviewDraft(metadata, targets: "10.20.1.0/24\n10.20.1.4\n10.20.2.7")

@@ -56,7 +56,11 @@ HARNESS = r'''
         let helper = ExternalHelperModel()
         check(fixture.opened == 0 && fixture.sent == 0)
         let scenario = CommandLine.arguments[1]
-        if scenario == "probe" {
+        if scenario == "other-active" {
+            helper.verifyOtherSession = { throw ExternalControlError.busy }
+            helper.prepare(profiles); try await wait { !helper.busy }
+            check(fixture.opened == 0 && fixture.sent == 0)
+        } else if scenario == "probe" {
             helper.probeTransport(); try await wait { !helper.busy }
             check(fixture.opened == 1 && fixture.sent == 2)
             check(helper.response?.result.state == .idle)
@@ -102,6 +106,10 @@ HARNESS = r'''
                 check(helper.response?.result.code == "noRecovery" && !helper.cleanupUnconfirmed)
                 helper.prepare(profiles); try await wait { !helper.busy }
                 check(helper.response?.result.state == .prepared)
+            case "other-during-confirm":
+                helper.verifyOtherSession = { throw ExternalControlError.busy }
+                helper.apply(profiles); try await wait { !helper.busy }
+                check(fixture.sent == 2 && !helper.canApply && !helper.cleanupUnconfirmed)
             case "apply-stop":
                 helper.apply(profiles); try await wait { !helper.busy }
                 check(helper.response?.result.state == .active && helper.cleanupUnconfirmed)
@@ -156,7 +164,7 @@ class HelperPanelTests(unittest.TestCase):
             compiled = subprocess.run(['swiftc', '-swift-version', '6', '-strict-concurrency=complete', '-warnings-as-errors',
                 optimization, '-parse-as-library', str(file), '-o', str(binary)], capture_output=True, text=True, timeout=60)
             self.assertEqual(compiled.returncode, 0, compiled.stdout + compiled.stderr)
-            for scenario in ['probe', 'prepare-refused', 'sleep-audit', 'audit-idle', 'audit-disconnected', 'dirty', 'wireguard', 'apply-stop', 'disk-changed', 'cancel-pending', 'edit-invalidates', 'recovery']:
+            for scenario in ['other-active', 'other-during-confirm', 'probe', 'prepare-refused', 'sleep-audit', 'audit-idle', 'audit-disconnected', 'dirty', 'wireguard', 'apply-stop', 'disk-changed', 'cancel-pending', 'edit-invalidates', 'recovery']:
                 with self.subTest(scenario=scenario):
                     run = subprocess.run([str(binary), scenario], capture_output=True, text=True, timeout=10)
                     self.assertEqual(run.returncode, 0, run.stdout + run.stderr)

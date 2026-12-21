@@ -112,7 +112,7 @@ struct ExternalProfilesPanel: View {
             }
             HStack {
                 Image(systemName: locked ? "lock" : "arrow.triangle.branch")
-                Text(locked ? (managed ? "正在核对配置与规则" : "关闭分流后可以修改规则") : managed ? "计划默认直连，选中目标走 WireGuard" : "默认沿用原 VPN，选中目标直连")
+                Text(locked ? (managed ? "操作期间规则已锁定" : "关闭分流后可以修改规则") : managed ? "计划默认直连，选中目标走 WireGuard" : "默认沿用原 VPN，选中目标直连")
                 Spacer()
                 if profiles.busy { ProgressView().controlSize(.small) }
                 else if !profiles.hasUnsavedChanges && !filtered.isEmpty {

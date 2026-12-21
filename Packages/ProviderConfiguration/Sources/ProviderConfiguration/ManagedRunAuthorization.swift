@@ -11,6 +11,15 @@ public final class ManagedRunAuthorization: @unchecked Sendable,
     CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
     private let lock = NSLock()
     private var valid = true
+    private var observed = false
+    public func recordHandshake() {
+        lock.lock(); defer { lock.unlock() }
+        if valid { observed = true }
+    }
+    var handshakeObserved: Bool {
+        lock.lock(); defer { lock.unlock() }
+        return valid && observed
+    }
     private let connectionIsLive: @Sendable () -> Bool
     init(connectionIsLive: @escaping @Sendable () -> Bool) { self.connectionIsLive = connectionIsLive }
     public func isCurrent() -> Bool {

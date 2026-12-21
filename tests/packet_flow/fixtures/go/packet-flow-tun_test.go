@@ -100,3 +100,15 @@ func TestFlowTUNNoPartialWriteOnBadPacket(t *testing.T) {
 		t.Fatal("bad output queued")
 	}
 }
+
+func TestSinglePeerHandshake(t *testing.T) {
+	const field = "last_handshake_time_sec="
+	for _, input := range []string{"", "not_" + field + "7", field + "0", field + "-3", field + "bad", field + "9\n" + field + "8"} {
+		if singlePeerHandshake(input) {
+			t.Fatal("invalid or ambiguous handshake")
+		}
+	}
+	if !singlePeerHandshake("other=synthetic\n" + field + "123\nrx_bytes=456\n") {
+		t.Fatal("missing single observed handshake")
+	}
+}

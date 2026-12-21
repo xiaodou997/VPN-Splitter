@@ -5,6 +5,8 @@ package main
 import "C"
 
 import (
+	"strconv"
+	"strings"
 	"sync"
 	"unsafe"
 
@@ -110,4 +112,33 @@ func wgWritePacketFlow(handle int32, buffer *C.uint8_t, length int32) int32 {
 		return -1
 	}
 	return length
+}
+
+// Only the observation bit crosses the ABI. The internal configuration may
+// contain sensitive values and must never be returned to Swift or logged.
+func singlePeerHandshake(settings string) bool {
+	const key = "last_handshake_time_sec="
+	var seen bool
+	for len(settings) > 0 {
+		var line string
+		line, settings, _ = strings.Cut(settings, "\n")
+		if raw, found := strings.CutPrefix(line, key); found {
+			value, err := strconv.ParseUint(raw, 10, 63)
+			if seen || err != nil || value == 0 {
+				return false
+			}
+			seen = true
+		}
+	}
+	return seen
+}
+
+//export wgPacketFlowHandshake
+func wgPacketFlowHandshake(handle int32) int32 {
+	if findPacketFlow(handle) != nil {
+		if settings, ok := engines.get(handle); ok && singlePeerHandshake(settings) {
+			return 1
+		}
+	}
+	return 0
 }

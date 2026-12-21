@@ -85,6 +85,7 @@ struct ExternalPreviewApp: App {
     @StateObject private var model: ExternalModel
     @StateObject private var profiles: ExternalProfilesModel
     @StateObject private var connections: ConnectionSelection
+    @StateObject private var tunnel: UnifiedTunnel
     @StateObject private var helper: ExternalHelperModel
     @StateObject private var flowBridge: ExternalFlowBridgeModel
     @StateObject private var watchdog: ExternalWatchdogModel
@@ -95,6 +96,14 @@ struct ExternalPreviewApp: App {
         let modes = ConnectionSelection()
         _connections = StateObject(wrappedValue: modes)
         let control = ExternalHelperModel()
+        let managed = UnifiedTunnel()
+        _tunnel = StateObject(wrappedValue: managed)
+        if managed.integrated {
+            control.verifyOtherSession = { [weak managed] in
+                guard let managed else { throw UnifiedFailure.disabled }
+                try await managed.verifyExternal()
+            }
+        }
         let flow = ExternalFlowBridgeModel()
         let monitor = ExternalWatchdogModel()
         _model = StateObject(wrappedValue: network)
@@ -102,7 +111,11 @@ struct ExternalPreviewApp: App {
         _helper = StateObject(wrappedValue: control)
         _flowBridge = StateObject(wrappedValue: flow)
         _watchdog = StateObject(wrappedValue: monitor)
-        ExternalTerminationDelegate.shouldTerminate = { [weak network, weak documents, weak control, weak modes] in
+        ExternalTerminationDelegate.shouldTerminate = { [weak network, weak documents, weak control, weak modes, weak managed] in
+            if managed?.submitted == true || managed?.working == true {
+                managed?.stop()
+                return false
+            }
             guard modes?.busy != true, modes?.selected?.rules.confirmDiscard() != false,
                   documents?.confirmDiscard() != false, control?.confirmQuit() != false else { return false }
             network?.cancel(); return true
@@ -112,13 +125,13 @@ struct ExternalPreviewApp: App {
 
     var body: some Scene {
         WindowGroup("VPN Splitter") {
-            ExternalRootView(model: model, profiles: profiles, connections: connections, helper: helper,
+            ExternalRootView(model: model, profiles: profiles, connections: connections, tunnel: tunnel, helper: helper,
                              flowBridge: flowBridge, watchdog: watchdog, selection: $section)
                 .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.willSleepNotification)) { _ in
-                    model.cancel(); helper.invalidate(); watchdog.stop()
+                    tunnel.stop(); model.cancel(); helper.invalidate(); watchdog.stop()
                 }
                 .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didWakeNotification)) { _ in
-                    model.cancel(); helper.invalidate(); watchdog.stop()
+                    tunnel.stop(); model.cancel(); helper.invalidate(); watchdog.stop()
                     healDegeneratedWindows()
                 }
         }
@@ -138,12 +151,12 @@ struct ExternalPreviewApp: App {
             CommandMenu("规则") {
                 Button("新建方案") { section = .rules; current.newProfile() }
                     .keyboardShortcut("n", modifiers: [.command, .shift])
-                    .disabled(helper.locksRules || connections.busy || current.busy)
+                    .disabled(tunnel.locked || helper.locksRules || connections.busy || current.busy)
                 Button("保存方案") { current.save() }
                     .keyboardShortcut("s", modifiers: .command)
-                    .disabled(helper.locksRules || connections.busy || !current.canSave)
+                    .disabled(tunnel.locked || helper.locksRules || connections.busy || !current.canSave)
                 Button("重新载入方案") { current.reload() }
-                    .disabled(helper.locksRules || connections.busy || current.busy)
+                    .disabled(tunnel.locked || helper.locksRules || connections.busy || current.busy)
             }
             CommandMenu("分流") {
                 Button("检测当前网络") { section = .diagnostics; model.detect(previewRules: false) }
@@ -156,7 +169,7 @@ struct ExternalPreviewApp: App {
                 if connections.managed {
                     Button("检查 WireGuard 分流范围") { section = .rules; connections.review() }
                         .keyboardShortcut("p", modifiers: [.command, .shift])
-                        .disabled(!connections.canReview || helper.locksRules)
+                        .disabled(tunnel.locked || !connections.canReview || helper.locksRules)
                 } else {
                     Button("预览 IPv4 地址和网段") {
                         section = .diagnostics
@@ -168,11 +181,13 @@ struct ExternalPreviewApp: App {
                               profiles.hasUnsavedChanges || profiles.hasRouteUnsupportedRules || profiles.enabledRules.isEmpty)
                 }
                 Divider()
-                Button("关闭分流") { helper.stop() }
+                Button(tunnel.submitted ? "停止 WireGuard" : "关闭分流") {
+                    if tunnel.submitted { tunnel.stop() } else { helper.stop() }
+                }
                     .keyboardShortcut(".", modifiers: .command)
-                    .disabled(!helper.active && !helper.prepared)
+                    .disabled(!helper.active && !helper.prepared && !tunnel.submitted)
                 Button("核查恢复状态") { section = .recovery; helper.auditRecovery() }
-                    .disabled(helper.busy || helper.prepared || helper.active)
+                    .disabled(tunnel.locked || helper.busy || helper.prepared || helper.active)
             }
             CommandGroup(replacing: .appTermination) {
                 Button("退出 VPN-Splitter") { NSApplication.shared.terminate(nil) }
@@ -180,7 +195,7 @@ struct ExternalPreviewApp: App {
             }
         }
         Settings {
-            ExternalSettingsView(helper: helper)
+            ExternalSettingsView(helper: helper).disabled(tunnel.locked || (tunnel.integrated && !tunnel.trial))
         }
     }
 }

@@ -60,6 +60,7 @@ final class SplitterPacketFlowBackend: @unchecked Sendable {
                       failure: @escaping @Sendable (Int) -> Void) throws -> SplitterPacketFlowBackend {
         precondition(isCurrent()); Trace.shared.record("engineStart"); return .init()
     }
+    func hasHandshake() -> Bool { false }
     func stop() { Trace.shared.record("engineStop") }
 }
 struct Profile: Sendable {

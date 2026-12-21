@@ -20,7 +20,7 @@ private final class ManagedSystemPreferences: ManagedPreferenceStore {
     private var submitted: NETunnelProviderManager?
     init(providerID: String, ownerUID: UInt32) { self.providerID = providerID; self.ownerUID = ownerUID }
 
-    func read() async throws -> ManagedCredentialHandle? {
+    private func manager() async throws -> NETunnelProviderManager? {
         guard pendingWrite == nil else { throw ManagedTransferError.publicationUnconfirmed }
         let result: ManagedManagerResult = try await withCheckedThrowingContinuation { continuation in
             let reply = ManagedReply<ManagedManagerResult>(continuation)
@@ -37,7 +37,20 @@ private final class ManagedSystemPreferences: ManagedPreferenceStore {
             ($0.protocolConfiguration as? NETunnelProviderProtocol)?.providerBundleIdentifier == providerID
         }
         guard candidates.count <= 1 else { throw ManagedTransferError.selectionChanged }
-        guard let manager = candidates.first else { cached = nil; cachedHandle = nil; return nil }
+        return candidates.first
+    }
+    func observe() async throws -> ManagedTunnelState {
+        guard let current = try await manager() else { return .idle }
+        switch current.connection.status {
+        case .disconnected: return .idle
+        case .connected: return .connected
+        case .connecting, .reasserting: return .connecting
+        case .disconnecting: return .stopping
+        default: throw ManagedTransferError.unavailable
+        }
+    }
+    func read() async throws -> ManagedCredentialHandle? {
+        guard let manager = try await manager() else { cached = nil; cachedHandle = nil; return nil }
         guard terminal(manager), !manager.isOnDemandEnabled, (manager.onDemandRules ?? []).isEmpty,
               manager.isEnabled,
               let p = manager.protocolConfiguration as? NETunnelProviderProtocol,
@@ -107,6 +120,8 @@ private final class ManagedSystemPreferences: ManagedPreferenceStore {
 @MainActor
 private final class ManagedClientSlot { var client: ManagedXPCClient? }
 
+public enum ManagedTunnelState: Sendable { case idle, connecting, connected, stopping }
+
 /// Formal App entry point used by the new explicit UI actions. Creating this object
 /// checks signed role and takes the user-level writer lease; no Keychain/NE save occurs.
 /// Saving does not activate an extension; delivery check requires separate user consent.
@@ -134,16 +149,26 @@ public final class ManagedAppWorkflow {
         let vault = try ManagedCredentialVault.forContainingApp(expectedBundleIdentifier: identity.peers.appID)
         return ManagedAppWorkflow(identity: identity, lease: lease, vault: vault)
     }
+    public var selectedProfile: ManagedProfileDescriptor? { transaction.selected?.profile }
+    public func observe() async throws -> ManagedTunnelState { try await store.observe() }
+    public var pendingDelivery: Bool { slot.client != nil }
+    public func handshakeObserved() async throws -> Bool {
+        guard let client = slot.client, store.submittedStatus == .connected else { throw ManagedTransferError.connectionClosed }
+        let result = try await client.handshake()
+        guard slot.client === client, store.submittedStatus == .connected else { throw ManagedTransferError.connectionClosed }
+        return result
+    }
     public var selectedGeneration: UInt64? { transaction.selected?.profile.generation }
     public var publicationUnconfirmed: Bool { transaction.publicationUnconfirmed }
     public func refresh() async throws { _ = try await transaction.refresh() }
-    public func save(configuration: Data, policyArchive: Data) async throws {
+    public func save(configuration: Data, policyArchive: Data, binding: ManagedDraftBinding? = nil) async throws {
         // Reject before Keychain preparation or preference publication, not just in UI.
         let checked = try ManagedWireGuardInput.prepare(configuration: configuration, policyArchive: policyArchive)
         let material = try checked.withValidatedSource {
             try ManagedCredentialMaterial(configuration: $0, policyArchive: $1)
         }
-        _ = try await transaction.save(material)
+        try binding?.check(checked)
+        _ = try await transaction.save(material, binding: binding.map { ($0.draft, $0.revision) })
     }
     public var runtimeAvailable: Bool { Bundle.main.object(forInfoDictionaryKey: "VPNPacketFlowRuntime") as? Bool == true }
     public var connectionStateText: String {
@@ -161,7 +186,15 @@ public final class ManagedAppWorkflow {
         guard runtimeAvailable else { throw ManagedTransferError.unavailable }
         return try await deliver(purpose: .run)
     }
-    private func deliver(purpose: ManagedDeliveryPurpose) async throws -> UUID {
+    /// The integrated UI cannot submit a different saved draft or skip the
+    /// final local disk/other-backend check while the OS and XPC calls suspend.
+    public func deliver(_ purpose: ManagedDeliveryPurpose, binding: ManagedDraftBinding,
+                        revalidate: @escaping @MainActor () async throws -> Void) async throws -> UUID {
+        guard runtimeAvailable, binding.matches(selectedProfile) else { throw ManagedTransferError.selectionChanged }
+        return try await deliver(purpose: purpose, binding: binding, revalidate: revalidate)
+    }
+    private func deliver(purpose: ManagedDeliveryPurpose, binding: ManagedDraftBinding? = nil,
+                         revalidate: (@MainActor () async throws -> Void)? = nil) async throws -> UUID {
         let grant = try await transaction.authorizeDelivery()
         let client = ManagedXPCClient(identity: identity)
         slot.client = client
@@ -172,11 +205,13 @@ public final class ManagedAppWorkflow {
             let checked = try loaded.withContents {
                 try ManagedWireGuardInput.prepare(configuration: $0, policyArchive: $1)
             }
+            try binding?.check(checked)
             let material = try checked.withValidatedSource {
                 try ManagedCredentialMaterial(configuration: $0, policyArchive: $1)
             }
             let envelope = try ManagedDeliveryEnvelope(challenge: challenge, grant: grant, material: material, purpose: purpose)
             try await client.stage(envelope)
+            try await revalidate?()
             try await transaction.validateForStart(grant)
             guard slot.client === client else { throw ManagedTransferError.cancelled }
             try store.submit(grant)
@@ -197,11 +232,14 @@ public final class ManagedAppWorkflow {
                         } else if status != .connected && ContinuousClock.now >= deadline { break }
                     }
                 }
-                client?.close(); self?.transaction.finishDelivery(grant)
+                client?.close()
+                if let self, self.slot.client === client { self.slot.client = nil }
+                self?.transaction.finishDelivery(grant)
             }
             return grant.request.attemptID
         } catch {
             transaction.finishDelivery(grant); client.close()
+            if slot.client === client { slot.client = nil }
             if let admission = error as? ManagedWireGuardInputError { throw admission }
             throw (error as? ManagedTransferError ?? .unavailable)
         }

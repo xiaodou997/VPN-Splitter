@@ -12,25 +12,33 @@ struct ExternalRootView: View {
     @ObservedObject var model: ExternalModel
     @ObservedObject var profiles: ExternalProfilesModel
     @ObservedObject var connections: ConnectionSelection
+    @ObservedObject var tunnel: UnifiedTunnel
     @ObservedObject var helper: ExternalHelperModel
     @ObservedObject var flowBridge: ExternalFlowBridgeModel
     @ObservedObject var watchdog: ExternalWatchdogModel
     @Binding var selection: ExternalSidebarSection
     @Environment(\.openSettings) private var openSettings
     @State private var showBlocked = false
+    @State private var showTunnel = false
 
     private var switchLocked: Bool {
-        helper.locksRules || helper.active || profiles.busy || profiles.hasUnsavedChanges || connections.locked
+        tunnel.locked || helper.locksRules || helper.active || profiles.busy || profiles.hasUnsavedChanges || connections.locked
     }
     private var selectedRules: [ExternalSavedRule] { profiles.editor.draft?.enabledRules ?? [] }
     private var title: String {
         if helper.active { return "关闭分流" }
         if helper.prepared { return helper.cleanupUnconfirmed ? "正在开启…" : "请确认规则" }
         if helper.needsRecovery { return "检查恢复状态" }
+        if tunnel.submitted { return "停止 WireGuard" }
+        if tunnel.working || tunnel.activating { return "正在处理…" }
+        if tunnel.recovery { return "核查停止恢复" }
         if helper.busy { return "正在检查…" }
         if connections.busy { return "正在检查…" }
         if let rules = connections.selected?.rules {
             if rules.hasUnsavedChanges { return "完成编辑" }
+            if tunnel.trial && connections.canReview {
+                return tunnel.matches(connections) ? "连接 WireGuard…" : "设置 WireGuard…"
+            }
             return connections.canReview ? "检查分流范围" : "添加 IPv4 目标"
         }
         if !profiles.batchText.isEmpty { return "完成添加" }
@@ -43,6 +51,7 @@ struct ExternalRootView: View {
         if helper.active { return "分流已开启" }
         if helper.needsRecovery { return "上次清理未确认" }
         if helper.prepared { return "正在核对本次变更" }
+        if tunnel.trial && (connections.managed || tunnel.locked) { return tunnel.status }
         if connections.managed { return "WireGuard 草稿 · 未连接" }
         if !ExternalDetection.hasEmbeddedHelper { return "只读预览" }
         if profiles.hasUnsavedChanges { return "有未保存的修改" }
@@ -50,7 +59,9 @@ struct ExternalRootView: View {
     }
     private var disabled: Bool {
         if helper.active || helper.needsRecovery { return helper.busy }
-        if connections.busy { return true }
+        if tunnel.submitted { return false }
+        if connections.busy || tunnel.working || tunnel.activating { return true }
+        if tunnel.recovery { return helper.busy }
         if let rules = connections.selected?.rules {
             return helper.locksRules || rules.busy || rules.editor.mustReload || !rules.editor.loaded
         }
@@ -84,6 +95,9 @@ struct ExternalRootView: View {
         .frame(minWidth: 832, minHeight: 570)
         .background(SplitStyle.paper)
         .tint(SplitStyle.tint)
+        .sheet(isPresented: $showTunnel) {
+            UnifiedTunnelPanel(tunnel: tunnel, connections: connections, helper: helper)
+        }
         .modifier(ExternalDetection(model: model, helper: helper, externalSelected: connections.externalSelected))
         .onChange(of: connections.selected?.draft.id) {
             model.cancel()
@@ -107,14 +121,14 @@ struct ExternalRootView: View {
     private var sidebar: some View {
         VStack(spacing: 0) {
             ZStack(alignment: .top) {
-                SplitLandscape(active: helper.active)
+                SplitLandscape(active: helper.active || tunnel.submitted)
                 Label("VPN Splitter", systemImage: "arrow.triangle.branch")
                     .font(.system(size: 19, weight: .bold, design: .rounded)).padding(.top, 42)
             }
             .frame(height: 197)
             .overlay(alignment: .bottom) {
                 Button(action: primary) {
-                    Image(systemName: helper.needsRecovery ? "exclamationmark.shield" : connections.managed ? "checklist" : "power")
+                    Image(systemName: helper.needsRecovery ? "exclamationmark.shield" : connections.managed && !tunnel.trial ? "checklist" : "power")
                         .font(.system(size: 42, weight: .medium))
                         .foregroundStyle(helper.active ? .white : helper.needsRecovery ? Color.orange : SplitStyle.tint)
                         .frame(width: 104, height: 104)
@@ -182,7 +196,18 @@ struct ExternalRootView: View {
         }
         switch selection {
         case .rules:
-            if let notice = connections.notice {
+            if tunnel.trial && (connections.managed || tunnel.locked) {
+                HStack {
+                    Text(tunnel.message).font(.callout).foregroundStyle(tunnel.problem ? Color.orange : .secondary)
+                        .lineLimit(2).help(tunnel.message)
+                    Spacer()
+                    if connections.managed && !tunnel.locked {
+                        Button("检查范围") { connections.review() }.disabled(!connections.canReview)
+                    }
+                    Button("连接详情…") { showTunnel = true }
+                }.disabled(helper.locksRules)
+            }
+            if let notice = connections.notice, !tunnel.locked {
                 SplitNotice(text: notice, warning: connections.warning)
             }
             if showBlocked && !connections.managed && profiles.hasRouteUnsupportedRules {
@@ -194,23 +219,23 @@ struct ExternalRootView: View {
                 }.disabled(helper.locksRules || profiles.hasUnsavedChanges || !profiles.canSave)
             }
             if let chosen = connections.selected {
-                ExternalProfilesPanel(profiles: chosen.rules, locked: connections.busy || helper.locksRules)
+                ExternalProfilesPanel(profiles: chosen.rules, locked: tunnel.locked || connections.busy || helper.locksRules)
                     .id(chosen.draft.id)
             } else {
                 ExternalProfilesPanel(profiles: profiles, locked: helper.locksRules)
-                    .disabled(connections.busy)
+                    .disabled(tunnel.locked || connections.busy)
             }
         case .connections:
-            ExternalConnections(model: model, connections: connections, locked: switchLocked) { selection = .rules }
+            ExternalConnections(model: model, connections: connections, locked: switchLocked, trial: tunnel.trial) { selection = .rules }
         case .diagnostics:
             diagnostics
         case .recovery:
             Text("恢复检查").font(.title.bold())
             Text("核查上次分流是否已清理。只处理本应用添加的例外，不会断开原 VPN。")
                 .foregroundStyle(.secondary)
-            ExternalRecoveryPanel(helper: helper)
+            ExternalRecoveryPanel(helper: helper).disabled(tunnel.locked)
         case .flow:
-            if !connections.managed {
+            if !connections.managed && !tunnel.locked {
                 ExternalFlowPage(profiles: profiles, flowBridge: flowBridge, locked: helper.locksRules)
             }
         case .permission:
@@ -223,6 +248,11 @@ struct ExternalRootView: View {
         if helper.active { helper.stop(); return }
         if helper.needsRecovery { selection = .recovery; helper.auditRecovery(); return }
         selection = .rules
+        if tunnel.submitted { tunnel.stop(); return }
+        if tunnel.recovery || (connections.managed && tunnel.trial && connections.canReview) {
+            showTunnel = true
+            return
+        }
         if connections.managed {
             if connections.canReview { connections.review() }
             else { NotificationCenter.default.post(name: .splitFocusTarget, object: nil) }

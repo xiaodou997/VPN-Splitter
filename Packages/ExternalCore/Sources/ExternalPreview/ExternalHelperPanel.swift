@@ -12,6 +12,7 @@ final class ExternalHelperModel: ObservableObject {
     @Published private(set) var response: ExternalControlReply?
     @Published private(set) var busy = false
     @Published var confirmed = false
+    var verifyOtherSession: (@MainActor () async throws -> Void)?
     private let client = ExternalHelperClient()
     private var operation: Task<Void, Never>?
     private var monitor: Task<Void, Never>?
@@ -110,6 +111,7 @@ final class ExternalHelperModel: ObservableObject {
         invalidate()
         message = "正在检查规则和当前网络…"
         perform { [self] in
+            try await verifyOtherSession?()
             let selected = try await savedSelection(profiles)
             _ = try await client.connect()
             let reply = try await client.send(.init(.prepare, instance: client.instance,
@@ -137,6 +139,7 @@ final class ExternalHelperModel: ObservableObject {
         guard canApply, let ticket = response?.ticket, let selected = selection else { return }
         confirmed = false
         perform { [self] in
+            try await verifyOtherSession?()
             let current = try await savedSelection(profiles)
             guard current.0 == selected.0, current.1 == selected.1, current.2 == selected.2 else { throw ExternalControlError.staleSelection }
             cleanupUnconfirmed = true // From submission until an actual clean terminal reply.

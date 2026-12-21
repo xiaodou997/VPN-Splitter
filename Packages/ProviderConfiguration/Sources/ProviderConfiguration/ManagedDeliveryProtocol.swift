@@ -196,6 +196,12 @@ final class ManagedDeliveryBroker {
         channels.removeValue(forKey: connection)
         if staged == connection { staged = nil }
     }
+    func handshake(connection: UUID) throws -> Bool {
+        guard let active, active.connection == connection, active.authorization.isCurrent() else {
+            throw ManagedTransferError.connectionClosed
+        }
+        return active.authorization.handshakeObserved
+    }
     func hasActiveConnection(_ id: UUID) -> Bool { active?.connection == id && active?.authorization.isCurrent() == true }
     func endRun(_ attempt: UUID) -> UUID? {
         guard let active, active.attempt == attempt else { return nil }
@@ -217,7 +223,9 @@ struct ManagedPeerRequirement: Sendable {
     let appID: String
     let providerID: String
     let teamID: String
-    init(appID: String, providerID: String, teamID: String) throws {
+    let unifiedTrial: Bool?
+    init(appID: String, providerID: String, teamID: String, unifiedTrial: Bool? = nil) throws {
+        self.unifiedTrial = unifiedTrial
         let allowed = Set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-".utf8)
         guard [appID, providerID].allSatisfy({ !$0.isEmpty && $0.utf8.count <= 200 && $0.utf8.allSatisfy(allowed.contains) }),
               providerID == appID + ".PacketTunnel", teamID.utf8.count == 10,
@@ -228,9 +236,12 @@ struct ManagedPeerRequirement: Sendable {
     }
     func requirement(provider: Bool) -> String {
         // Quote even a numeric-leading Team ID. Disallow debug/injection exceptions.
-        "anchor apple generic and identifier \"\(provider ? providerID : appID)\" and certificate leaf[subject.OU] = \"\(teamID)\"" +
+        let marker = unifiedTrial.map {
+            $0 ? " and info[VPNUnifiedHost] = \"P2Trial\"" : " and info[VPNUnifiedHost] = \"P2Review\""
+        } ?? ""
+        return "anchor apple generic and identifier \"\(provider ? providerID : appID)\" and certificate leaf[subject.OU] = \"\(teamID)\"" +
         " and not entitlement[\"com.apple.security.get-task-allow\"] = true" +
         " and not entitlement[\"com.apple.security.cs.disable-library-validation\"] = true" +
-        " and not entitlement[\"com.apple.security.cs.allow-dyld-environment-variables\"] = true"
+        " and not entitlement[\"com.apple.security.cs.allow-dyld-environment-variables\"] = true" + marker
     }
 }
