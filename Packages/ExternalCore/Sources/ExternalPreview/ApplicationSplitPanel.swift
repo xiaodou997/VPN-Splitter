@@ -11,7 +11,9 @@ struct ApplicationSplitPanel: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             SplitHeading(symbol: "square.grid.2x2", title: split.phase == .running ? "应用直连验证中" : "核对直连应用")
-            Text("只处理下面应用新建的 IPv4 连接。其他应用和未识别的独立子进程沿用系统路径。保留原 DNS。")
+            Text(split.selection?.onlyChrome == true
+                 ? "Chrome 和同版本的内置网络助手尝试直连。Firefox 等其他应用保持原来的网络。只影响新建的 IPv4 连接。"
+                 : "只处理所选应用新建的 IPv4 连接。未识别的独立进程沿用系统路径。保留原 DNS。")
                 .foregroundStyle(SplitStyle.muted).fixedSize(horizontal: false, vertical: true)
             ScrollView {
                 SplitPanel {
@@ -20,7 +22,8 @@ struct ApplicationSplitPanel: View {
                             ExternalAppIcon(identifier: rule.applicationIdentifier)
                             VStack(alignment: .leading, spacing: 3) {
                                 Text(rule.target).font(.headline)
-                                Text(rule.applicationIdentifier ?? "").font(.caption).foregroundStyle(.secondary)
+                                Text(rule.applicationIdentifier == "com.google.Chrome" ? "包含 Google Chrome Helper" : rule.applicationIdentifier ?? "")
+                                    .font(.caption).foregroundStyle(.secondary)
                             }.lineLimit(1).truncationMode(.middle)
                             Spacer()
                         }.padding(.horizontal, 14).frame(minHeight: 57)
@@ -32,18 +35,18 @@ struct ApplicationSplitPanel: View {
                 Toggle("已获授权，并已准备隔离环境和独立恢复方式", isOn: $consent)
                     .disabled(split.phase == .authorizing)
                 if !split.authorized {
-                    Text(split.phase == .authorizing ? "请在 macOS 系统设置中允许网络扩展。批准后仍需单独确认开启。" :
+                    Text(split.preparing ? "正在检查 VPN、应用版本和签名…" : split.phase == .authorizing ? "请在 macOS 系统设置中允许网络扩展。批准后仍需单独确认开启。" :
                         "请先允许应用直连扩展。系统批准后仍需你单独确认开启。")
                     HStack {
                         Button("返回") { split.dismiss() }
                         Spacer()
                         if split.phase == .authorizing { ProgressView().controlSize(.small) }
-                        Button(split.phase == .authorizing ? "等待系统批准…" : "允许网络扩展…") {
+                        Button(split.preparing ? "正在检查…" : split.phase == .authorizing ? "等待系统批准…" : "允许网络扩展…") {
                             split.activate(consent: consent)
                         }.buttonStyle(SplitPrimaryStyle()).disabled(!consent)
                     }.disabled(split.phase == .authorizing)
                 } else {
-                    Text("如果原 VPN 不允许直连，所选应用可能连接失败。停止后请重新建立连接。")
+                    Text("如果原 VPN 不允许直连，所选应用可能连接失败。开启后请重新打开测试应用。")
                     HStack {
                         Button("返回") { split.dismiss() }
                         Spacer()
@@ -64,8 +67,15 @@ struct ApplicationSplitPanel: View {
                         SplitFact(title: "版本未确认，沿用原网络", value: "\(split.unverifiedSources) 次")
                     }
                 }
-                SplitNotice(text: failures + refused > 0 ? "部分连接未能转发。请检查原 VPN 的网络限制，或关闭应用直连。" :
-                    "命中次数仅供核对，不能证明实际公网出口。", warning: failures + refused > 0)
+                if failures + refused > 0 {
+                    SplitNotice(text: "部分连接未能转发。请检查原 VPN 的限制，或关闭应用直连。", warning: true)
+                } else if split.selection?.onlyChrome == true {
+                    Text("可选对照   重新打开 Chrome 和 Firefox，分别访问 https://api.ipify.org 。网站会看到出口 IP。请只核对结果，无需分享地址。")
+                        .font(.callout).foregroundStyle(SplitStyle.muted).textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else {
+                    SplitNotice(text: "命中次数仅供核对，不能证明实际公网出口。")
+                }
             } else {
                 HStack { ProgressView().controlSize(.small); Text(split.status) }
             }

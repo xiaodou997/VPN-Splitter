@@ -4,6 +4,8 @@
 
 **统一使用 `main`。当前优先实现第三方 VPN 下按应用直连，完整 v0.1 尚未发行。**
 
+[Chrome 直连试用步骤](docs/evidence/ex-flow-06-browser-trial.md)适用于已公证安装的应用验证版。主窗口可新建独立的 Chrome 方案，使用 Firefox 对照。实际公网出口和停止恢复待现场确认。
+
 [P2.5 普通用户界面](docs/evidence/s4-04-consumer-swiftui.md)已接入同一套原生 SwiftUI 窗口。首次使用可以选择已有 VPN 或 WireGuard 配置文件，后续从左下角的连接卡片切换。构建号 6 已在开发机安装并核对签名。
 
 - **产品试用入口是签名的 `VPN-Splitter-ExternalControl.app`，构建号 6。** 在「应用 → 选择应用」中可搜索和多选保存，应用规则保持停用。已有 VPN 由原客户端连接，所选 IPv4 目标直连。WireGuard 可以配置 IP、保存应用并检查范围，暂不提供连接。操作见[试用步骤](docs/evidence/s4-04-consumer-swiftui.md#体验路径)。

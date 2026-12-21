@@ -7,11 +7,19 @@ import ExternalCore
 import ExternalFlowWire
 
 enum ApplicationSplitFailure: Error {
-    case conflict, unsupported, missing, changed, network, ownership, approval, install, response, timeout
+    case conflict, unsupported, missing, changed, network, ownership, approval, install, response, timeout, browser
+    case vpnMissing, ambiguous, restart, cancelled, invalidExtension, interfaceMissing
     var message: String {
         switch self {
+        case .vpnMissing: "未检测到原 VPN。请先在原客户端连接，再回来重试。"
+        case .ambiguous: "检测到多条网络路径，无法确定原 VPN 和直连网络。本次未开启。"
+        case .restart: "macOS 要求重新启动才能使用网络扩展。重启后请再次核对应用。"
+        case .cancelled: "已取消系统授权。你的应用方案已保留。"
+        case .invalidExtension: "系统未接受此扩展。请核对安装位置、签名和公证状态，不要关闭系统保护。"
+        case .interfaceMissing: "扩展未能确认直连网络。请检查 Wi-Fi 或有线网络后重试。"
         case .conflict: "请先退出其他版本的 VPN Splitter，并用原版本核查上次分流是否已清理。"
         case .unsupported: "请仅开启应用规则。网站、IP 和关键字不能与应用一起开启。"
+        case .browser: "无法确认 Chrome 与其内置网络助手的版本和签名。请检查是否有多份 Chrome，完成更新并重新打开后再试。"
         case .missing: "有应用无法确认身份或存在多个版本。请重新选择已签名的应用。"
         case .changed: "方案或应用已变化，请重新载入后核对。"
         case .network: "无法确认原 VPN 和本机网络，或网络已变化。请检查原 VPN 后重试。"
@@ -44,16 +52,32 @@ struct ApplicationSelection: Equatable, Sendable {
         rules = profile.enabledRules
     }
 
+    var includesChrome: Bool { rules.contains { $0.applicationIdentifier == ApplicationFlowPlan.chrome } }
+    var onlyChrome: Bool { rules.count == 1 && includesChrome }
+
+    static func chromeRule(in installed: [ExternalInstalledApplication]) throws -> ExternalSavedRule {
+        guard installed.count == 1, let app = installed.first, app.signingIdentifier == ApplicationFlowPlan.chrome,
+              app.verifiedCode?.count == 20, app.chromeHelperCode?.count == 20,
+              app.verifiedCode != app.chromeHelperCode else { throw ApplicationSplitFailure.browser }
+        return try ExternalSavedRule(kind: .application, target: app.displayName,
+                                     applicationIdentifier: app.signingIdentifier, enabled: true).validated()
+    }
+
     func resolve(_ installed: [ExternalInstalledApplication], interfaceIndex: UInt32) throws -> ApplicationFlowPlan {
         let matches = Dictionary(grouping: installed, by: \.signingIdentifier)
+        var helper: Data?
         let identities = try rules.map { rule -> ApplicationFlowPlan.Identity in
             guard let id = rule.applicationIdentifier, let list = matches[id], list.count == 1,
                   let app = list.first, rule.target == app.displayName, let code = app.verifiedCode else {
                 throw ApplicationSplitFailure.missing
             }
+            if id == ApplicationFlowPlan.chrome {
+                guard let companion = app.chromeHelperCode, companion.count == 20 else { throw ApplicationSplitFailure.browser }
+                helper = companion
+            }
             return .init(identifier: id, code: code)
         }
-        return try ApplicationFlowPlan(applications: identities, interfaceIndex: interfaceIndex).validated()
+        return try ApplicationFlowPlan(applications: identities, interfaceIndex: interfaceIndex, chromeHelperCode: helper).validated()
     }
 }
 
@@ -66,8 +90,12 @@ struct ApplicationPath: Equatable, Sendable {
     let dns: [String]
 
     init(_ observation: ExternalObservation, now: TimeInterval) throws {
-        guard let path = try? ExternalPlanner.topology(observation, now: now),
-              let physical = observation.interfaces.first(where: { $0.name == path.physical.interface }),
+        let path: ExternalTopology
+        do { path = try ExternalPlanner.topology(observation, now: now) }
+        catch ExternalError.tunnelUnknown { throw ApplicationSplitFailure.vpnMissing }
+        catch ExternalError.physicalAmbiguous, ExternalError.tunnelAmbiguous { throw ApplicationSplitFailure.ambiguous }
+        catch { throw ApplicationSplitFailure.network }
+        guard let physical = observation.interfaces.first(where: { $0.name == path.physical.interface }),
               let index = physical.linkIndex, index != 0,
               let vpn = observation.interfaces.first(where: { $0.name == path.tunnelInterface }) else {
             throw ApplicationSplitFailure.network
@@ -96,7 +124,7 @@ final class ApplicationSplit: ObservableObject {
     static let available: Bool = {
         #if VPN_APPLICATION_HOST
         return Bundle.main.bundleIdentifier == "io.github.xiaodou997.VPNSplitter.FlowProbe" &&
-            Bundle.main.object(forInfoDictionaryKey: "VPNApplicationSplit") as? String == "TrialV1"
+            Bundle.main.object(forInfoDictionaryKey: "VPNApplicationSplit") as? String == "TrialV2"
         #else
         return false
         #endif
@@ -108,6 +136,8 @@ final class ApplicationSplit: ObservableObject {
     @Published private(set) var selection: ApplicationSelection?
     @Published private(set) var unverifiedSources = 0
     @Published private(set) var authorized = false
+    @Published private(set) var preparing = false
+    @Published private(set) var failed = false
     private let port: (any ApplicationProxyPort)?
     private let defaults: UserDefaults
     private let path: @MainActor () async throws -> ApplicationPath
@@ -126,7 +156,7 @@ final class ApplicationSplit: ObservableObject {
     var canStop: Bool { phase == .starting || phase == .running }
     var status: String {
         switch phase {
-        case .idle: "应用直连 · 内部验证"
+        case .idle: "应用直连 · 试用版"
         case .reviewing: "等待确认"
         case .authorizing: "等待系统授权"
         case .starting: "正在核对应用与网络"
@@ -178,12 +208,13 @@ final class ApplicationSplit: ObservableObject {
     func review(_ workspace: ExternalProfileWorkspace) {
         guard port != nil, phase == .idle else { return }
         feedback = nil
+        failed = false
         report = nil
         unverifiedSources = 0
         do {
             selection = try ApplicationSelection(workspace)
             phase = .reviewing
-        } catch { feedback = Self.message(error) }
+        } catch { failed = true; feedback = Self.message(error) }
     }
 
     func dismiss() {
@@ -194,15 +225,22 @@ final class ApplicationSplit: ObservableObject {
     }
 
     func activate(consent: Bool) {
-        guard let port, consent, phase == .reviewing else { return }
+        guard let port, consent, phase == .reviewing, let selection else { return }
         phase = .authorizing
+        preparing = true
         feedback = nil
         job = Task {
             do {
-                _ = try await path()
+                let original = try await path()
+                guard let index = original.link.linkIndex else { throw ApplicationSplitFailure.network }
+                _ = try await resolve(selection, index).validated()
+                guard try await path() == original else { throw ApplicationSplitFailure.network }
+                try Task.checkCancellation()
+                preparing = false
                 try await port.activate()
                 authorized = true
             } catch { feedback = Self.message(error) }
+            preparing = false
             phase = .reviewing
             job = nil
         }
@@ -283,7 +321,9 @@ final class ApplicationSplit: ObservableObject {
                 if let id { try await port.remove(id) }
                 guard try await port.inspect() == nil else { throw ApplicationSplitFailure.ownership }
                 pending = nil
-                feedback = failure ?? "已核对，没有本次应用代理配置。原 VPN 仍由原客户端管理。"
+                failed = failure != nil
+                feedback = failure ?? (id == nil ? "已确认没有待清理的应用代理配置。" :
+                    "已关闭应用直连并核对代理配置。请重新打开测试应用，确认已恢复原网络。")
                 phase = .idle
             } catch {
                 feedback = "无法确认已清理。请保留记录并重新检查。\(Self.message(error))"
@@ -295,6 +335,7 @@ final class ApplicationSplit: ObservableObject {
     private static func message(_ error: Error) -> String {
         if let failure = error as? ApplicationSplitFailure { return failure.message }
         if error is ExternalProfileError { return ApplicationSplitFailure.changed.message }
+        if case ApplicationFlowError.unavailable = error { return ApplicationSplitFailure.interfaceMissing.message }
         if error is ApplicationFlowError { return ApplicationSplitFailure.response.message }
         return "操作未完成。请检查系统授权、应用版本及原 VPN 状态。"
     }

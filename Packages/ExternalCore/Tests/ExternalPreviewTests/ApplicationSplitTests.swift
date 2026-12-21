@@ -122,6 +122,32 @@ final class ApplicationSplitTests: XCTestCase {
         XCTAssertFalse(ApplicationSplit.available)
     }
 
+    @MainActor func testQuickTrialRequiresExactlyOneChromeAndMatchingHelper() async throws {
+        typealias F = ApplicationFixture
+        let chrome = ExternalInstalledApplication(displayName: "Browser", signingIdentifier: ApplicationFlowPlan.chrome,
+            bundleIdentifier: ApplicationFlowPlan.chrome, location: URL(fileURLWithPath: "/synthetic/browser"),
+            verifiedCode: Data(repeating: 5, count: 20), chromeHelperCode: Data(repeating: 7, count: 20))
+        let rule = try ApplicationSelection.chromeRule(in: [chrome])
+        let selection = try ApplicationSelection(F.workspace([rule]))
+        XCTAssertTrue(selection.onlyChrome)
+        XCTAssertEqual(try selection.resolve([chrome], interfaceIndex: 7).chromeHelperCode, chrome.chromeHelperCode)
+        var bad = chrome
+        bad.chromeHelperCode = nil
+        XCTAssertThrowsError(try ApplicationSelection.chromeRule(in: [bad]))
+        XCTAssertThrowsError(try ApplicationSelection.chromeRule(in: [chrome, chrome]))
+        XCTAssertThrowsError(try ApplicationSelection.chromeRule(in: [F.app]))
+        XCTAssertThrowsError(try selection.resolve([bad], interfaceIndex: 7))
+        let f = F()
+        defer { f.cleanup() }
+        let session = f.make()
+        session.review(F.workspace([rule]))
+        session.activate(consent: true)
+        try await f.wait(session, .reviewing)
+        XCTAssertFalse(session.authorized)
+        XCTAssertNotNil(session.feedback)
+        XCTAssertEqual(f.port.starts, 0)
+    }
+
     @MainActor func testExplicitConsentOneStartThenOwnedStop() async throws {
         let f = ApplicationFixture()
         defer { f.cleanup() }

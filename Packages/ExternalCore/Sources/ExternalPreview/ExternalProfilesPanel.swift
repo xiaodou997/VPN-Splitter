@@ -37,6 +37,9 @@ struct ExternalProfilesPanel: View {
     @Environment(\.splitCompact) private var compact
 
     private var appTrial: Bool { !managed && ApplicationSplit.available }
+    private var chromeOnly: Bool {
+        draft?.enabledRules.count == 1 && draft?.enabledRules.first?.applicationIdentifier == "com.google.Chrome"
+    }
     private var input: String { profiles.batchText }
     private var draft: ExternalSavedProfile? { profiles.editor.draft }
     private var disabled: Bool {
@@ -93,9 +96,24 @@ struct ExternalProfilesPanel: View {
                 }
             }
             if appTrial {
+                if applications && !locked && !chromeOnly {
+                    HStack(spacing: 12) {
+                        Image(systemName: "globe").font(.title2).foregroundStyle(SplitStyle.tint)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("先用浏览器试一下").fontWeight(.semibold)
+                            Text("仅 Chrome 直连，保留当前方案。").font(.caption).foregroundStyle(SplitStyle.muted)
+                        }
+                        Spacer()
+                        if transferring { ProgressView().controlSize(.small) }
+                        Button("新建 Chrome 试用方案") { createBrowserTrial() }
+                            .disabled(disabled || profiles.hasUnsavedChanges)
+                    }.padding(12).background(SplitStyle.wash, in: .rect(cornerRadius: 12))
+                }
                 if draft?.enabledRules.contains(where: { $0.kind != .application }) == true {
                     SplitNotice(text: "请先停用网站、IP 和关键字规则，或新建一套应用方案。", warning: true)
-                } else if !locked {
+                } else if !locked && chromeOnly {
+                    SplitNotice(text: "点击左侧「核对应用」。开启后，用 Chrome 和未选中的浏览器对比出口。")
+                } else if !locked && (!applications || !all.isEmpty) {
                     SplitNotice(text: applications ? "选中应用后还需确认开启。第三方 VPN 的保护策略可能阻止直连。" : "此构建只验证按应用直连。这里可以编辑地址规则。")
                 }
             } else if profiles.hasRouteUnsupportedRules {
@@ -182,6 +200,36 @@ struct ExternalProfilesPanel: View {
                 .background(selected ? SplitStyle.paper : .clear, in: .rect(cornerRadius: 8))
                 .contentShape(.rect)
         }.buttonStyle(.plain).accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    private func createBrowserTrial() {
+        guard appTrial, !disabled, !profiles.hasUnsavedChanges else { return }
+        let change = profiles.changeID
+        transferring = true
+        error = nil
+        Task { @MainActor in
+            defer { transferring = false }
+            do {
+                let apps = try await ExternalApplicationCatalog.shared.scan(verifying: ["com.google.Chrome"])
+                let rule = try ApplicationSelection.chromeRule(in: apps)
+                guard !locked, !profiles.busy, change == profiles.changeID, !profiles.hasUnsavedChanges else {
+                    throw ApplicationSplitFailure.changed
+                }
+                if let saved = profiles.editor.workspace.profiles.first(where: {
+                    $0.name.hasPrefix("Chrome 直连") && $0.rules.count == 1 &&
+                        $0.rules.first?.applicationIdentifier == rule.applicationIdentifier &&
+                        $0.rules.first?.target == rule.target && $0.rules.first?.enabled == true
+                }) {
+                    profiles.select(saved.id)
+                } else {
+                    try profiles.insert([rule], asNew: "Chrome 直连")
+                }
+                applications = true
+                clearSearch()
+            } catch {
+                self.error = (error as? ApplicationSplitFailure)?.message ?? describe(error)
+            }
+        }
     }
 
     private func startAdding() {

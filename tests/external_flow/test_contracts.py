@@ -203,7 +203,7 @@ class ExternalFlowContracts(unittest.TestCase):
         spec = importlib.util.spec_from_file_location('flow_project', ROOT / 'tools/external/flow_project.py')
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
-        for applications, signed, marker in [(False, True, None), (True, False, 'ReviewV1'), (True, True, 'TrialV1')]:
+        for applications, signed, marker in [(False, True, None), (True, False, 'ReviewV2'), (True, True, 'TrialV2')]:
             with self.subTest(marker=marker), tempfile.TemporaryDirectory() as directory:
                 project = module.generate(ROOT, Path(directory), applications=applications, signed=signed)
                 graph = (project / 'project.pbxproj').read_text()

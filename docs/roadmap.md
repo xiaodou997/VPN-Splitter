@@ -2,6 +2,8 @@
 
 ## 当前交付与下一步
 
+2026-12-21 · S4-04 P3 [EX-FLOW-06 浏览器对照试用](evidence/ex-flow-06-browser-trial.md)。已支持精确核对 Chrome 与当前版本的网络助手、创建独立试用方案及授权前检查。主程序和扩展已重新签名构建，开发机应用身份及 VPN 路径只读核对通过。日常控制版保留，等待真实出口对照。
+
 2026-12-21 · **P3 按应用直连优先**。按用户决定，第三方 VPN 下选中应用直连优先于 P2.3 WireGuard 现场验证和其余产品整合。[EX-FLOW-05](evidence/ex-flow-05-application-session.md) 已将主窗口与透明代理扩展直接接通。仅内部签名构建可发起验证，应用间公网出口、第三方限制与实际停止恢复待验。日常试用仍使用已安装的构建号 6。[调整后的顺序](product-integration-plan.md)和[接入决策](adr/ADR-EX-FLOW-05-application-session.md)。
 
 ### P2.5 交付记录

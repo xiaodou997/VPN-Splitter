@@ -151,6 +151,7 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
         let generation: UUID
         let application: Bool
         let unverified: Bool
+        let owner: String?
     }
 
     /// The system's opaque per-build identifier is not guaranteed to be the
@@ -174,13 +175,13 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
 
     private func admission(_ metadata: NEFlowMetaData) -> Admission {
         let (plan, generation) = state.withLock { ($0.lease?.plan, $0.generation) }
-        let expected = plan?.identity(for: metadata.sourceAppSigningIdentifier)
-        let verified = expected.map { Self.verify(metadata, expected: $0) } ?? false
+        let expected = plan?.binding(for: metadata.sourceAppSigningIdentifier)
+        let verified = expected.map { Self.verify(metadata, expected: $0.source) } ?? false
         return state.withLock { s in
             let matches = generation == s.generation && (s.lease == nil || verified)
             return Admission(policy: matches ? s.policy : nil, paused: s.paused || !s.valid,
                              interface: s.interface, generation: s.generation, application: s.lease != nil,
-                             unverified: expected != nil && !verified)
+                             unverified: expected != nil && !verified, owner: matches ? expected?.owner : nil)
         }
     }
 
@@ -201,7 +202,7 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
     func handle(_ flow: NEAppProxyTCPFlow, counters: ProbeCounters) -> Bool {
         let ticket = admission(flow.metaData)
         let (policy, paused, interface) = (ticket.policy, ticket.paused, ticket.interface)
-        let signingIdentifier = flow.metaData.sourceAppSigningIdentifier
+        let signingIdentifier = ticket.owner ?? flow.metaData.sourceAppSigningIdentifier
         let descriptor = ExternalFlowDescriptor(
             sourceAppSigningIdentifier: signingIdentifier.isEmpty ? nil : signingIdentifier,
             remoteHostname: flow.remoteHostname,
@@ -240,7 +241,7 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
     func handle(_ flow: NEAppProxyUDPFlow, counters: ProbeCounters) -> Bool {
         let ticket = admission(flow.metaData)
         let (policy, paused, interface) = (ticket.policy, ticket.paused, ticket.interface)
-        let signingIdentifier = flow.metaData.sourceAppSigningIdentifier
+        let signingIdentifier = ticket.owner ?? flow.metaData.sourceAppSigningIdentifier
         let descriptor = ExternalFlowDescriptor(
             sourceAppSigningIdentifier: signingIdentifier.isEmpty ? nil : signingIdentifier,
             remoteHostname: flow.remoteHostname,

@@ -293,7 +293,7 @@ struct ExternalRootView: View {
         case .rules:
             if let feedback = split.feedback {
                 HStack {
-                    SplitNotice(text: feedback, warning: split.phase == .recovery)
+                    SplitNotice(text: feedback, warning: split.failed || split.phase == .recovery)
                     if !split.locked { Button("知道了") { split.dismiss() } }
                 }
             }

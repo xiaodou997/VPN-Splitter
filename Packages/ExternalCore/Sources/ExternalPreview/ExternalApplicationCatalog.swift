@@ -11,6 +11,7 @@ struct ExternalInstalledApplication: Identifiable, Hashable, Sendable {
     let bundleIdentifier: String?
     let location: URL
     var verifiedCode: Data? = nil
+    var chromeHelperCode: Data? = nil
 }
 
 enum ExternalApplicationCatalogError: Error {
@@ -97,17 +98,49 @@ actor ExternalApplicationCatalog {
         guard SecCodeCopySigningInformation(staticCode, SecCSFlags(rawValue: kSecCSSigningInformation), &information) == errSecSuccess,
               let values = information as? [String: Any],
               let identifier = values[kSecCodeInfoIdentifier as String] as? String,
-              valid(identifier), identities?.contains(identifier) != false,
-              SecStaticCodeCheckValidity(staticCode, [], nil) == errSecSuccess else { return nil }
+              valid(identifier), identities?.contains(identifier) != false else { return nil }
         let signedCode = values[kSecCodeInfoUnique as String] as? Data
-        var signed = false
-        if identities?.contains(identifier) == true {
-            var requirement: SecRequirement?
-            signed = SecRequirementCreateWithString("anchor apple generic" as CFString, [], &requirement) == errSecSuccess &&
-                requirement != nil && SecStaticCodeCheckValidity(staticCode, [], requirement) == errSecSuccess
+        var requirement: SecRequirement?
+        if identities != nil {
+            guard SecRequirementCreateWithString("anchor apple generic" as CFString, [], &requirement) == errSecSuccess,
+                  requirement != nil else { return nil }
+        }
+        guard SecStaticCodeCheckValidity(staticCode, [], requirement) == errSecSuccess else { return nil }
+        let signed = requirement != nil
+        var companion: Data?
+        if signed && identifier == "com.google.Chrome" {
+            companion = chromeCode(in: url, bundle: bundle, parent: values)
         }
         return .init(displayName: name, signingIdentifier: identifier, bundleIdentifier: bundle.bundleIdentifier,
-                     location: url, verifiedCode: signed ? signedCode : nil)
+                     location: url, verifiedCode: signed ? signedCode : nil, chromeHelperCode: companion)
+    }
+
+    private static func chromeCode(in url: URL, bundle: Bundle, parent: [String: Any]) -> Data? {
+        guard bundle.bundleIdentifier == "com.google.Chrome",
+              let team = parent[kSecCodeInfoTeamIdentifier as String] as? String, !team.isEmpty,
+              let version = bundle.infoDictionary?["CFBundleShortVersionString"] as? String,
+              version.split(separator: ".", omittingEmptySubsequences: false).count == 4,
+              version.split(separator: ".").count == 4, version.utf8.count < 64,
+              version.utf8.allSatisfy({ $0 == 46 || (48...57).contains($0) }) else { return nil }
+        let root = url.resolvingSymlinksInPath()
+        let framework = root.appendingPathComponent("Contents/Frameworks/Google Chrome Framework.framework")
+        let relative = "Helpers/Google Chrome Helper.app"
+        let expected = framework.appendingPathComponent("Versions/" + version + "/" + relative)
+        let active = framework.appendingPathComponent(relative).resolvingSymlinksInPath()
+        guard active.path == expected.path, let helper = Bundle(url: active),
+              helper.bundleIdentifier == "com.google.Chrome.helper",
+              helper.infoDictionary?["CFBundleShortVersionString"] as? String == version else { return nil }
+        var code: SecStaticCode?
+        var requirement: SecRequirement?
+        var information: CFDictionary?
+        guard SecRequirementCreateWithString("anchor apple generic" as CFString, [], &requirement) == errSecSuccess,
+              let requirement, SecStaticCodeCreateWithPath(active as CFURL, [], &code) == errSecSuccess, let code,
+              SecStaticCodeCheckValidity(code, [], requirement) == errSecSuccess,
+              SecCodeCopySigningInformation(code, SecCSFlags(rawValue: kSecCSSigningInformation), &information) == errSecSuccess,
+              let fields = information as? [String: Any],
+              fields[kSecCodeInfoTeamIdentifier as String] as? String == team,
+              fields[kSecCodeInfoIdentifier as String] as? String == "com.google.Chrome.helper" else { return nil }
+        return fields[kSecCodeInfoUnique as String] as? Data
     }
 
     private static func valid(_ value: String) -> Bool {

@@ -15,6 +15,9 @@ public struct ApplicationFlowPlan: Codable, Equatable, Sendable {
         (96, 4), (112, 5), (120, 6), (124, 7), (126, 8), (128, 2), (192, 3)
     ]
 
+    public static let chrome = "com.google.Chrome"
+    public static let chromeHelper = "com.google.Chrome.helper"
+
     public struct Identity: Codable, Equatable, Sendable {
         public let identifier: String
         public let code: Data
@@ -26,7 +29,9 @@ public struct ApplicationFlowPlan: Codable, Equatable, Sendable {
     public let applications: [Identity]
     public let interfaceIndex: UInt32
 
-    public init(applications: [Identity], interfaceIndex: UInt32) {
+    public let chromeHelperCode: Data?
+    public init(applications: [Identity], interfaceIndex: UInt32, chromeHelperCode: Data? = nil) {
+        self.chromeHelperCode = chromeHelperCode
         self.applications = applications
         self.interfaceIndex = interfaceIndex
     }
@@ -39,6 +44,12 @@ public struct ApplicationFlowPlan: Codable, Equatable, Sendable {
                 !$0.identifier.lowercased().hasPrefix("io.github.xiaodou997.vpnsplitter") }) else {
             throw ApplicationFlowError.invalid
         }
+        guard identity(for: Self.chromeHelper) == nil else { throw ApplicationFlowError.invalid }
+        if let chrome = identity(for: Self.chrome) {
+            guard let chromeHelperCode, chromeHelperCode.count == 20, chromeHelperCode != chrome.code else {
+                throw ApplicationFlowError.invalid
+            }
+        } else if chromeHelperCode != nil { throw ApplicationFlowError.invalid }
         _ = try rules.validated()
         return self
     }
@@ -49,13 +60,24 @@ public struct ApplicationFlowPlan: Codable, Equatable, Sendable {
         })
     }
 
+    /// Authenticate the actual source first. Only the validated Chrome
+    /// companion may map to a different user-selected signing identity.
+    public func binding(for identifier: String) -> (source: Identity, owner: String)? {
+        if identifier == Self.chromeHelper {
+            guard let code = chromeHelperCode, identity(for: Self.chrome) != nil else { return nil }
+            return (.init(identifier: identifier, code: code), Self.chrome)
+        }
+        guard let source = identity(for: identifier) else { return nil }
+        return (source, source.identifier)
+    }
+
     public func identity(for identifier: String) -> Identity? {
         applications.first { $0.identifier == identifier }
     }
 }
 
 public struct ApplicationFlowRequest: Codable, Sendable {
-    public static let preference = "VPNSplitterApplicationsV1"
+    public static let preference = "VPNSplitterApplicationsV2"
     public static let maximumBytes = 32_768
     public let session: UUID
     public let sequence: UInt64

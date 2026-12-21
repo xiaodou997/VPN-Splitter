@@ -41,18 +41,26 @@ final class NativeApplicationProxy: NSObject, ApplicationProxyPort, @preconcurre
         return .replace
     }
     func request(_ request: OSSystemExtensionRequest, didFinishWithResult result: OSSystemExtensionRequest.Result) {
-        complete(request, success: result == .completed)
+        complete(request, failure: result == .completed ? nil : .restart)
     }
     func request(_ request: OSSystemExtensionRequest, didFailWithError error: Error) {
-        complete(request, success: false)
+        let code = (error as NSError).code
+        let failure: ApplicationSplitFailure
+        switch code {
+        case 3: failure = .install
+        case 2, 4...10: failure = .invalidExtension
+        case 11, 12: failure = .cancelled
+        default: failure = .approval
+        }
+        complete(request, failure: failure)
     }
-    private func complete(_ request: OSSystemExtensionRequest, success: Bool) {
+    private func complete(_ request: OSSystemExtensionRequest, failure: ApplicationSplitFailure?) {
         guard request === pending else { return }
         let continuation = approval
         pending = nil
         approval = nil
-        if success { continuation?.resume() }
-        else { continuation?.resume(throwing: ApplicationSplitFailure.approval) }
+        if let failure { continuation?.resume(throwing: failure) }
+        else { continuation?.resume() }
     }
 
     /// Never adopt the first manager, an existing probe, or an on-demand profile.

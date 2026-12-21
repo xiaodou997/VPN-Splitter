@@ -10,6 +10,29 @@ final class ApplicationFlowTests: XCTestCase {
     private let b = ApplicationFlowPlan.Identity(identifier: "example.Music", code: Data(repeating: 1, count: 20))
     private var plan: ApplicationFlowPlan { .init(applications: [a, b], interfaceIndex: 7) }
 
+    func testChromeBindsOnlyItsVerifiedCompanionToTheOriginalRule() throws {
+        let chrome = ApplicationFlowPlan.Identity(identifier: ApplicationFlowPlan.chrome, code: a.code)
+        let helper = ApplicationFlowPlan.Identity(identifier: ApplicationFlowPlan.chromeHelper, code: b.code)
+        let plan = try ApplicationFlowPlan(applications: [chrome, a], interfaceIndex: 7,
+                                           chromeHelperCode: helper.code).validated()
+        let binding = try XCTUnwrap(plan.binding(for: helper.identifier))
+        XCTAssertEqual(binding.source, helper)
+        XCTAssertEqual(binding.owner, chrome.identifier)
+        XCTAssertEqual(plan.binding(for: a.identifier)?.owner, a.identifier)
+        XCTAssertEqual(plan.rules.rules.count, 2)
+        let policy = try ExternalFlowPolicy(rulesWire: plan.rules)
+        let main = policy.evaluate(.init(sourceAppSigningIdentifier: chrome.identifier, remoteHostname: nil, destinationIPv4: nil))
+        XCTAssertNotEqual(main, .systemDefault)
+        XCTAssertEqual(policy.evaluate(.init(sourceAppSigningIdentifier: binding.owner, remoteHostname: nil, destinationIPv4: nil)), main)
+        for name in ["com.google.Chrome.helper.renderer", "com.google.GoogleUpdater", "com.apple.WebKit.Networking", "org.mozilla.firefox"] {
+            XCTAssertNil(plan.binding(for: name))
+        }
+        XCTAssertThrowsError(try ApplicationFlowPlan(applications: [chrome], interfaceIndex: 7).validated())
+        XCTAssertThrowsError(try ApplicationFlowPlan(applications: [chrome], interfaceIndex: 7, chromeHelperCode: a.code).validated())
+        XCTAssertThrowsError(try ApplicationFlowPlan(applications: [a], interfaceIndex: 7, chromeHelperCode: b.code).validated())
+        XCTAssertThrowsError(try ApplicationFlowPlan(applications: [helper], interfaceIndex: 7).validated())
+    }
+
     func testIPv4ProxyPrefixesAreAlignedAndDoNotOverlap() {
         for byte in 0...255 {
             let matches = ApplicationFlowPlan.ipv4Networks.filter { first, prefix in
