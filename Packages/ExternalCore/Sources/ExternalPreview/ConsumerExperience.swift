@@ -19,14 +19,24 @@ enum SplitAppearance: String, CaseIterable {
 final class ConsumerPreferences: ObservableObject {
     private let store: UserDefaults
     @Published var appearance: SplitAppearance { didSet { store.set(appearance.rawValue, forKey: "splitAppearance") } }
-    @Published var menuBar: Bool { didSet { store.set(menuBar, forKey: "splitMenuBar") } }
+    @Published private var menuBarVisible: Bool
+    var menuBar: Bool {
+        get { menuBarVisible }
+        set {
+            // MenuBarExtra can echo isInserted while updating the scene. A didSet
+            // guard is too late because @Published already invalidated the scene.
+            guard newValue != menuBarVisible else { return }
+            menuBarVisible = newValue
+            store.set(newValue, forKey: "splitMenuBar")
+        }
+    }
     @Published var welcomed: Bool { didSet { store.set(welcomed, forKey: "splitWelcomed") } }
     @Published var remind: Bool { didSet { store.set(remind, forKey: "splitQuitReminder") } }
 
     init(store: UserDefaults = .standard) {
         self.store = store
         appearance = store.string(forKey: "splitAppearance").flatMap(SplitAppearance.init(rawValue:)) ?? .system
-        menuBar = store.object(forKey: "splitMenuBar") as? Bool ?? true
+        menuBarVisible = store.object(forKey: "splitMenuBar") as? Bool ?? true
         welcomed = store.bool(forKey: "splitWelcomed")
         remind = store.object(forKey: "splitQuitReminder") as? Bool ?? true
     }

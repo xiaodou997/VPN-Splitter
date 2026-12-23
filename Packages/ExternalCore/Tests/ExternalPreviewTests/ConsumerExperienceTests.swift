@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #if os(macOS)
 import AppCore
+import Combine
 import ExternalCore
 import Foundation
 import ProviderConfiguration
@@ -77,6 +78,30 @@ final class ConsumerExperienceTests: XCTestCase {
         XCTAssertThrowsError(try ManagedWireGuardInput.validateDraftScope(unsupported)) { error in
             XCTAssertEqual(error as? ManagedWireGuardInputError, .dnsNotSupported)
         }
+    }
+
+    @MainActor
+    func testMenuBarInsertionEchoOnlyPublishesActualChanges() async throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let prefs = ConsumerPreferences(store: defaults)
+        var changes = 0
+        let observer = prefs.objectWillChange.sink { changes += 1 }
+        defer { observer.cancel() }
+
+        // MenuBarExtra writes the current insertion state back when a scene is updated.
+        prefs.menuBar = true
+        XCTAssertEqual(changes, 0)
+        XCTAssertNil(defaults.object(forKey: "splitMenuBar"))
+        prefs.menuBar = false
+        prefs.menuBar = false
+        XCTAssertEqual(changes, 1)
+        XCTAssertFalse(ConsumerPreferences(store: defaults).menuBar)
+        prefs.menuBar = true
+        prefs.menuBar = true
+        XCTAssertEqual(changes, 2)
+        XCTAssertTrue(ConsumerPreferences(store: defaults).menuBar)
     }
 
     @MainActor
