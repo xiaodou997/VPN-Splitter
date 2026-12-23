@@ -157,9 +157,7 @@ struct ExternalSettingsView: View {
     @ViewBuilder private var security: some View {
         group("系统权限") {
             if ApplicationSplit.available {
-                row("square.grid.2x2", "应用直连扩展", "首次从主窗口开启应用直连时，可按提示申请系统授权。") {
-                    Button("查看") { show(.rules) }
-                }
+                applicationExtensionSettings
             } else {
                 row("checkmark.shield", "系统辅助服务", "开启和撤销已有 VPN 的直连规则。") {
                     Text(ExternalDetection.hasEmbeddedHelper ? helper.registrationTitle : "当前版本不可用").foregroundStyle(SplitStyle.muted)
@@ -181,6 +179,35 @@ struct ExternalSettingsView: View {
         }
         group("隐私") {
             row("chart.bar", "诊断摘要", "只在本机查看，由你决定是否导出。") { Button("查看") { show(.diagnostics) } }
+        }
+    }
+
+    private var applicationExtensionSettings: some View {
+        let hasSelection = !connections.managed && (try? ApplicationSelection(profiles.editor.workspace)) != nil
+        let canRequest = !editingLocked && split.phase == .idle &&
+            !split.checkingExtension && hasSelection
+        return VStack(alignment: .leading, spacing: 0) {
+            row("square.grid.2x2", "应用直连扩展",
+                split.phase == .authorizing ? split.status : split.checkingExtension ? "正在读取授权状态…" : split.extensionStatus.label) {
+                Button("刷新状态") { Task { await split.refreshExtensionStatus() } }
+                    .disabled(split.phase != .idle || split.checkingExtension)
+            }
+            VStack(alignment: .leading, spacing: 10) {
+                Text("在「\(ApplicationSplit.extensionSettingsPath)」中允许 VPN Splitter。若列表里没有 VPN Splitter，可重新申请授权。")
+                    .fixedSize(horizontal: false, vertical: true).foregroundStyle(SplitStyle.muted)
+                HStack {
+                    Button("打开系统设置") { split.openExtensionSettings() }
+                    Button("重新申请授权") { show(.applicationAuthorization) }.disabled(!canRequest)
+                }
+                if !hasSelection {
+                    Text("重新申请前，请回到已有 VPN 的规则页，启用并保存要直连的应用。")
+                        .font(.caption).foregroundStyle(SplitStyle.muted)
+                }
+            }.padding([.horizontal, .bottom], 14)
+        }
+        .task { await split.refreshExtensionStatus() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            Task { await split.refreshExtensionStatus() }
         }
     }
 

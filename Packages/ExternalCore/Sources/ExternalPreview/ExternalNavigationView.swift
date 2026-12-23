@@ -5,7 +5,7 @@ import ExternalCore
 import ExternalControl
 
 enum ExternalSidebarSection: String {
-    case rules, connections, diagnostics, recovery, flow, permission, start, help
+    case rules, connections, diagnostics, recovery, flow, permission, start, applicationAuthorization, help
 }
 
 struct ExternalRootView: View {
@@ -74,6 +74,7 @@ struct ExternalRootView: View {
     }
     private var disabled: Bool {
         if split.phase == .authorizing { return false }
+        if split.checkingExtension && !connections.managed { return true }
         if split.locked { return !split.canStop && split.phase != .recovery }
         if helper.active || helper.needsRecovery { return helper.busy }
         if tunnel.submitted { return false }
@@ -134,6 +135,11 @@ struct ExternalRootView: View {
             if next == .start {
                 selection = .rules
                 if !welcome { primary() }
+            } else if next == .applicationAuthorization {
+                selection = .rules
+                if ApplicationSplit.available, !disabled, !connections.managed, !profiles.hasUnsavedChanges {
+                    confirmApplicationAuthorization = true
+                }
             }
         }
         .onChange(of: profiles.editor.loaded, initial: true) { _, loaded in
@@ -194,10 +200,16 @@ struct ExternalRootView: View {
                     }
                 }
                 if split.phase == .authorizing {
-                    HStack {
+                    VStack(alignment: .leading, spacing: 8) {
                         SplitNotice(text: split.preparing ? "正在检查 VPN、应用版本和签名。" :
-                            "请在 macOS 系统设置中允许网络扩展。取消等待后，仍可在系统设置中处理已提交的请求。")
-                        Button("取消等待") { split.stop() }
+                            "请在「\(ApplicationSplit.extensionSettingsPath)」中允许 VPN Splitter。")
+                        HStack {
+                            Spacer()
+                            if !split.preparing {
+                                Button("打开系统设置") { split.openExtensionSettings() }
+                            }
+                            Button("取消等待") { split.stop() }
+                        }
                     }
                 }
                 if split.selection != nil {
@@ -297,7 +309,7 @@ struct ExternalRootView: View {
             Button("返回分流规则", systemImage: "chevron.left") { selection = .rules }.buttonStyle(.borderless)
         }
         switch selection {
-        case .start:
+        case .start, .applicationAuthorization:
             ProgressView()
         case .help:
             SplitHeading(symbol: "questionmark.circle", title: "帮助与恢复")

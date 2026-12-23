@@ -15,8 +15,10 @@ private final class FakeApplicationPort: ApplicationProxyPort {
     var stops = 0
     var calls = 0
     var beforeStartReturns: (() -> Void)?
+    var systemStatus: ApplicationExtensionStatus = .enabled
     private var lease: ApplicationFlowLease?
     var onActivate: (() async throws -> Void)?
+    func extensionStatus() async throws -> ApplicationExtensionStatus { systemStatus }
     func activate() async throws { try await onActivate?() }
     func inspect() async throws -> UUID? { owner }
     func start(_ id: UUID) async throws {
@@ -209,6 +211,35 @@ final class ApplicationSplitTests: XCTestCase {
         XCTAssertEqual(session.feedback, ApplicationSplitFailure.cancelled.message)
         XCTAssertEqual(f.port.starts, 0)
         XCTAssertNil(f.port.owner)
+    }
+
+    @MainActor func testRevokedApprovalCanBeConfiguredAgainWithoutStarting() async throws {
+        let f = ApplicationFixture()
+        defer { f.cleanup() }
+        let session = f.make()
+        try await f.authorize(session)
+        f.port.systemStatus = .disabled
+        f.begin(session)
+        try await f.wait(session, .idle)
+        XCTAssertFalse(session.authorized)
+        XCTAssertEqual(session.extensionStatus, .disabled)
+        XCTAssertEqual(f.port.starts, 0)
+        XCTAssertNil(f.port.owner)
+
+        f.port.systemStatus = .waiting
+        await session.refreshExtensionStatus()
+        XCTAssertEqual(session.extensionStatus, .waiting)
+        f.port.systemStatus = .enabled
+        await session.refreshExtensionStatus()
+        XCTAssertEqual(session.extensionStatus, .enabled)
+        XCTAssertFalse(session.authorized)
+        try await f.authorize(session)
+        XCTAssertEqual(f.port.starts, 0)
+        f.begin(session)
+        try await f.wait(session, .running)
+        XCTAssertEqual(f.port.starts, 1)
+        session.stop()
+        try await f.wait(session, .idle)
     }
 
     @MainActor func testStaleReceiptRecoverySurvivesReopenAndRefusesAnotherOwner() async throws {

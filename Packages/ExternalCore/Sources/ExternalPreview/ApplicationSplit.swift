@@ -2,13 +2,14 @@
 #if os(macOS)
 import AppKit
 import Combine
+import ServiceManagement
 import SwiftUI
 import ExternalCore
 import ExternalFlowWire
 
 enum ApplicationSplitFailure: Error {
     case conflict, unsupported, missing, changed, network, ownership, approval, install, response, timeout, browser
-    case vpnMissing, ambiguous, restart, cancelled, invalidExtension, interfaceMissing
+    case vpnMissing, ambiguous, restart, cancelled, invalidExtension, interfaceMissing, restricted
     var message: String {
         switch self {
         case .vpnMissing: "未检测到原 VPN。请先在原客户端连接，再回来重试。"
@@ -16,6 +17,7 @@ enum ApplicationSplitFailure: Error {
         case .restart: "macOS 要求重新启动才能使用网络扩展。重启后请再次开启应用直连。"
         case .cancelled: "已取消系统授权。你的应用方案已保留。"
         case .invalidExtension: "系统未接受此扩展。请核对安装位置、签名和公证状态，不要关闭系统保护。"
+        case .restricted: "此 Mac 的系统策略禁止启用该网络扩展。请联系管理员。"
         case .interfaceMissing: "扩展未能确认直连网络。请检查 Wi-Fi 或有线网络后重试。"
         case .conflict: "请先退出其他版本的 VPN Splitter，并用原版本核查上次分流是否已清理。"
         case .unsupported: "请仅开启应用规则。网站、IP 和关键字不能与应用一起开启。"
@@ -24,7 +26,7 @@ enum ApplicationSplitFailure: Error {
         case .changed: "方案或应用已变化，请重新载入后再试。"
         case .network: "无法确认原 VPN 和本机网络，或网络已变化。请检查原 VPN 后重试。"
         case .ownership: "已有其他代理配置或配置归属不明。请在原版本中停止并移除配置。"
-        case .approval: "扩展尚未就绪。请按照 macOS 提示允许网络扩展，必要时重启后再试。"
+        case .approval: "网络扩展尚未就绪。请在「设置 → 网络与安全」重新配置应用直连扩展。"
         case .install: "请使用「应用程序」中的签名联调版。"
         case .response: "无法确认扩展已载入本次应用列表，已请求停止。"
         case .timeout: "网络扩展没有及时响应，请核对系统授权。"
@@ -109,8 +111,23 @@ struct ApplicationPath: Equatable, Sendable {
     }
 }
 
+enum ApplicationExtensionStatus {
+    case unknown, missing, disabled, waiting, enabled
+
+    var label: String {
+        switch self {
+        case .unknown: "授权状态未确认"
+        case .missing: "当前版本尚未获准"
+        case .disabled: "网络扩展已关闭"
+        case .waiting: "等待系统批准"
+        case .enabled: "网络扩展已启用"
+        }
+    }
+}
+
 @MainActor
 protocol ApplicationProxyPort: AnyObject {
+    func extensionStatus() async throws -> ApplicationExtensionStatus
     func activate() async throws
     func inspect() async throws -> UUID?
     func start(_ id: UUID) async throws
@@ -136,6 +153,8 @@ final class ApplicationSplit: ObservableObject {
     @Published private(set) var selection: ApplicationSelection?
     @Published private(set) var unverifiedSources = 0
     @Published private(set) var authorized = false
+    @Published private(set) var extensionStatus: ApplicationExtensionStatus = .unknown
+    @Published private(set) var checkingExtension = false
     @Published private(set) var preparing = false
     @Published private(set) var failed = false
     private let port: (any ApplicationProxyPort)?
@@ -154,6 +173,20 @@ final class ApplicationSplit: ObservableObject {
     }
     var locked: Bool { phase != .idle && phase != .authorizing }
     var canStop: Bool { phase == .starting || phase == .running }
+    static let extensionSettingsPath = "系统设置 → 通用 → 登录项与扩展 → 网络扩展"
+
+    func openExtensionSettings() { SMAppService.openSystemSettingsLoginItems() }
+
+    func refreshExtensionStatus() async {
+        guard let port, !checkingExtension, phase == .idle else { return }
+        checkingExtension = true
+        defer { checkingExtension = false }
+        let status = (try? await port.extensionStatus()) ?? .unknown
+        guard phase == .idle else { return }
+        extensionStatus = status
+        if status != .enabled { authorized = false }
+    }
+
     var status: String {
         switch phase {
         case .idle: "应用直连 · 试用版"
@@ -210,11 +243,12 @@ final class ApplicationSplit: ObservableObject {
     }
 
     func activate(_ workspace: ExternalProfileWorkspace, consent: Bool) {
-        guard let port, consent, !authorized, phase == .idle, pending == nil else { return }
+        guard let port, consent, !checkingExtension, phase == .idle, pending == nil else { return }
         let selection: ApplicationSelection
         do { selection = try ApplicationSelection(workspace) }
         catch { failed = true; feedback = Self.message(error); return }
         phase = .authorizing
+        authorized = false
         preparing = true
         feedback = nil
         failed = false
@@ -230,10 +264,12 @@ final class ApplicationSplit: ObservableObject {
                 preparing = false
                 try await port.activate()
                 try Task.checkCancellation()
+                extensionStatus = .enabled
                 authorized = true
                 feedback = "网络扩展已获授权。准备好后，点击「开启应用直连」。"
             } catch {
                 guard !Task.isCancelled else { return }
+                extensionStatus = .unknown
                 failed = true
                 feedback = Self.message(error)
             }
@@ -246,7 +282,7 @@ final class ApplicationSplit: ObservableObject {
     /// One task owns begin, renewals and unwind. Cancellation cannot race a
     /// late preferences write with removal, or start a second generation.
     func start(_ workspace: ExternalProfileWorkspace, current: @escaping @MainActor () async throws -> ApplicationSelection) {
-        guard let port, authorized, phase == .idle, pending == nil else { return }
+        guard let port, authorized, !checkingExtension, phase == .idle, pending == nil else { return }
         let selection: ApplicationSelection
         do { selection = try ApplicationSelection(workspace) }
         catch { failed = true; feedback = Self.message(error); return }
@@ -268,6 +304,13 @@ final class ApplicationSplit: ObservableObject {
                     throw ApplicationSplitFailure.changed
                 }
                 try Task.checkCancellation()
+                let status = (try? await port.extensionStatus()) ?? .unknown
+                try Task.checkCancellation()
+                extensionStatus = status
+                guard status == .enabled else {
+                    authorized = false
+                    throw ApplicationSplitFailure.approval
+                }
                 guard try await current() == selection else { throw ApplicationSplitFailure.changed }
                 guard try await path() == initial else { throw ApplicationSplitFailure.network }
                 try Task.checkCancellation()

@@ -12,6 +12,8 @@ final class NativeApplicationProxy: NSObject, ApplicationProxyPort, @preconcurre
     private static let providerID = "io.github.xiaodou997.VPNSplitter.FlowProbeExtension"
     private var pending: OSSystemExtensionRequest?
     private var approval: (id: UUID, continuation: CheckedContinuation<Void, Error>)?
+    private var statusQuery: (request: OSSystemExtensionRequest, version: String,
+                              continuation: CheckedContinuation<ApplicationExtensionStatus, Error>)?
     private var outstanding: (UUID, CheckedContinuation<Data, Error>)?
 
     private func requireInstall() throws {
@@ -19,6 +21,44 @@ final class NativeApplicationProxy: NSObject, ApplicationProxyPort, @preconcurre
               Bundle.main.bundleURL.resolvingSymlinksInPath().deletingLastPathComponent().path == "/Applications" else {
             throw ApplicationSplitFailure.install
         }
+    }
+
+    func extensionStatus() async throws -> ApplicationExtensionStatus {
+        try requireInstall()
+        let bundle = Bundle.main.bundleURL.appendingPathComponent("Contents/Library/SystemExtensions")
+            .appendingPathComponent(Self.providerID + ".systemextension")
+        guard let version = Bundle(url: bundle)?.object(forInfoDictionaryKey: "CFBundleVersion") as? String,
+              statusQuery == nil else { throw ApplicationSplitFailure.approval }
+        let request = OSSystemExtensionRequest.propertiesRequest(forExtensionWithIdentifier: Self.providerID, queue: .main)
+        let timeout = Task {
+            try await Task.sleep(for: .seconds(3))
+            self.completeStatus(request, .failure(ApplicationSplitFailure.timeout))
+        }
+        defer { timeout.cancel() }
+        return try await withCheckedThrowingContinuation { continuation in
+            statusQuery = (request, version, continuation)
+            request.delegate = self
+            OSSystemExtensionManager.shared.submitRequest(request)
+        }
+    }
+
+    func request(_ request: OSSystemExtensionRequest, foundProperties properties: [OSSystemExtensionProperties]) {
+        guard let query = statusQuery, query.request === request else { return }
+        let matches = properties.filter {
+            $0.bundleIdentifier == Self.providerID && $0.bundleVersion == query.version && !$0.isUninstalling
+        }
+        let status: ApplicationExtensionStatus
+        if matches.isEmpty { status = .missing }
+        else if matches.count != 1 { status = .unknown }
+        else if matches[0].isAwaitingUserApproval { status = .waiting }
+        else { status = matches[0].isEnabled ? .enabled : .disabled }
+        completeStatus(request, .success(status))
+    }
+
+    private func completeStatus(_ request: OSSystemExtensionRequest, _ result: Result<ApplicationExtensionStatus, Error>) {
+        guard let query = statusQuery, query.request === request else { return }
+        statusQuery = nil
+        query.continuation.resume(with: result)
     }
 
     func activate() async throws {
@@ -59,11 +99,16 @@ final class NativeApplicationProxy: NSObject, ApplicationProxyPort, @preconcurre
         complete(request, failure: result == .completed ? nil : .restart)
     }
     func request(_ request: OSSystemExtensionRequest, didFailWithError error: Error) {
+        if statusQuery?.request === request {
+            completeStatus(request, .failure(error))
+            return
+        }
         let code = (error as NSError).code
         let failure: ApplicationSplitFailure
         switch code {
         case 3: failure = .install
-        case 2, 4...10: failure = .invalidExtension
+        case 2, 4...9: failure = .invalidExtension
+        case 10: failure = .restricted
         case 11, 12: failure = .cancelled
         default: failure = .approval
         }
