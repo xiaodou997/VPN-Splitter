@@ -157,7 +157,7 @@ struct ExternalSettingsView: View {
     @ViewBuilder private var security: some View {
         group("系统权限") {
             if ApplicationSplit.available {
-                row("square.grid.2x2", "应用直连扩展", "从主窗口核对应用后，可按提示申请系统授权。") {
+                row("square.grid.2x2", "应用直连扩展", "首次从主窗口开启应用直连时，可按提示申请系统授权。") {
                     Button("查看") { show(.rules) }
                 }
             } else {

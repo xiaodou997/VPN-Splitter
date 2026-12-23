@@ -14,16 +14,14 @@ struct ExternalInstalledApplication: Identifiable, Hashable, Sendable {
     var chromeHelperCode: Data? = nil
 }
 
-enum ExternalApplicationCatalogError: Error {
-    case scanFailed
-}
-
 /// Read-only app discovery for rule authoring. It scans only standard Applications
 /// roots, never app containers/data, and returns no filesystem path to the rule store.
 actor ExternalApplicationCatalog {
     static let shared = ExternalApplicationCatalog()
+    static let picker = ExternalApplicationCatalog()
 
     func scan(verifying identities: Set<String>? = nil) throws -> [ExternalInstalledApplication] {
+        try Task.checkCancellation()
         let manager = FileManager.default
         var roots = [URL(fileURLWithPath: "/Applications", isDirectory: true),
                      URL(fileURLWithPath: "/System/Applications", isDirectory: true)]
@@ -48,6 +46,7 @@ actor ExternalApplicationCatalog {
                 }
             }
         }
+        try Task.checkCancellation()
         if identities != nil { return Array(verified.values) }
         return bySigningID.values.sorted {
             let order = $0.displayName.localizedStandardCompare($1.displayName)
@@ -77,7 +76,11 @@ actor ExternalApplicationCatalog {
             includingPropertiesForKeys: [.isDirectoryKey, .isPackageKey],
             options: [.skipsHiddenFiles, .skipsPackageDescendants]) {
             while let item = enumerator.nextObject() as? URL {
-                if item.pathExtension.caseInsensitiveCompare("app") == .orderedSame { candidates.insert(item) }
+                if Task.isCancelled { break }
+                if item.pathExtension.caseInsensitiveCompare("app") == .orderedSame {
+                    candidates.insert(item)
+                    enumerator.skipDescendants()
+                }
             }
         }
         return candidates
@@ -99,20 +102,19 @@ actor ExternalApplicationCatalog {
               let values = information as? [String: Any],
               let identifier = values[kSecCodeInfoIdentifier as String] as? String,
               valid(identifier), identities?.contains(identifier) != false else { return nil }
-        let signedCode = values[kSecCodeInfoUnique as String] as? Data
+        guard let signedCode = values[kSecCodeInfoUnique as String] as? Data, !signedCode.isEmpty else { return nil }
+        // The picker needs only identity metadata. Hashing every app's sealed
+        // resources delays the list and is still required when authorizing or starting.
+        guard identities != nil else {
+            return .init(displayName: name, signingIdentifier: identifier,
+                         bundleIdentifier: bundle.bundleIdentifier, location: url)
+        }
         var requirement: SecRequirement?
-        if identities != nil {
-            guard SecRequirementCreateWithString("anchor apple generic" as CFString, [], &requirement) == errSecSuccess,
-                  requirement != nil else { return nil }
-        }
-        guard SecStaticCodeCheckValidity(staticCode, [], requirement) == errSecSuccess else { return nil }
-        let signed = requirement != nil
-        var companion: Data?
-        if signed && identifier == "com.google.Chrome" {
-            companion = chromeCode(in: url, bundle: bundle, parent: values)
-        }
+        guard SecRequirementCreateWithString("anchor apple generic" as CFString, [], &requirement) == errSecSuccess,
+              let requirement, SecStaticCodeCheckValidity(staticCode, [], requirement) == errSecSuccess else { return nil }
+        let companion = identifier == "com.google.Chrome" ? chromeCode(in: url, bundle: bundle, parent: values) : nil
         return .init(displayName: name, signingIdentifier: identifier, bundleIdentifier: bundle.bundleIdentifier,
-                     location: url, verifiedCode: signed ? signedCode : nil, chromeHelperCode: companion)
+                     location: url, verifiedCode: signedCode, chromeHelperCode: companion)
     }
 
     private static func chromeCode(in url: URL, bundle: Bundle, parent: [String: Any]) -> Data? {
@@ -153,35 +155,53 @@ actor ExternalApplicationCatalog {
 
 @MainActor
 final class ExternalApplicationSearchModel: ObservableObject {
+    enum State { case loading, loaded, timedOut }
     @Published var query = ""
     @Published private(set) var applications: [ExternalInstalledApplication] = []
     private(set) var ambiguousNames = Set<String>()
-    @Published private(set) var loading = false
-    @Published private(set) var message = "正在读取本机应用列表…"
+    @Published private(set) var state: State = .loading
+    @Published private(set) var attempt = UUID()
 
     var results: [ExternalInstalledApplication] {
         let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !needle.isEmpty else { return Array(applications.prefix(80)) }
-        return Array(applications.filter {
+        guard !needle.isEmpty else { return applications }
+        return applications.filter {
             $0.displayName.localizedCaseInsensitiveContains(needle) ||
             $0.signingIdentifier.localizedCaseInsensitiveContains(needle) ||
             ($0.bundleIdentifier?.localizedCaseInsensitiveContains(needle) ?? false)
-        }.prefix(80))
+        }
     }
 
-    func load() {
-        guard !loading, applications.isEmpty else { return }
-        loading = true
-        Task { @MainActor [self] in
-            defer { loading = false }
-            do {
-                applications = try await ExternalApplicationCatalog.shared.scan()
-                ambiguousNames = Set(Dictionary(grouping: applications, by: \.displayName).filter { $0.value.count > 1 }.keys)
-                message = applications.isEmpty ? "没有找到可用的已签名应用。" : "找到 \(applications.count) 个可选择应用。"
-            } catch {
-                message = "无法读取应用列表；没有修改规则或网络。"
-            }
+    func retry() {
+        state = .loading
+        attempt = UUID()
+    }
+
+    func load() async {
+        guard state == .loading else { return }
+        let current = attempt
+        let scan = Task { try await ExternalApplicationCatalog.picker.scan() }
+        let deadline = Task {
+            try await Task.sleep(for: .seconds(8))
+            guard attempt == current, state == .loading else { return }
+            state = .timedOut
+            scan.cancel()
         }
+        defer { deadline.cancel() }
+        let result = await withTaskCancellationHandler {
+            await scan.result
+        } onCancel: {
+            scan.cancel()
+            deadline.cancel()
+        }
+        guard !Task.isCancelled, attempt == current, state == .loading else { return }
+        guard case .success(let apps) = result else {
+            state = .timedOut
+            return
+        }
+        ambiguousNames = Set(Dictionary(grouping: apps, by: \.displayName).filter { $0.value.count > 1 }.keys)
+        applications = apps
+        state = .loaded
     }
 }
 
@@ -230,7 +250,6 @@ extension ApplicationChoices {
 struct ExternalApplicationPicker: View {
     @StateObject private var search = ExternalApplicationSearchModel()
     @State var choices: ApplicationChoices
-    var applicationTrial = false
     let selected: ([ExternalInstalledApplication]) throws -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var failure: String?
@@ -238,11 +257,59 @@ struct ExternalApplicationPicker: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             SplitHeading(symbol: "square.grid.2x2", title: "选择应用")
-            TextField("搜索应用名称", text: $search.query).textFieldStyle(.roundedBorder).controlSize(.large)
-            if search.loading { ProgressView(search.message) }
-            else if search.results.isEmpty {
-                ContentUnavailableView(search.applications.isEmpty ? search.message : "没有找到匹配的应用",
-                                       systemImage: "magnifyingglass")
+            HStack(spacing: 8) {
+                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                TextField("搜索应用名称或标识", text: $search.query)
+                    .textFieldStyle(.plain)
+                if !search.query.isEmpty {
+                    Button { search.query = "" } label: { Image(systemName: "xmark.circle.fill") }
+                        .buttonStyle(.plain).foregroundStyle(.secondary).accessibilityLabel("清除搜索")
+                }
+            }
+            .padding(10)
+            .background(SplitStyle.background, in: .rect(cornerRadius: 9))
+            .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(SplitStyle.separator))
+            applicationList
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(SplitStyle.background, in: .rect(cornerRadius: 10))
+            if let failure { SplitNotice(text: failure, warning: true) }
+            HStack {
+                if !choices.values.isEmpty { Text("已选 \(choices.values.count) 个").foregroundStyle(.secondary) }
+                Spacer()
+                Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("保存选择") {
+                    do { try selected(choices.values); dismiss() }
+                    catch { failure = (error as? RuleInputError)?.message ?? (error as? ExternalProfileError)?.message ?? "无法保存，请重新选择应用。" }
+                }.buttonStyle(SplitPrimaryStyle()).keyboardShortcut(.defaultAction).disabled(choices.values.isEmpty)
+            }
+        }
+        .padding(22).frame(width: 470, height: 460)
+        .background(SplitStyle.paper)
+        .task(id: search.attempt) { await search.load() }
+    }
+
+    @ViewBuilder private var applicationList: some View {
+        switch search.state {
+        case .loading:
+            HStack(spacing: 8) {
+                ProgressView().controlSize(.small)
+                Text("正在查找本机应用…").foregroundStyle(.secondary)
+            }
+        case .timedOut:
+            ContentUnavailableView {
+                Label("读取应用列表超时", systemImage: "clock")
+            } actions: {
+                Button("重试") { search.retry() }
+            }
+        case .loaded:
+            if search.applications.isEmpty {
+                ContentUnavailableView {
+                    Label("没有找到可选应用", systemImage: "app")
+                } actions: {
+                    Button("重新查找") { search.retry() }
+                }
+            } else if search.results.isEmpty {
+                ContentUnavailableView("没有匹配的应用", systemImage: "magnifyingglass")
             } else {
                 List(search.results) { app in
                     let saved = choices.saved.contains(app.id)
@@ -269,20 +336,9 @@ struct ExternalApplicationPicker: View {
                         }.contentShape(.rect).padding(.vertical, 4)
                     }.buttonStyle(.plain).disabled(saved).help(app.signingIdentifier)
                         .accessibilityValue(saved ? "已保存" : checked ? "已选" : "未选")
-                }.listStyle(.inset).clipShape(.rect(cornerRadius: 12))
-            }
-            SplitNotice(text: failure ?? (applicationTrial ? "保存后，请打开要直连的应用开关，再核对本次选择。" : "保存后可在“应用”中查看。目前还不能按应用分流。"), warning: failure != nil)
-            HStack {
-                Spacer()
-                Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("保存选择（\(choices.values.count)）") {
-                    do { try selected(choices.values); dismiss() }
-                    catch { failure = (error as? RuleInputError)?.message ?? (error as? ExternalProfileError)?.message ?? "无法保存，请重新选择应用。" }
-                }.buttonStyle(SplitPrimaryStyle()).disabled(choices.values.isEmpty)
+                }.listStyle(.plain).scrollContentBackground(.hidden).clipShape(.rect(cornerRadius: 10))
             }
         }
-        .padding(24).frame(width: 470, height: 520)
-        .task { search.load() }
     }
 }
 #endif

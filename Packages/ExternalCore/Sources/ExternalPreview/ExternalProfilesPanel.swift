@@ -112,9 +112,9 @@ struct ExternalProfilesPanel: View {
                 if draft?.enabledRules.contains(where: { $0.kind != .application }) == true {
                     SplitNotice(text: "请先停用网站、IP 和关键字规则，或新建一套应用方案。", warning: true)
                 } else if !locked && chromeOnly {
-                    SplitNotice(text: "点击左侧「核对应用」。开启后，用 Chrome 和未选中的浏览器对比出口。")
+                    SplitNotice(text: "开启后，Chrome 和同版本网络助手的新 IPv4 连接会尝试直连。可用未选中的浏览器对比出口。")
                 } else if !locked && (!applications || !all.isEmpty) {
-                    SplitNotice(text: applications ? "选中应用后还需确认开启。第三方 VPN 的保护策略可能阻止直连。" : "此构建只验证按应用直连。这里可以编辑地址规则。")
+                    SplitNotice(text: applications ? "开启后，已启用应用的新 IPv4 连接会尝试直连。第三方 VPN 的保护策略可能阻止直连。" : "此构建只验证按应用直连。这里可以编辑地址规则。")
                 }
             } else if profiles.hasRouteUnsupportedRules {
                 SplitNotice(text: "这套方案含有不能执行的应用或关键字规则。请先停用这些规则。", warning: true)
@@ -167,7 +167,7 @@ struct ExternalProfilesPanel: View {
             applications = appTrial; clearSearch()
             if appTrial {
                 if all.isEmpty && !profiles.hasUnsavedChanges { sheet = .application(nil) }
-                else { error = "请打开要直连的应用开关，再核对选择。" }
+                else { error = "请打开要直连的应用开关，再点击「开启应用直连」。" }
                 return
             }
             if !profiles.hasUnsavedChanges {
@@ -423,7 +423,7 @@ struct ExternalProfilesPanel: View {
             }
         case .application(let id):
             let identities = Set((draft?.rules ?? []).filter { $0.id != id }.compactMap(\.applicationIdentifier))
-            ExternalApplicationPicker(choices: ApplicationChoices(saved: identities, single: id != nil), applicationTrial: appTrial) { apps in
+            ExternalApplicationPicker(choices: ApplicationChoices(saved: identities, single: id != nil)) { apps in
                 guard !disabled, !profiles.hasUnsavedChanges else { throw ExternalProfileError.busy }
                 if let id, let app = apps.first {
                     profiles.bindApplication(id, app: app); profiles.save()

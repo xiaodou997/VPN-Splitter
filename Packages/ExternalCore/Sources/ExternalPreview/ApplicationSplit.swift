@@ -13,7 +13,7 @@ enum ApplicationSplitFailure: Error {
         switch self {
         case .vpnMissing: "未检测到原 VPN。请先在原客户端连接，再回来重试。"
         case .ambiguous: "检测到多条网络路径，无法确定原 VPN 和直连网络。本次未开启。"
-        case .restart: "macOS 要求重新启动才能使用网络扩展。重启后请再次核对应用。"
+        case .restart: "macOS 要求重新启动才能使用网络扩展。重启后请再次开启应用直连。"
         case .cancelled: "已取消系统授权。你的应用方案已保留。"
         case .invalidExtension: "系统未接受此扩展。请核对安装位置、签名和公证状态，不要关闭系统保护。"
         case .interfaceMissing: "扩展未能确认直连网络。请检查 Wi-Fi 或有线网络后重试。"
@@ -21,7 +21,7 @@ enum ApplicationSplitFailure: Error {
         case .unsupported: "请仅开启应用规则。网站、IP 和关键字不能与应用一起开启。"
         case .browser: "无法确认 Chrome 与其内置网络助手的版本和签名。请检查是否有多份 Chrome，完成更新并重新打开后再试。"
         case .missing: "有应用无法确认身份或存在多个版本。请重新选择已签名的应用。"
-        case .changed: "方案或应用已变化，请重新载入后核对。"
+        case .changed: "方案或应用已变化，请重新载入后再试。"
         case .network: "无法确认原 VPN 和本机网络，或网络已变化。请检查原 VPN 后重试。"
         case .ownership: "已有其他代理配置或配置归属不明。请在原版本中停止并移除配置。"
         case .approval: "扩展尚未就绪。请按照 macOS 提示允许网络扩展，必要时重启后再试。"
@@ -120,7 +120,7 @@ protocol ApplicationProxyPort: AnyObject {
 
 @MainActor
 final class ApplicationSplit: ObservableObject {
-    enum Phase { case idle, reviewing, authorizing, starting, running, stopping, recovery }
+    enum Phase { case idle, authorizing, starting, running, stopping, recovery }
     static let available: Bool = {
         #if VPN_APPLICATION_HOST
         return Bundle.main.bundleIdentifier == "io.github.xiaodou997.VPNSplitter.FlowProbe" &&
@@ -152,14 +152,13 @@ final class ApplicationSplit: ObservableObject {
             else { defaults.removeObject(forKey: Self.recoveryKey) }
         }
     }
-    var locked: Bool { phase != .idle }
+    var locked: Bool { phase != .idle && phase != .authorizing }
     var canStop: Bool { phase == .starting || phase == .running }
     var status: String {
         switch phase {
         case .idle: "应用直连 · 试用版"
-        case .reviewing: "等待确认"
-        case .authorizing: "等待系统授权"
-        case .starting: "正在核对应用与网络"
+        case .authorizing: preparing ? "正在检查应用和网络" : "等待系统授权"
+        case .starting: "正在开启应用直连"
         case .running: "规则已载入 · 出口待核实"
         case .stopping: "正在关闭并核对"
         case .recovery: "上次关闭待核对"
@@ -205,53 +204,58 @@ final class ApplicationSplit: ObservableObject {
         if port != nil && pending != nil { phase = .recovery }
     }
 
-    func review(_ workspace: ExternalProfileWorkspace) {
-        guard port != nil, phase == .idle else { return }
-        feedback = nil
-        failed = false
-        report = nil
-        unverifiedSources = 0
-        do {
-            selection = try ApplicationSelection(workspace)
-            phase = .reviewing
-        } catch { failed = true; feedback = Self.message(error) }
-    }
-
     func dismiss() {
-        guard phase == .reviewing || phase == .idle else { return }
-        selection = nil
+        guard phase == .idle else { return }
         feedback = nil
-        phase = .idle
     }
 
-    func activate(consent: Bool) {
-        guard let port, consent, phase == .reviewing, let selection else { return }
+    func activate(_ workspace: ExternalProfileWorkspace, consent: Bool) {
+        guard let port, consent, !authorized, phase == .idle, pending == nil else { return }
+        let selection: ApplicationSelection
+        do { selection = try ApplicationSelection(workspace) }
+        catch { failed = true; feedback = Self.message(error); return }
         phase = .authorizing
         preparing = true
         feedback = nil
+        failed = false
         job = Task {
             do {
+                try Task.checkCancellation()
                 let original = try await path()
+                try Task.checkCancellation()
                 guard let index = original.link.linkIndex else { throw ApplicationSplitFailure.network }
                 _ = try await resolve(selection, index).validated()
                 guard try await path() == original else { throw ApplicationSplitFailure.network }
                 try Task.checkCancellation()
                 preparing = false
                 try await port.activate()
+                try Task.checkCancellation()
                 authorized = true
-            } catch { feedback = Self.message(error) }
+                feedback = "网络扩展已获授权。准备好后，点击「开启应用直连」。"
+            } catch {
+                guard !Task.isCancelled else { return }
+                failed = true
+                feedback = Self.message(error)
+            }
             preparing = false
-            phase = .reviewing
             job = nil
+            phase = .idle
         }
     }
 
     /// One task owns begin, renewals and unwind. Cancellation cannot race a
     /// late preferences write with removal, or start a second generation.
-    func start(consent: Bool, current: @escaping @MainActor () async throws -> ApplicationSelection) {
-        guard let port, authorized, consent, phase == .reviewing, let selection, pending == nil else { return }
+    func start(_ workspace: ExternalProfileWorkspace, current: @escaping @MainActor () async throws -> ApplicationSelection) {
+        guard let port, authorized, phase == .idle, pending == nil else { return }
+        let selection: ApplicationSelection
+        do { selection = try ApplicationSelection(workspace) }
+        catch { failed = true; feedback = Self.message(error); return }
+        self.selection = selection
         phase = .starting
         feedback = nil
+        failed = false
+        report = nil
+        unverifiedSources = 0
         job = Task {
             var failure: String?
             do {
@@ -296,7 +300,14 @@ final class ApplicationSplit: ObservableObject {
     }
 
     func stop() {
-        if phase == .reviewing { dismiss(); return }
+        if phase == .authorizing {
+            job?.cancel()
+            job = nil
+            preparing = false
+            feedback = nil
+            phase = .idle
+            return
+        }
         guard canStop else { return }
         phase = .stopping
         job?.cancel()

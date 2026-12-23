@@ -165,10 +165,12 @@ struct ConsumerMenu: View {
                 if split.canStop { split.stop() } else if managed { tunnel.stop() } else if helper.active { helper.stop() }
                 show(.rules)
             }
+        } else if split.phase == .authorizing {
+            Button("取消等待授权") { split.stop() }
         } else if split.phase == .recovery || helper.needsRecovery || tunnel.recovery {
             Button("检查网络…") { show(.recovery) }
         } else {
-            Button(connections.managed ? (tunnel.trial ? "连接 VPN…" : "检查分流范围…") : (ApplicationSplit.available ? "核对应用…" : ExternalDetection.hasEmbeddedHelper ? "开启分流…" : "预览规则…")) { show(.start) }
+            Button(connections.managed ? (tunnel.trial ? "连接 VPN…" : "检查分流范围…") : (ApplicationSplit.available ? "开启应用直连…" : ExternalDetection.hasEmbeddedHelper ? "开启分流…" : "预览规则…")) { show(.start) }
                 .disabled(split.locked || tunnel.locked || helper.locksRules || connections.busy)
         }
         Button("设置…") { NSApp.activate(); openSettings() }

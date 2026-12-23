@@ -25,16 +25,17 @@ struct ExternalRootView: View {
     @Environment(\.openSettings) private var openSettings
     @State private var showBlocked = false
     @State private var showTunnel = false
+    @State private var confirmApplicationAuthorization = false
 
     private var switchLocked: Bool {
-        split.locked || tunnel.locked || helper.locksRules || helper.active || profiles.busy || profiles.hasUnsavedChanges || connections.locked
+        split.locked || split.phase == .authorizing || tunnel.locked || helper.locksRules || helper.active || profiles.busy || profiles.hasUnsavedChanges || connections.locked
     }
     private var selectedRules: [ExternalSavedRule] { profiles.editor.draft?.enabledRules ?? [] }
     private var title: String {
         if split.phase == .recovery { return "检查网络" }
         if split.canStop { return "关闭应用直连" }
         if split.phase == .stopping { return "正在关闭…" }
-        if split.locked { return "请核对应用" }
+        if split.phase == .authorizing { return "取消等待授权" }
         if helper.active { return "关闭分流" }
         if helper.prepared { return helper.cleanupUnconfirmed ? "正在开启…" : "请确认规则" }
         if helper.needsRecovery { return "检查网络" }
@@ -53,7 +54,7 @@ struct ExternalRootView: View {
         if !profiles.batchText.isEmpty { return "完成添加" }
         if ApplicationSplit.available {
             if profiles.hasUnsavedChanges { return "完成编辑" }
-            return selectedRules.isEmpty ? "选择应用" : "核对应用"
+            return selectedRules.isEmpty ? "选择应用" : "开启应用直连"
         }
         if profiles.hasRouteUnsupportedRules { return "检查规则" }
         if profiles.hasUnsavedChanges { return "完成编辑" }
@@ -72,6 +73,7 @@ struct ExternalRootView: View {
         return "分流未开启"
     }
     private var disabled: Bool {
+        if split.phase == .authorizing { return false }
         if split.locked { return !split.canStop && split.phase != .recovery }
         if helper.active || helper.needsRecovery { return helper.busy }
         if tunnel.submitted { return false }
@@ -119,6 +121,15 @@ struct ExternalRootView: View {
             Button("先添加规则", role: .cancel) {}
             Button("重新检查") { model.detect(previewRules: false) }
         } message: { Text("请在原来的 VPN 应用中连接，再回到这里。你也可以先添加规则。") }
+        .alert("允许应用直连扩展？", isPresented: $confirmApplicationAuthorization) {
+            Button("取消", role: .cancel) {}
+            Button("已准备好，申请授权") {
+                guard !disabled, !connections.managed, !profiles.hasUnsavedChanges else { return }
+                split.activate(profiles.editor.workspace, consent: true)
+            }
+        } message: {
+            Text("请确认已获测试授权，并已准备隔离环境和独立恢复方式。批准后，可从当前页面开启所选应用的新 IPv4 连接直连。")
+        }
         .onChange(of: selection, initial: true) { _, next in
             if next == .start {
                 selection = .rules
@@ -147,9 +158,9 @@ struct ExternalRootView: View {
             if !helper.cleanupUnconfirmed && !helper.busy { helper.invalidate() }
             showBlocked = false
         }
-        .onChange(of: split.phase, initial: true) { _, phase in
+        .onChange(of: split.phase, initial: true) { previous, phase in
             if phase == .recovery { selection = .recovery }
-            else if phase == .idle && split.feedback != nil { selection = .rules }
+            else if phase == .idle && previous != .authorizing && split.feedback != nil { selection = .rules }
         }
         .onChange(of: helper.needsRecovery) { _, value in if value { selection = .recovery } }
         .onChange(of: helper.active) { previous, value in
@@ -182,8 +193,15 @@ struct ExternalRootView: View {
                             .buttonStyle(.plain).accessibilityLabel("关闭提示")
                     }
                 }
-                if split.locked && split.phase != .recovery {
-                    ApplicationSplitPanel(split: split, profiles: profiles)
+                if split.phase == .authorizing {
+                    HStack {
+                        SplitNotice(text: split.preparing ? "正在检查 VPN、应用版本和签名。" :
+                            "请在 macOS 系统设置中允许网络扩展。取消等待后，仍可在系统设置中处理已提交的请求。")
+                        Button("取消等待") { split.stop() }
+                    }
+                }
+                if split.selection != nil {
+                    ApplicationSplitPanel(split: split)
                 } else if helper.prepared {
                     ExternalHelperSessionPanel(helper: helper, profiles: profiles)
                 } else {
@@ -377,6 +395,7 @@ struct ExternalRootView: View {
     private func primary() {
         guard !disabled else { return }
         stopped = nil
+        if split.phase == .authorizing { split.stop(); return }
         if split.canStop { if confirmSplitStop(managed: false) { split.stop() }; return }
         if split.phase == .recovery { selection = .recovery; return }
         if helper.active { if confirmSplitStop(managed: false), helper.active { helper.stop() }; return }
@@ -397,7 +416,11 @@ struct ExternalRootView: View {
                 NotificationCenter.default.post(name: .splitFocusTarget, object: nil)
                 return
             }
-            split.review(profiles.editor.workspace)
+            if split.authorized {
+                split.start(profiles.editor.workspace) { try await ApplicationSelection(profiles.confirmedWorkspace()) }
+            } else {
+                confirmApplicationAuthorization = true
+            }
             return
         }
         if profiles.hasRouteUnsupportedRules && !profiles.hasUnsavedChanges { showBlocked = true; return }

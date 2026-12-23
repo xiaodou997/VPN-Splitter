@@ -16,7 +16,8 @@ private final class FakeApplicationPort: ApplicationProxyPort {
     var calls = 0
     var beforeStartReturns: (() -> Void)?
     private var lease: ApplicationFlowLease?
-    func activate() async throws {}
+    var onActivate: (() async throws -> Void)?
+    func activate() async throws { try await onActivate?() }
     func inspect() async throws -> UUID? { owner }
     func start(_ id: UUID) async throws {
         starts += 1
@@ -83,13 +84,12 @@ private final class ApplicationFixture {
               resolve: { selection, index in try selection.resolve([Self.app], interfaceIndex: index) })
     }
     func authorize(_ session: ApplicationSplit) async throws {
-        session.review(document)
-        session.activate(consent: true)
-        try await wait(session, .reviewing)
+        session.activate(document, consent: true)
+        try await wait(session, .idle)
         XCTAssertTrue(session.authorized)
     }
     func begin(_ session: ApplicationSplit) {
-        session.start(consent: true) { try ApplicationSelection(self.document) }
+        session.start(document) { try ApplicationSelection(self.document) }
     }
     func wait(_ session: ApplicationSplit, _ stage: ApplicationSplit.Phase) async throws {
         for _ in 0..<300 where session.phase != stage { try await Task.sleep(for: .milliseconds(5)) }
@@ -140,9 +140,8 @@ final class ApplicationSplitTests: XCTestCase {
         let f = F()
         defer { f.cleanup() }
         let session = f.make()
-        session.review(F.workspace([rule]))
-        session.activate(consent: true)
-        try await f.wait(session, .reviewing)
+        session.activate(F.workspace([rule]), consent: true)
+        try await f.wait(session, .idle)
         XCTAssertFalse(session.authorized)
         XCTAssertNotNil(session.feedback)
         XCTAssertEqual(f.port.starts, 0)
@@ -152,13 +151,12 @@ final class ApplicationSplitTests: XCTestCase {
         let f = ApplicationFixture()
         defer { f.cleanup() }
         let session = f.make()
-        session.review(f.document)
         f.begin(session)
-        XCTAssertEqual(session.phase, .reviewing)
-        session.dismiss()
+        session.activate(f.document, consent: false)
+        XCTAssertEqual(session.phase, .idle)
+        XCTAssertFalse(session.authorized)
         try await f.authorize(session)
-        session.start(consent: false) { try ApplicationSelection(f.document) }
-        XCTAssertEqual(session.phase, .reviewing)
+        XCTAssertEqual(f.port.starts, 0)
         f.begin(session)
         f.begin(session)
         try await f.wait(session, .running)
@@ -181,6 +179,36 @@ final class ApplicationSplitTests: XCTestCase {
         try await f.wait(session, .idle)
         XCTAssertEqual(f.port.calls, 0)
         XCTAssertEqual(f.port.stops, 1)
+    }
+
+    @MainActor func testApprovalCanBeLeftAndLateCompletionCannotAuthorizeOrStart() async throws {
+        let f = ApplicationFixture()
+        defer { f.cleanup() }
+        let session = f.make()
+        let entered = expectation(description: "waiting for system approval")
+        var reply: CheckedContinuation<Void, Never>?
+        f.port.onActivate = {
+            await withCheckedContinuation {
+                reply = $0
+                entered.fulfill()
+            }
+        }
+        session.activate(f.document, consent: true)
+        await fulfillment(of: [entered], timeout: 2)
+        XCTAssertEqual(session.phase, .authorizing)
+        XCTAssertFalse(session.locked)
+        session.stop()
+        XCTAssertEqual(session.phase, .idle)
+        XCTAssertFalse(session.preparing)
+
+        f.port.onActivate = { throw ApplicationSplitFailure.cancelled }
+        session.activate(f.document, consent: true)
+        reply?.resume()
+        try await f.wait(session, .idle)
+        XCTAssertFalse(session.authorized)
+        XCTAssertEqual(session.feedback, ApplicationSplitFailure.cancelled.message)
+        XCTAssertEqual(f.port.starts, 0)
+        XCTAssertNil(f.port.owner)
     }
 
     @MainActor func testStaleReceiptRecoverySurvivesReopenAndRefusesAnotherOwner() async throws {
@@ -212,11 +240,10 @@ final class ApplicationSplitTests: XCTestCase {
         defer { f.cleanup() }
         let session = f.make()
         try await f.authorize(session)
-        session.start(consent: true) { try ApplicationSelection(ApplicationFixture.workspace([ApplicationFixture.rule])) }
+        session.start(f.document) { try ApplicationSelection(ApplicationFixture.workspace([ApplicationFixture.rule])) }
         try await f.wait(session, .idle)
         XCTAssertEqual(f.port.starts, 0)
         f.port.beforeStartReturns = { [weak f] in f?.index = 9 }
-        session.review(f.document)
         f.begin(session)
         try await f.wait(session, .idle)
         XCTAssertEqual(f.port.stops, 1)

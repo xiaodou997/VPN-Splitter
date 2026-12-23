@@ -11,7 +11,7 @@ import ExternalFlowWire
 final class NativeApplicationProxy: NSObject, ApplicationProxyPort, @preconcurrency OSSystemExtensionRequestDelegate {
     private static let providerID = "io.github.xiaodou997.VPNSplitter.FlowProbeExtension"
     private var pending: OSSystemExtensionRequest?
-    private var approval: CheckedContinuation<Void, Error>?
+    private var approval: (id: UUID, continuation: CheckedContinuation<Void, Error>)?
     private var outstanding: (UUID, CheckedContinuation<Data, Error>)?
 
     private func requireInstall() throws {
@@ -22,14 +22,29 @@ final class NativeApplicationProxy: NSObject, ApplicationProxyPort, @preconcurre
     }
 
     func activate() async throws {
-        guard pending == nil, try await inspect() == nil else { throw ApplicationSplitFailure.ownership }
+        guard try await inspect() == nil else { throw ApplicationSplitFailure.ownership }
         try Task.checkCancellation()
-        try await withCheckedThrowingContinuation { continuation in
-            let request = OSSystemExtensionRequest.activationRequest(forExtensionWithIdentifier: Self.providerID, queue: .main)
-            pending = request
-            approval = continuation
-            request.delegate = self
-            OSSystemExtensionManager.shared.submitRequest(request)
+        let id = UUID()
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                guard !Task.isCancelled else { continuation.resume(throwing: CancellationError()); return }
+                // A retry can reach MainActor before the previous cancellation
+                // handler. Replace only the waiter, keeping the OS request.
+                approval?.continuation.resume(throwing: CancellationError())
+                approval = (id, continuation)
+                guard pending == nil else { return }
+                let request = OSSystemExtensionRequest.activationRequest(forExtensionWithIdentifier: Self.providerID, queue: .main)
+                pending = request
+                request.delegate = self
+                OSSystemExtensionManager.shared.submitRequest(request)
+            }
+        } onCancel: {
+            Task { @MainActor in
+                guard self.approval?.id == id else { return }
+                let waiter = self.approval
+                self.approval = nil
+                waiter?.continuation.resume(throwing: CancellationError())
+            }
         }
     }
 
@@ -56,7 +71,7 @@ final class NativeApplicationProxy: NSObject, ApplicationProxyPort, @preconcurre
     }
     private func complete(_ request: OSSystemExtensionRequest, failure: ApplicationSplitFailure?) {
         guard request === pending else { return }
-        let continuation = approval
+        let continuation = approval?.continuation
         pending = nil
         approval = nil
         if let failure { continuation?.resume(throwing: failure) }
