@@ -19,7 +19,7 @@ private struct FakeFailure: Error {}
 /// Scripted in-memory datagram source. Reads follow the script; when it is
 /// exhausted the read parks until `push`, `endReads` or `close`.
 private final class FakeDatagramSource: ExternalFlowUDPDatagramSource, @unchecked Sendable {
-    enum Step { case batch([ExternalFlowUDPDatagram]), end, fail }
+    enum Step { case batch([ExternalFlowUDPDatagram]), end, fail, emptyForever }
     typealias Waiter = CheckedContinuation<[ExternalFlowUDPDatagram]?, Error>
 
     private struct State {
@@ -35,6 +35,13 @@ private final class FakeDatagramSource: ExternalFlowUDPDatagramSource, @unchecke
     var written: [ExternalFlowUDPDatagram] { state.withLock { $0.written } }
     var closed: Bool { state.withLock { $0.closed } }
 
+    func push(_ batch: [ExternalFlowUDPDatagram]) {
+        let waiter = state.withLock { s -> Waiter? in
+            if !s.waiters.isEmpty { return s.waiters.removeFirst() }
+            s.script.append(.batch(batch)); return nil
+        }
+        waiter?.resume(returning: batch)
+    }
     func endReads() {
         let waiter = state.withLock { s -> Waiter? in
             if !s.waiters.isEmpty { return s.waiters.removeFirst() }
@@ -51,6 +58,7 @@ private final class FakeDatagramSource: ExternalFlowUDPDatagramSource, @unchecke
                     if s.closed { return .resume(nil) }
                     if !s.script.isEmpty {
                         switch s.script.removeFirst() {
+                        case .emptyForever: s.script = [.emptyForever]; return .resume([])
                         case .batch(let batch): return .resume(batch)
                         case .end: return .resume(nil)
                         case .fail: return .fail
@@ -160,36 +168,57 @@ private final class FakeLink: ExternalFlowUDPLink, @unchecked Sendable {
     }
 }
 
+/// Endpoints passed to `hold` stay unfinished until `resume`, like an address
+/// that waits for a route or a connection that is slow to become ready.
 private final class FakeLinkFactory: ExternalFlowUDPLinkFactory, @unchecked Sendable {
     private struct State {
         var endpoints: [ExternalFlowUDPEndpoint] = []
-        var links: [FakeLink] = []
+        var links: [ExternalFlowUDPEndpoint: FakeLink] = [:]
+        var held: Set<ExternalFlowUDPEndpoint> = []
+        var waiters: [ExternalFlowUDPEndpoint: CheckedContinuation<Void, Never>] = [:]
         var failOnMake = false
     }
     private let state = LockedBox(State())
 
     var made: [ExternalFlowUDPEndpoint] { state.withLock { $0.endpoints } }
-    var links: [FakeLink] { state.withLock { $0.links } }
+    var links: [FakeLink] { state.withLock { Array($0.links.values) } }
+    func link(_ endpoint: ExternalFlowUDPEndpoint) -> FakeLink? { state.withLock { $0.links[endpoint] } }
     var failOnMake: Bool {
         get { state.withLock { $0.failOnMake } }
         set { state.withLock { $0.failOnMake = newValue } }
     }
+    func hold(_ endpoint: ExternalFlowUDPEndpoint) { state.withLock { _ = $0.held.insert(endpoint) } }
+    func holding(_ endpoint: ExternalFlowUDPEndpoint) -> Bool { state.withLock { $0.waiters[endpoint] != nil } }
+    func resume(_ endpoint: ExternalFlowUDPEndpoint) {
+        state.withLock { s in
+            s.held.remove(endpoint)
+            return s.waiters.removeValue(forKey: endpoint)
+        }?.resume()
+    }
 
     func makeLink(endpoint: ExternalFlowUDPEndpoint) async throws -> any ExternalFlowUDPLink {
-        try state.withLock { s in
+        await withCheckedContinuation { continuation in
+            let ready = state.withLock { s -> Bool in
+                guard s.held.contains(endpoint) else { return true }
+                s.waiters[endpoint] = continuation
+                return false
+            }
+            if ready { continuation.resume() }
+        }
+        return try state.withLock { s in
             if s.failOnMake { throw FakeFailure() }
             let link = FakeLink()
             s.endpoints.append(endpoint)
-            s.links.append(link)
+            s.links[endpoint] = link
             return link
         }
     }
 }
 
-final class ExternalFlowUDPRelayCoreTests: XCTestCase {
-    private let endpoint1 = ExternalFlowUDPEndpoint(host: "192.0.2.1", port: 443)
-    private let endpoint2 = ExternalFlowUDPEndpoint(host: "192.0.2.2", port: 443)
+private let endpoint1 = ExternalFlowUDPEndpoint(host: "192.0.2.1", port: 443)
+private let endpoint2 = ExternalFlowUDPEndpoint(host: "192.0.2.2", port: 443)
 
+final class ExternalFlowUDPRelayCoreTests: XCTestCase {
     private func waitUntil(_ timeout: TimeInterval = 2,
                            _ condition: @Sendable () -> Bool) async -> Bool {
         let deadline = ContinuousClock.now + .seconds(timeout)
@@ -212,10 +241,13 @@ final class ExternalFlowUDPRelayCoreTests: XCTestCase {
         let run = Task { await relay.run() }
         let linksMade = await waitUntil { factory.made.count == 2 }
         XCTAssertTrue(linksMade)
-        XCTAssertEqual(factory.made, [endpoint1, endpoint2])
-        XCTAssertEqual(factory.links[0].sent, [Data("a".utf8), Data("c".utf8)])
-        XCTAssertEqual(factory.links[1].sent, [Data("b".utf8)])
-        factory.links[1].push(Data("r".utf8))
+        XCTAssertEqual(Set(factory.made), [endpoint1, endpoint2])
+        let sent = await waitUntil {
+            factory.link(endpoint1)?.sent == [Data("a".utf8), Data("c".utf8)] &&
+                factory.link(endpoint2)?.sent == [Data("b".utf8)]
+        }
+        XCTAssertTrue(sent)
+        factory.link(endpoint2)?.push(Data("r".utf8))
         let responseWritten = await waitUntil { source.written.count == 1 }
         XCTAssertTrue(responseWritten)
         XCTAssertEqual(source.written, [.init(endpoint: endpoint2, data: Data("r".utf8))])
@@ -250,18 +282,19 @@ final class ExternalFlowUDPRelayCoreTests: XCTestCase {
     }
 
     func testEndpointLimitClosesFlowAndFails() async {
-        let source = FakeDatagramSource([.batch([
-            .init(endpoint: endpoint1, data: Data("a".utf8)),
-            .init(endpoint: endpoint2, data: Data("b".utf8)),
-        ])])
+        let source = FakeDatagramSource([.batch([.init(endpoint: endpoint1, data: Data("a".utf8))])])
         let factory = FakeLinkFactory()
         let relay = ExternalFlowUDPRelay(source: source, factory: factory,
             limits: .init(maxEndpointsPerFlow: 1, maxDatagramBytes: 65_535, idleTimeout: 30))
-        let outcome = await relay.run()
+        let run = Task { await relay.run() }
+        let sent = await waitUntil { factory.link(endpoint1)?.sent.count == 1 }
+        XCTAssertTrue(sent)
+        source.push([.init(endpoint: endpoint2, data: Data("b".utf8))])
+        let outcome = await run.value
         XCTAssertEqual(outcome, .failed)
         XCTAssertEqual(factory.made, [endpoint1])
         XCTAssertTrue(source.closed)
-        XCTAssertTrue(factory.links[0].closed)
+        XCTAssertEqual(factory.link(endpoint1)?.closed, true)
     }
 
     func testOversizedInboundDatagramFails() async {
@@ -301,6 +334,113 @@ final class ExternalFlowUDPRelayCoreTests: XCTestCase {
         let outcome = await relay.run()
         XCTAssertEqual(outcome, .completed)
         XCTAssertTrue(source.closed)
+    }
+
+    /// The provider maps the end of an app flow to nil. If a source keeps
+    /// waking up without data anyway, that must not count as activity.
+    func testEmptyBatchesDoNotExtendIdleTimeout() async {
+        let source = FakeDatagramSource([.emptyForever])
+        let relay = ExternalFlowUDPRelay(source: source, factory: FakeLinkFactory(),
+            limits: .init(maxEndpointsPerFlow: 8, maxDatagramBytes: 65_535, idleTimeout: 0.2))
+        let rescue = Task { try await Task.sleep(for: .seconds(2)); await relay.cancel() }
+        defer { rescue.cancel() }
+        let outcome = await relay.run()
+        XCTAssertEqual(outcome, .completed)
+    }
+
+    func testSlowEndpointDoesNotBlockAnotherEndpoint() async {
+        let source = FakeDatagramSource([.batch([
+            .init(endpoint: endpoint1, data: Data([1])), .init(endpoint: endpoint2, data: Data([2]))
+        ])])
+        let factory = FakeLinkFactory()
+        factory.hold(endpoint1)
+        let relay = ExternalFlowUDPRelay(source: source, factory: factory)
+        let run = Task { await relay.run() }
+        let healthy = await waitUntil { factory.link(endpoint2)?.sent == [Data([2])] }
+        XCTAssertTrue(healthy)
+        factory.link(endpoint2)?.push(Data([3]))
+        let answered = await waitUntil { source.written == [.init(endpoint: endpoint2, data: Data([3]))] }
+        XCTAssertTrue(answered)
+        XCTAssertTrue(factory.holding(endpoint1))
+        factory.resume(endpoint1)
+        let late = await waitUntil { factory.link(endpoint1)?.sent == [Data([1])] }
+        XCTAssertTrue(late)
+        source.endReads()
+        let outcome = await run.value
+        XCTAssertEqual(outcome, .completed)
+    }
+
+    func testWaitingDatagramsKeepOrderAndAreBounded() async {
+        let small = (0..<70).map { ExternalFlowUDPDatagram(endpoint: endpoint1, data: Data([UInt8($0)])) }
+        let large = (0..<3).map { _ in ExternalFlowUDPDatagram(endpoint: endpoint2, data: Data(repeating: 9, count: 40)) }
+        let source = FakeDatagramSource([.batch(small + large)])
+        let factory = FakeLinkFactory()
+        factory.hold(endpoint1); factory.hold(endpoint2)
+        let relay = ExternalFlowUDPRelay(source: source, factory: factory,
+            limits: .init(maxEndpointsPerFlow: 8, maxDatagramBytes: 100, idleTimeout: 30))
+        let run = Task { await relay.run() }
+        let waiting = await waitUntil { factory.holding(endpoint1) && factory.holding(endpoint2) }
+        XCTAssertTrue(waiting)
+        factory.resume(endpoint1); factory.resume(endpoint2)
+        let flushed = await waitUntil {
+            factory.link(endpoint1)?.sent.count == 64 && factory.link(endpoint2)?.sent.count == 2
+        }
+        XCTAssertTrue(flushed)
+        source.push([.init(endpoint: endpoint1, data: Data([200]))])
+        let next = await waitUntil { factory.link(endpoint1)?.sent.count == 65 }
+        XCTAssertTrue(next)
+        XCTAssertEqual(factory.link(endpoint1)?.sent, (0..<64).map { Data([UInt8($0)]) } + [Data([200])])
+        source.endReads()
+        _ = await run.value
+    }
+
+    func testFailedEndpointDoesNotCloseOthersAndMayRetry() async {
+        let source = FakeDatagramSource([.batch([.init(endpoint: endpoint1, data: Data([1]))])])
+        let factory = FakeLinkFactory()
+        let relay = ExternalFlowUDPRelay(source: source, factory: factory)
+        let run = Task { await relay.run() }
+        let first = await waitUntil { factory.link(endpoint1)?.sent.count == 1 }
+        XCTAssertTrue(first)
+        factory.failOnMake = true
+        source.push([.init(endpoint: endpoint2, data: Data([2]))])
+        source.push([.init(endpoint: endpoint1, data: Data([3]))])
+        let survived = await waitUntil { factory.link(endpoint1)?.sent == [Data([1]), Data([3])] }
+        XCTAssertTrue(survived)
+        try? await Task.sleep(for: .milliseconds(50))
+        XCTAssertFalse(source.closed)
+        factory.failOnMake = false
+        source.push([.init(endpoint: endpoint2, data: Data([4]))])
+        let retried = await waitUntil { factory.link(endpoint2)?.sent == [Data([4])] }
+        XCTAssertTrue(retried)
+        source.endReads()
+        let outcome = await run.value
+        XCTAssertEqual(outcome, .completed)
+    }
+
+    /// A link attempt can still ask for an address. The owner releases its
+    /// addresses once `run` returns, so no attempt may outlive it.
+    func testRunWaitsForUnfinishedLinksAndClosesThem() async {
+        let source = FakeDatagramSource([.batch([.init(endpoint: endpoint1, data: Data([1]))])])
+        let factory = FakeLinkFactory()
+        factory.hold(endpoint1)
+        let relay = ExternalFlowUDPRelay(source: source, factory: factory)
+        let finished = LockedBox(false)
+        let run = Task { () -> ExternalFlowRelayOutcome in
+            let outcome = await relay.run()
+            finished.withLock { $0 = true }
+            return outcome
+        }
+        let waiting = await waitUntil { factory.holding(endpoint1) }
+        XCTAssertTrue(waiting)
+        source.endReads()
+        try? await Task.sleep(for: .milliseconds(100))
+        XCTAssertTrue(source.closed)
+        XCTAssertFalse(finished.withLock { $0 })
+        factory.resume(endpoint1)
+        let outcome = await run.value
+        XCTAssertEqual(outcome, .completed)
+        XCTAssertEqual(factory.link(endpoint1)?.closed, true)
+        XCTAssertEqual(factory.link(endpoint1)?.sent, [])
     }
 
     func testReadErrorFailsAndCloses() async {

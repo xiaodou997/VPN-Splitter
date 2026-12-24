@@ -66,6 +66,18 @@ class ExternalFlowContracts(unittest.TestCase):
         for token in ['external-flow-rules-v1', 'maxRules = 64', 'maxTargetBytes = 512', 'validated()']:
             self.assertIn(token, wire)
 
+    def test_flow12_flows_end_with_the_app_and_open_after_the_upstream(self):
+        engine = (PACKAGE / 'Sources/ExternalFlowProvider/ExternalFlowRelayEngine.swift').read_text()
+        # An empty read without an error is the end of a UDP flow, not a wakeup.
+        self.assertIn('guard let datagrams, !datagrams.isEmpty else { return nil }', engine)
+        run = engine[engine.index('private func run('):engine.index('private func runUDP(')]
+        self.assertLess(run.index('Self.established(connection)'), run.index('local.open()'))
+        self.assertIn('catch is ApplicationRouteQueue.Busy', run)
+        self.assertIn('enableKeepalive = true', engine)
+        # A TCP flow that was never opened must close with an error.
+        self.assertNotIn('Self.close(flow)', run)
+        self.assertIn('NSError(domain: NEAppProxyErrorDomain', engine)
+
     def test_int08_relay_pause_is_bounded_hot_and_fail_closed(self):
         provider = self.provider_sources()
         gate = (PACKAGE / 'Sources/ExternalFlowCore/ExternalFlowRelayGate.swift').read_text()

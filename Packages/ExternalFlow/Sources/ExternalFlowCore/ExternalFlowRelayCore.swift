@@ -20,6 +20,9 @@ public enum ExternalFlowRelayOutcome: String, Sendable, Equatable {
 public struct ExternalFlowRelayLimits: Sendable, Equatable {
     public var maxConcurrent: Int
     public var chunkBytes: Int
+    /// UDP: normal end of a quiet flow. TCP: bound for a half-closed
+    /// connection, and the minimum quiet time before an open one may be
+    /// reclaimed under pressure (ADR-EX-FLOW-12).
     public var idleTimeout: TimeInterval
     public static let `default` = Self(maxConcurrent: 64, chunkBytes: 65_536, idleTimeout: 75)
     public init(maxConcurrent: Int, chunkBytes: Int, idleTimeout: TimeInterval) {
@@ -29,10 +32,12 @@ public struct ExternalFlowRelayLimits: Sendable, Equatable {
     }
 }
 
-/// Bidirectional byte copy between two pipes. On any read/write error or idle
-/// timeout both sides are closed; on one side's EOF the other side's write is
-/// half-closed. The relay finishes only when both directions end (or an
-/// error/cancel/timeout closes everything first).
+/// Bidirectional byte copy between two pipes. On any read/write error both
+/// sides are closed; on one side's EOF the other side's write is half-closed.
+/// The relay finishes only when both directions end (or an error/cancel/timeout
+/// closes everything first). A quiet connection that is open in both directions
+/// has no time limit; its transport reports a dead peer. It gives up its slot
+/// only while `underPressure` says that new connections run out of room.
 public actor ExternalFlowRelay {
     private let local: any ExternalFlowPipe
     private let remote: any ExternalFlowPipe
@@ -40,11 +45,16 @@ public actor ExternalFlowRelay {
     private var lastActivity: ContinuousClock.Instant
     private var cancelRequested = false
     private var closeStarted = false
+    private var halfClosed = false
+    private let underPressure: @Sendable () async -> Bool
     private var onFirstResponse: (@Sendable () -> Void)?
 
     public init(local: any ExternalFlowPipe, remote: any ExternalFlowPipe,
-                limits: ExternalFlowRelayLimits = .default, onFirstResponse: (@Sendable () -> Void)? = nil) {
+                limits: ExternalFlowRelayLimits = .default,
+                underPressure: @escaping @Sendable () async -> Bool = { false },
+                onFirstResponse: (@Sendable () -> Void)? = nil) {
         self.onFirstResponse = onFirstResponse
+        self.underPressure = underPressure
         self.local = local
         self.remote = remote
         self.limits = limits
@@ -100,6 +110,7 @@ public actor ExternalFlowRelay {
     }
 
     private func noteActivity() { lastActivity = .now }
+    private var quiet: Bool { ContinuousClock.now - lastActivity >= .seconds(limits.idleTimeout) }
 
     /// true = direction ended cleanly (EOF), false = error, cancel or timeout.
     private func copy(from source: any ExternalFlowPipe, to sink: any ExternalFlowPipe, inbound: Bool = false) async -> Bool {
@@ -109,6 +120,8 @@ public actor ExternalFlowRelay {
                 if cancelRequested { return false }
                 guard let chunk = try await source.readChunk(maxBytes: limits.chunkBytes) else {
                     guard !closeStarted, !Task.isCancelled else { return false }
+                    halfClosed = true
+                    noteActivity()
                     await sink.closeWrite()
                     return true
                 }
@@ -127,13 +140,19 @@ public actor ExternalFlowRelay {
         }
     }
 
-    /// true = cancelled as part of normal teardown; false = idle timeout fired.
+    /// true = cancelled as part of normal teardown, or reclaimed (reported as
+    /// `.cancelled`); false = a half-closed connection stayed idle.
     private func watchdog() async -> Bool {
         let interval = max(0.05, min(5, limits.idleTimeout / 2))
         while !Task.isCancelled && !cancelRequested {
             try? await Task.sleep(for: .seconds(interval))
             if Task.isCancelled || cancelRequested { return true }
-            if ContinuousClock.now - lastActivity >= .seconds(limits.idleTimeout) { return false }
+            guard quiet else { continue }
+            if halfClosed { return false }
+            if await underPressure(), quiet, !closeStarted {
+                cancelRequested = true
+                return true
+            }
         }
         return true
     }
@@ -152,4 +171,6 @@ public actor ExternalFlowRelayRegistry {
     }
     public func release() { active = max(0, active - 1) }
     public var activeCount: Int { active }
+    /// Three quarters full: time to reclaim quiet connections.
+    public var underPressure: Bool { active * 4 >= limits.maxConcurrent * 3 }
 }

@@ -126,7 +126,10 @@ final class ProbeCounters: @unchecked Sendable {
     }
     func recordRelayUDPEnded(_ outcome: ExternalFlowRelayOutcome, id: UUID? = nil, at now: ContinuousClock.Instant = .now) {
         lock.lock(); defer { lock.unlock() }
-        finished(outcome, id: id, at: now)
+        // An app may give up on a silent path by closing its socket. Without a
+        // response that end must not clear the failures of other flows.
+        let unanswered = id.map { responsesByActiveFlow[$0] == false } ?? false
+        finished(outcome == .completed && unanswered ? .cancelled : outcome, id: id, at: now)
         report.relayUDPActive = max(0, report.relayUDPActive - 1)
         switch outcome {
         case .completed: report.relayUDPCompleted += 1

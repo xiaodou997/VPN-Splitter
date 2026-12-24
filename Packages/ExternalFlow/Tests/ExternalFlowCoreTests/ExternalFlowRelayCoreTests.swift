@@ -103,17 +103,17 @@ private final class FakePipe: ExternalFlowPipe, @unchecked Sendable {
     }
 }
 
-final class ExternalFlowRelayCoreTests: XCTestCase {
-    /// Bound failures even if the relay waits for callbacks before closing.
-    private func boundedRun(_ relay: ExternalFlowRelay) async -> ExternalFlowRelayOutcome {
-        let rescue = Task {
-            try await Task.sleep(for: .seconds(2))
-            await relay.cancel()
-        }
-        defer { rescue.cancel() }
-        return await relay.run()
+/// Bound failures even if the relay waits for callbacks before closing.
+private func boundedRun(_ relay: ExternalFlowRelay) async -> ExternalFlowRelayOutcome {
+    let rescue = Task {
+        try await Task.sleep(for: .seconds(2))
+        await relay.cancel()
     }
+    defer { rescue.cancel() }
+    return await relay.run()
+}
 
+final class ExternalFlowRelayCoreTests: XCTestCase {
     func testTCPResponseRequiresSuccessfulWriteBackAndCountsOnce() async {
         for (chunks, failWrite) in [(0, false), (2, false), (1, true)] {
             let count = LockedBox(0)
@@ -218,14 +218,78 @@ final class ExternalFlowRelayCoreTests: XCTestCase {
         XCTAssertEqual(remote.closes, 1)
     }
 
-    func testIdleTimeoutFails() async {
-        let local = FakePipe([])
-        let remote = FakePipe([])
+    private let short = ExternalFlowRelayLimits(maxConcurrent: 1, chunkBytes: 1024, idleTimeout: 0.2)
+
+    func testQuietOpenConnectionOutlivesIdleLimit() async {
+        let local = FakePipe([]), remote = FakePipe([])
+        let relay = ExternalFlowRelay(local: local, remote: remote, limits: short)
+        let run = Task { await boundedRun(relay) }
+        try? await Task.sleep(for: .milliseconds(700))
+        XCTAssertFalse(local.closed || remote.closed)
+        remote.push(Data([1]))
+        remote.finishReads(); local.finishReads()
+        let outcome = await run.value
+        XCTAssertEqual(outcome, .completed)
+        XCTAssertEqual(local.written, [Data([1])])
+    }
+
+    func testQuietConnectionIsReclaimedOnlyUnderPressure() async {
+        let pressure = LockedBox(false)
+        let local = FakePipe([]), remote = FakePipe([])
+        let relay = ExternalFlowRelay(local: local, remote: remote, limits: short,
+                                      underPressure: { pressure.withLock { $0 } })
+        let run = Task { await boundedRun(relay) }
+        try? await Task.sleep(for: .milliseconds(500))
+        XCTAssertFalse(local.closed || remote.closed)
+        pressure.withLock { $0 = true }
+        let started = ContinuousClock.now
+        // Not `.failed`: giving up a slot says nothing about the path.
+        let outcome = await run.value
+        XCTAssertEqual(outcome, .cancelled)
+        XCTAssertLessThan(ContinuousClock.now - started, .seconds(1))
+        XCTAssertTrue(local.closed && remote.closed)
+    }
+
+    func testRecentTrafficIsNeverReclaimed() async {
+        let local = FakePipe([]), remote = FakePipe([])
         let relay = ExternalFlowRelay(local: local, remote: remote,
-                                      limits: .init(maxConcurrent: 1, chunkBytes: 1024, idleTimeout: 0.2))
-        let outcome = await boundedRun(relay)
+                                      limits: .init(maxConcurrent: 1, chunkBytes: 1024, idleTimeout: 1),
+                                      underPressure: { true })
+        let run = Task { await boundedRun(relay) }
+        for _ in 0..<30 {
+            remote.push(Data([1]))
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        XCTAssertFalse(local.closed || remote.closed)
+        await relay.cancel()
+        _ = await run.value
+    }
+
+    /// The limit runs from the half-close, not from the last data before it.
+    func testHalfClosedConnectionStaysBounded() async {
+        let local = FakePipe([]), remote = FakePipe([])
+        let relay = ExternalFlowRelay(local: local, remote: remote, limits: short)
+        let run = Task { await boundedRun(relay) }
+        try? await Task.sleep(for: .milliseconds(450))
+        let started = ContinuousClock.now
+        local.finishReads()
+        let outcome = await run.value
         XCTAssertEqual(outcome, .failed)
-        XCTAssertTrue(local.closed); XCTAssertTrue(remote.closed)
+        XCTAssertGreaterThanOrEqual(ContinuousClock.now - started, .milliseconds(200))
+        XCTAssertTrue(local.closed && remote.closed)
+    }
+
+    func testRegistryReportsPressureBeforeItIsFull() async throws {
+        let registry = ExternalFlowRelayRegistry(limits: .init(maxConcurrent: 4, chunkBytes: 1024, idleTimeout: 1))
+        try await registry.admit(); try await registry.admit()
+        var pressure = await registry.underPressure
+        XCTAssertFalse(pressure)
+        try await registry.admit()
+        pressure = await registry.underPressure
+        XCTAssertTrue(pressure)
+        await registry.release()
+        pressure = await registry.underPressure
+        XCTAssertFalse(pressure)
     }
 
     func testRegistryAdmitsUpToLimit() async {

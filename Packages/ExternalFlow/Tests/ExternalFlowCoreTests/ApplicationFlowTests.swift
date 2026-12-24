@@ -152,8 +152,91 @@ final class ApplicationFlowTests: XCTestCase {
         XCTAssertThrowsError(try queue.submit(3))
         let overflow = ApplicationRouteQueue()
         for i in 1...64 { XCTAssertFalse(try overflow.submit(UInt32(i))) }
-        XCTAssertThrowsError(try overflow.submit(65))
-        XCTAssertThrowsError(try overflow.advance(granted: []))
+        let refused = UUID()
+        XCTAssertThrowsError(try overflow.submit(65, flow: refused)) { XCTAssertTrue($0 is ApplicationRouteQueue.Busy) }
+        // One refused flow leaves the session and every waiting flow intact.
+        XCTAssertFalse(try overflow.submit(64))
+        XCTAssertEqual(try overflow.advance(granted: []).requested, Array(1...8))
+        overflow.finished(refused)
+        XCTAssertEqual(try overflow.advance(granted: Array(1...8)).requested, Array(9...16))
+    }
+
+    /// Fill the 47 addresses beside the pinned handshake, all in use.
+    private func fullQueue(_ flows: [UInt32: UUID]) throws -> ApplicationRouteQueue {
+        let queue = ApplicationRouteQueue()
+        for (address, flow) in flows { XCTAssertFalse(try queue.submit(address, flow: flow)) }
+        var granted: [UInt32] = []
+        for _ in 0..<8 { granted = try queue.advance(granted: granted).requested }
+        XCTAssertTrue(granted.isEmpty)
+        XCTAssertTrue(try flows.keys.allSatisfy { try queue.submit($0) })
+        return queue
+    }
+
+    func testFullTableMakesOnlyTheNewFlowWait() throws {
+        let flows = Dictionary(uniqueKeysWithValues: (1...47).map { (UInt32($0), UUID()) })
+        let queue = try fullQueue(flows)
+        let late = UUID()
+        XCTAssertFalse(try queue.submit(48, flow: late))
+        for _ in 0..<3 {
+            let update = try queue.advance(granted: [])
+            XCTAssertTrue(update.requested.isEmpty && update.released.isEmpty)
+        }
+        // The handshake address is already held, so it needs no free slot.
+        XCTAssertFalse(try queue.submit(0xdf050505, flow: late))
+        XCTAssertEqual(try queue.advance(granted: []).requested, [0xdf050505])
+        XCTAssertTrue(try queue.advance(granted: [0xdf050505]).requested.isEmpty)
+        queue.finished(try XCTUnwrap(flows[7]))
+        let update = try queue.advance(granted: [])
+        XCTAssertEqual(update.released, [7])
+        XCTAssertEqual(update.requested, [48])
+        XCTAssertTrue(try queue.advance(granted: [48]).requested.isEmpty)
+        XCTAssertTrue(try queue.submit(48, flow: late))
+    }
+
+    func testAddressPressureStartsBeforeTheTableIsFull() throws {
+        let queue = ApplicationRouteQueue()
+        let last = UUID()
+        for i in 1...39 { XCTAssertFalse(try queue.submit(UInt32(i), flow: UUID())) }
+        XCTAssertFalse(queue.underPressure)
+        XCTAssertFalse(try queue.submit(40, flow: last))
+        XCTAssertTrue(queue.underPressure)
+        var granted: [UInt32] = []
+        for _ in 0..<6 { granted = try queue.advance(granted: granted).requested }
+        XCTAssertTrue(queue.underPressure)
+        // An address without users is free to withdraw and is no pressure.
+        queue.finished(last)
+        XCTAssertFalse(queue.underPressure)
+    }
+
+    func testTimedOutAddressIsWithdrawnAndRefusedOnlyForItsFlow() async throws {
+        let queue = try fullQueue(Dictionary(uniqueKeysWithValues: (1...47).map { (UInt32($0), UUID()) }))
+        do {
+            try await queue.acquire(48, flow: UUID(), within: .milliseconds(100))
+            XCTFail("No address was free")
+        } catch { XCTAssertTrue(error is ApplicationRouteQueue.Busy) }
+        // Nothing may be requested later for a flow that has given up.
+        for i in 1...8 { queue.finished(UUID(), now: .now + .seconds(i)) }
+        XCTAssertTrue(try queue.advance(granted: []).requested.isEmpty)
+        try await queue.acquire(5, flow: UUID(), within: .milliseconds(100))
+    }
+
+    func testUnansweredUDPCompletionIsNeutralForPathHealth() {
+        let c = ProbeCounters()
+        c.recordRulesLoaded(1, sources: 1)
+        func finish(_ outcome: ExternalFlowRelayOutcome, delivered: Bool = false) {
+            let flow = UUID()
+            c.record(.udp, source: "a", hasHostname: false, slot: 0)
+            c.recordRelayUDPStarted(id: flow)
+            if delivered { c.responseHandler(slot: 0, id: flow)?() }
+            c.recordRelayUDPEnded(outcome, id: flow, at: .now + .seconds(31))
+        }
+        for _ in 0..<4 { finish(.failed) }
+        finish(.completed, delivered: true)
+        for _ in 0..<4 { finish(.failed); finish(.completed) }
+        XCTAssertFalse(c.stoppedForFailures)
+        finish(.failed)
+        XCTAssertTrue(c.stoppedForFailures)
+        XCTAssertEqual(c.snapshot().relayUDPCompleted, 5)
     }
 
     func testIdleRemovalWaitsForLastFlowAndReentryNeedsNewGrant() throws {

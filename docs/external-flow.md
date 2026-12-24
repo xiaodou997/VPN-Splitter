@@ -49,7 +49,7 @@ flow_copying=TCP_UDP_TRIAL
 - 主 App「Flow 实验」页显式导出当前方案启用规则到本机 Flow 桥（`rules.json`，0600 原子写、有界校验）；Flow Probe App 显式「重载规则并更新探针配置」写入 providerConfiguration；重启探针后生效。
 - Provider 在 `startProxy` 解码并编译规则；无效规则集整体拒绝并回退纯探针（`rulesRejected` 计数）。
 - `NWPathMonitor` 维护当前物理接口（wifi/wiredEthernet 恰好一个）；不唯一时 DIRECT 判定一律回 `false`（`relayRefusedInterface` 计数）。
-- 匹配 DIRECT 的 TCP flow：打开 flow 后经 `NWConnection` 绑定 `requiredInterface` 物理接口连接原目的，双向复制（并发上限 64、单块 64KB、空闲 75s）。打开/复制失败、超限、超时一律关闭该 flow 并计数，不回退到 VPN 路径。
+- 匹配 DIRECT 的 TCP flow：先经 `NWConnection` 绑定 `requiredInterface` 物理接口连接原目的，连通后才打开 flow，双向复制（并发上限 64、单块 64KB；空闲规则见 ADR-EX-FLOW-12）。打开/复制失败、超限、超时一律关闭该 flow 并计数，不回退到 VPN 路径。
 - 未匹配 flow 与无规则时维持 pass-through（UDP 接管规则见 FLOW-03）。
 - 报告新增纯计数：`rulesLoaded`、`relayStarted/Active/Completed/Failed/Cancelled`、`relayRefusedInterface/Limit`；仍不含 hostname、App ID、IP、端口或报文。
 - 循环避免依赖「provider 自建连接不被自身透明代理回捕 + requiredInterface 绑定」双保险，属真机必验项。
@@ -61,7 +61,7 @@ flow_copying=TCP_UDP_TRIAL
 - 拦截面增加一条 outbound UDP 规则；未匹配的 UDP flow 与 TCP 一样返回 `false` 交还系统/VPN，不计 relay。
 - UDP flow 在 `handleNewFlow` 时没有远端 IP，descriptor 的 destination 恒为 nil：**只有 APPLICATION/DOMAIN 类规则能接管 UDP**，仅 IP-CIDR 命中的 UDP flow 继续走原 VPN（有意的非对称，不接管后再后悔）。
 - 接管后打开 flow，`readDatagrams` 按远端 endpoint 分组，每 endpoint 一条绑定物理接口的 `NWConnection`（UDP）；响应经 `writeDatagrams` 写回并保留来源 endpoint。单 flow endpoint 上限 8、单 datagram 上限 65535 字节，超限关闭 flow 并计入 `relayUDPFailed`。
-- UDP 无 EOF：75 秒空闲（复用 relay `idleTimeout`）为正常结束，计 `relayUDPCompleted`；错误/取消仍 fail-closed。
+- 应用关闭套接字或 75 秒空闲（复用 relay `idleTimeout`）为正常结束，计 `relayUDPCompleted`；错误/取消仍 fail-closed。
 - 报告只新增纯计数：`relayUDPStarted/Active/Completed/Failed/Cancelled/RefusedLimit`；不记录 endpoint、域名、App ID 或 payload。
 - DNS 在拦截层排除：`excludedNetworkRules` 排除目的端口 53（TCP/UDP），DNS 流量完全不进入透明代理——DNS flow 的 remoteHostname 会被 DOMAIN 规则匹配，且接管前看不到端口，不能用规则判断代替（真机实测 fake-ip DNS 被误接管导致解析失败）。
 - 真机出口对照（STUN 绑定回包读出口 IP）通过前不宣称 UDP 分流可用。

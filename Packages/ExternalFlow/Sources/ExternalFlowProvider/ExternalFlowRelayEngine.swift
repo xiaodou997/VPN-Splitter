@@ -33,9 +33,10 @@ private struct UDPFlowBox: @unchecked Sendable {
     let flow: NEAppProxyUDPFlow
 }
 
-/// Executes DIRECT decisions for intercepted flows: TCP flows are opened,
-/// dialed to the original destination bound to the current physical interface
-/// and copied by a bounded bidirectional `ExternalFlowRelay`; UDP flows become
+/// Executes DIRECT decisions for intercepted flows: TCP flows are dialed to the
+/// original destination bound to the current physical interface, opened once
+/// that connection is ready (the app's connect() succeeds only then), and
+/// copied by a bounded bidirectional `ExternalFlowRelay`; UDP flows become
 /// an endpoint-keyed bounded `ExternalFlowUDPRelay` (ADR-EX-FLOW-03). Decision
 /// happens synchronously in `handle`; everything after `return true` is
 /// fail-closed (the flow is closed on any error, limit or timeout, never
@@ -205,17 +206,17 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
             return false
         case .closedPaused:
             counters.recordRelayRefusedPaused()
-            Self.close(flow)
+            Self.refuse(flow)
             return true
         case .refusedInterface:
             counters.recordRelayRefusedInterface()
-            if ticket.application { Self.close(flow); return true }
+            if ticket.application { Self.refuse(flow); return true }
             return false
         case .relay:
             break
         }
         guard let interface else { return false }
-        if ticket.application && !Self.eligible(flow.remoteFlowEndpoint) { Self.close(flow); return true }
+        if ticket.application && !Self.eligible(flow.remoteFlowEndpoint) { Self.refuse(flow); return true }
         let id = UUID()
         let box = FlowBox(flow: flow)
         Task { [self] in await run(box.flow, interface: interface, id: id, counters: counters, ticket: ticket) }
@@ -272,39 +273,62 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
         do { try await registry.admit() }
         catch {
             counters.recordRelayRefusedLimit()
-            Self.close(flow)
+            Self.refuse(flow)
             return
         }
         counters.recordRelayStarted(id: id)
+        let local = TCPFlowPipe(flow: flow)
         var outcome = ExternalFlowRelayOutcome.failed
         defer {
             ticket.routes?.finished(id)
             counters.recordRelayEnded(outcome, id: id)
             state.withLock { _ = $0.relays.removeValue(forKey: id) }
             Task { await registry.release() }
-            Self.close(flow)
+            local.shut()
         }
         do {
-            try await Self.open(flow)
             let endpoint = flow.remoteFlowEndpoint
             try await ticket.routes?.require(endpoint, flow: id)
-            let parameters = NWParameters.tcp
+            let parameters = NWParameters(tls: nil, tcp: Self.tcpOptions())
             parameters.requiredInterface = interface
             let connection = NWConnection(to: endpoint, using: parameters)
-            let relay = ExternalFlowRelay(local: TCPFlowPipe(flow: flow),
-                                          remote: ConnectionPipe(connection: connection),
-                                          limits: limits,
-                                          onFirstResponse: counters.responseHandler(slot: ticket.slot, id: id))
+            let relay = ExternalFlowRelay(
+                local: local, remote: ConnectionPipe(connection: connection), limits: limits,
+                underPressure: { [registry, routes = ticket.routes] in
+                    if routes?.underPressure == true { return true }
+                    return await registry.underPressure
+                },
+                onFirstResponse: counters.responseHandler(slot: ticket.slot, id: id))
             guard state.withLock({ s in
                 guard s.generation == ticket.generation, !s.paused, s.valid, !counters.stoppedForFailures else { return false }
                 s.relays[id] = relay
                 return true
             }) else { await relay.cancel(); return }
             try await Self.established(connection)
+            do { try await local.open() } catch {
+                // The upstream is ready, so the app has gone away meanwhile.
+                await relay.cancel()
+                outcome = .cancelled
+                return
+            }
             outcome = await relay.run()
+        } catch is ApplicationRouteQueue.Busy {
+            counters.recordRelayRefusedLimit()
+            outcome = .cancelled
         } catch {
             outcome = .failed
         }
+    }
+
+    /// Quiet connections have no time limit, so the transport has to notice a
+    /// peer that is gone: after about two minutes without any answer.
+    private static func tcpOptions() -> NWProtocolTCP.Options {
+        let options = NWProtocolTCP.Options()
+        options.enableKeepalive = true
+        options.keepaliveIdle = 60
+        options.keepaliveInterval = 15
+        options.keepaliveCount = 4
+        return options
     }
 
     private func runUDP(_ flow: NEAppProxyUDPFlow, interface: NWInterface, id: UUID,
@@ -327,9 +351,11 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
         do {
             try await Self.open(flow)
             let source = UDPFlowSource(flow: flow, ipv4Only: ticket.application)
+            let busy = LockedBox(false)
             let relay = ExternalFlowUDPRelay(
                 source: source,
-                factory: UDPLinkFactory(interface: interface, source: source, routes: ticket.routes, flowID: id),
+                factory: UDPLinkFactory(interface: interface, source: source, routes: ticket.routes,
+                                        flowID: id, busy: busy),
                 limits: ExternalFlowUDPRelayLimits(idleTimeout: limits.idleTimeout),
                 onFirstResponse: counters.responseHandler(slot: ticket.slot, id: id))
             guard state.withLock({ s in
@@ -338,6 +364,10 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
                 return true
             }) else { await relay.cancel(); return }
             outcome = await relay.run()
+            if outcome == .failed && busy.withLock({ $0 }) {
+                counters.recordRelayUDPRefusedLimit()
+                outcome = .cancelled
+            }
         } catch {
             outcome = .failed
         }
@@ -357,18 +387,12 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
         }
     }
 
-    private static func close(_ flow: NEAppProxyTCPFlow) {
-        flow.closeReadWithError(nil)
-        flow.closeWriteWithError(nil)
-    }
-
-    private static func open(_ flow: NEAppProxyTCPFlow) async throws {
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-            flow.open(withLocalFlowEndpoint: nil) { error in
-                if let error { continuation.resume(throwing: error) }
-                else { continuation.resume() }
-            }
-        }
+    /// Ends a TCP flow that was never opened. Without an error the app's
+    /// pending connect() could return success for a connection that never was.
+    fileprivate static func refuse(_ flow: NEAppProxyTCPFlow) {
+        let error = NSError(domain: NEAppProxyErrorDomain, code: 3) // NEAppProxyFlowErrorHostUnreachable
+        flow.closeReadWithError(error)
+        flow.closeWriteWithError(error)
     }
 
     fileprivate static func established(_ connection: NWConnection) async throws {
@@ -400,10 +424,21 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
 
 /// NEAppProxyTCPFlow side of the relay. `closeWrite` maps to
 /// `closeWriteWithError(nil)` (best-effort half-close); `close` shuts both
-/// directions so pending reads complete.
+/// directions so pending reads complete, or refuses a flow not yet opened.
 private final class TCPFlowPipe: ExternalFlowPipe, @unchecked Sendable {
     private let flow: NEAppProxyTCPFlow
+    private let opened = LockedBox(false)
     init(flow: NEAppProxyTCPFlow) { self.flow = flow }
+
+    func open() async throws {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            flow.open(withLocalFlowEndpoint: nil) { error in
+                if let error { continuation.resume(throwing: error) }
+                else { continuation.resume() }
+            }
+        }
+        opened.withLock { $0 = true }
+    }
 
     func readChunk(maxBytes: Int) async throws -> Data? {
         try await withCheckedThrowingContinuation { continuation in
@@ -423,7 +458,9 @@ private final class TCPFlowPipe: ExternalFlowPipe, @unchecked Sendable {
         }
     }
     func closeWrite() async { flow.closeWriteWithError(nil) }
-    func close() async {
+    func close() async { shut() }
+    func shut() {
+        guard opened.withLock({ $0 }) else { return ExternalFlowRelayEngine.refuse(flow) }
         flow.closeReadWithError(nil)
         flow.closeWriteWithError(nil)
     }
@@ -468,20 +505,9 @@ private final class UDPFlowSource: ExternalFlowUDPDatagramSource, @unchecked Sen
     private let flow: NEAppProxyUDPFlow
     private let endpoints = LockedBox<[ExternalFlowUDPEndpoint: NWEndpoint]>([:])
     private let closed = LockedBox(false)
-    private let connecting = LockedBox<NWConnection?>(nil)
 
     private let ipv4Only: Bool
     init(flow: NEAppProxyUDPFlow, ipv4Only: Bool) { self.flow = flow; self.ipv4Only = ipv4Only }
-
-    func connect(_ connection: NWConnection) async throws {
-        connecting.withLock { $0 = connection }
-        defer { connecting.withLock { $0 = nil } }
-        guard !closed.withLock({ $0 }) else {
-            connection.cancel()
-            throw ExternalFlowRelayEngineError.connectionCancelled
-        }
-        try await ExternalFlowRelayEngine.established(connection)
-    }
 
     func nwEndpoint(for key: ExternalFlowUDPEndpoint) -> NWEndpoint? {
         endpoints.withLock { $0[key] }
@@ -493,9 +519,10 @@ private final class UDPFlowSource: ExternalFlowUDPDatagramSource, @unchecked Sen
             if closed.withLock({ $0 }) { return nil }
             throw error
         }
-        guard let datagrams, !datagrams.isEmpty else {
-            return closed.withLock { $0 } ? nil : []
-        }
+        // No error and no datagram is how NE reports that the app closed its
+        // socket. It completes every later read at once, so reading on would
+        // spin and keep the flow, its slot and its addresses forever.
+        guard let datagrams, !datagrams.isEmpty else { return nil }
         var result: [ExternalFlowUDPDatagram] = []
         result.reserveCapacity(datagrams.count)
         for (data, endpoint) in datagrams {
@@ -527,7 +554,6 @@ private final class UDPFlowSource: ExternalFlowUDPDatagramSource, @unchecked Sen
 
     func close() async {
         closed.withLock { $0 = true }
-        connecting.withLock { $0 }?.cancel()
         flow.closeReadWithError(nil)
         flow.closeWriteWithError(nil)
     }
@@ -539,24 +565,29 @@ private final class UDPFlowSource: ExternalFlowUDPDatagramSource, @unchecked Sen
 }
 
 /// Builds one UDP NWConnection per remote endpoint, bound to the physical
-/// interface, and waits for it to reach ready before the relay uses it.
+/// interface, and waits for it to reach ready before the relay uses it. The
+/// relay cancels the calling task on close, which also cancels the connection.
 private struct UDPLinkFactory: ExternalFlowUDPLinkFactory {
     let interface: NWInterface
     let source: UDPFlowSource
     let routes: ApplicationRouteQueue?
     let flowID: UUID
+    /// Set when an endpoint got no address, so that a flow without any endpoint
+    /// left counts as refused for lack of room and not as a path failure.
+    let busy: LockedBox<Bool>
 
     func makeLink(endpoint: ExternalFlowUDPEndpoint) async throws -> any ExternalFlowUDPLink {
         guard let remote = source.nwEndpoint(for: endpoint) else {
             throw ExternalFlowRelayEngineError.connectionFailed
         }
-        try await routes?.require(remote, flow: flowID)
+        do { try await routes?.require(remote, flow: flowID) }
+        catch let error as ApplicationRouteQueue.Busy { busy.withLock { $0 = true }; throw error }
+        try Task.checkCancellation()
         let parameters = NWParameters.udp
         parameters.requiredInterface = interface
         let connection = NWConnection(to: remote, using: parameters)
-        let link = UDPLink(connection: connection)
-        try await source.connect(connection)
-        return link
+        try await ExternalFlowRelayEngine.established(connection)
+        return UDPLink(connection: connection)
     }
 }
 
