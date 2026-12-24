@@ -21,17 +21,27 @@ public struct ApplicationFlowPlan: Codable, Equatable, Sendable {
     public struct Identity: Codable, Equatable, Sendable {
         public let identifier: String
         public let code: Data
-        public init(identifier: String, code: Data) {
+        public let helperCodes: [Data]
+
+        public init(identifier: String, code: Data, helperCodes: [Data] = []) {
             self.identifier = identifier
             self.code = code
+            self.helperCodes = helperCodes
+        }
+
+        public var valid: Bool {
+            guard code.count == 20, !identifier.isEmpty, identifier != chromeHelper,
+                  !identifier.lowercased().hasPrefix("io.github.xiaodou997.vpnsplitter") else { return false }
+            guard identifier == chrome else { return helperCodes.isEmpty }
+            return (1...2).contains(helperCodes.count) && Set(helperCodes).count == helperCodes.count &&
+                helperCodes.allSatisfy { $0.count == 20 && $0 != code }
         }
     }
+
     public let applications: [Identity]
     public let interfaceIndex: UInt32
 
-    public let chromeHelperCode: Data?
-    public init(applications: [Identity], interfaceIndex: UInt32, chromeHelperCode: Data? = nil) {
-        self.chromeHelperCode = chromeHelperCode
+    public init(applications: [Identity], interfaceIndex: UInt32) {
         self.applications = applications
         self.interfaceIndex = interfaceIndex
     }
@@ -40,16 +50,7 @@ public struct ApplicationFlowPlan: Codable, Equatable, Sendable {
         guard interfaceIndex > 0, interfaceIndex <= Int32.max,
               (1...ExternalFlowRulesWire.maxRules).contains(applications.count),
               Set(applications.map(\.identifier)).count == applications.count,
-              applications.allSatisfy({ $0.code.count == 20 && !$0.identifier.isEmpty &&
-                !$0.identifier.lowercased().hasPrefix("io.github.xiaodou997.vpnsplitter") }) else {
-            throw ApplicationFlowError.invalid
-        }
-        guard identity(for: Self.chromeHelper) == nil else { throw ApplicationFlowError.invalid }
-        if let chrome = identity(for: Self.chrome) {
-            guard let chromeHelperCode, chromeHelperCode.count == 20, chromeHelperCode != chrome.code else {
-                throw ApplicationFlowError.invalid
-            }
-        } else if chromeHelperCode != nil { throw ApplicationFlowError.invalid }
+              applications.allSatisfy(\.valid) else { throw ApplicationFlowError.invalid }
         _ = try rules.validated()
         return self
     }
@@ -60,24 +61,28 @@ public struct ApplicationFlowPlan: Codable, Equatable, Sendable {
         })
     }
 
-    /// Authenticate the actual source first. Only the validated Chrome
-    /// companion may map to a different user-selected signing identity.
-    public func binding(for identifier: String) -> (source: Identity, owner: String)? {
-        if identifier == Self.chromeHelper {
-            guard let code = chromeHelperCode, identity(for: Self.chrome) != nil else { return nil }
-            return (.init(identifier: identifier, code: code), Self.chrome)
+    public enum SourceMatch: Equatable, Sendable {
+        case unselected, unverified, verified(owner: String)
+
+        public var owner: String? {
+            if case .verified(let owner) = self { return owner }
+            return nil
         }
-        guard let source = identity(for: identifier) else { return nil }
-        return (source, source.identifier)
     }
 
-    public func identity(for identifier: String) -> Identity? {
-        applications.first { $0.identifier == identifier }
+    /// Only a validated plan reaches the relay. The helper signing ID alone
+    /// also identifies GPU binaries, so it must never grant the owner rule.
+    public func match(identifier: String, code: Data) -> SourceMatch {
+        let helper = identifier == Self.chromeHelper
+        let owner = helper ? Self.chrome : identifier
+        guard let app = applications.first(where: { $0.identifier == owner }) else { return .unselected }
+        let accepted = helper ? app.helperCodes.contains(code) : app.code == code
+        return accepted ? .verified(owner: owner) : .unverified
     }
 }
 
 public struct ApplicationFlowRequest: Codable, Sendable {
-    public static let preference = "VPNSplitterApplicationsV2"
+    public static let preference = "VPNSplitterApplicationsV3"
     public static let maximumBytes = 32_768
     public let session: UUID
     public let sequence: UInt64

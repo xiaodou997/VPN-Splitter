@@ -203,7 +203,7 @@ class ExternalFlowContracts(unittest.TestCase):
         spec = importlib.util.spec_from_file_location('flow_project', ROOT / 'tools/external/flow_project.py')
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
-        for applications, signed, marker in [(False, True, None), (True, False, 'ReviewV2'), (True, True, 'TrialV2')]:
+        for applications, signed, marker in [(False, True, None), (True, False, 'ReviewV3'), (True, True, 'TrialV3')]:
             with self.subTest(marker=marker), tempfile.TemporaryDirectory() as directory:
                 project = module.generate(ROOT, Path(directory), applications=applications, signed=signed)
                 graph = (project / 'project.pbxproj').read_text()
@@ -228,7 +228,7 @@ class ExternalFlowContracts(unittest.TestCase):
             self.assertNotIn(forbidden, source)
         provider = self.provider_sources()
         for token in ['ApplicationFlowLease(', 'cancelProxyWithError', 'metadata.sourceAppUniqueIdentifier',
-                      'kSecGuestAttributeAudit', 'SecCodeCheckValidity', 's.generation == ticket.generation',
+                      'match(identifier: identifier, code: code)', 's.lease == nil || source?.owner != nil', 's.generation == ticket.generation',
                       'physical.index == Int(plan.interfaceIndex)', 'ExternalFlowRelayEngine.eligible(endpoint)']:
             self.assertIn(token, provider)
         self.assertIn('config[ApplicationFlowRequest.preference] == nil',

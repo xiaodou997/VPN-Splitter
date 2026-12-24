@@ -10,27 +10,54 @@ final class ApplicationFlowTests: XCTestCase {
     private let b = ApplicationFlowPlan.Identity(identifier: "example.Music", code: Data(repeating: 1, count: 20))
     private var plan: ApplicationFlowPlan { .init(applications: [a, b], interfaceIndex: 7) }
 
-    func testChromeBindsOnlyItsVerifiedCompanionToTheOriginalRule() throws {
-        let chrome = ApplicationFlowPlan.Identity(identifier: ApplicationFlowPlan.chrome, code: a.code)
-        let helper = ApplicationFlowPlan.Identity(identifier: ApplicationFlowPlan.chromeHelper, code: b.code)
-        let plan = try ApplicationFlowPlan(applications: [chrome, a], interfaceIndex: 7,
-                                           chromeHelperCode: helper.code).validated()
-        let binding = try XCTUnwrap(plan.binding(for: helper.identifier))
-        XCTAssertEqual(binding.source, helper)
-        XCTAssertEqual(binding.owner, chrome.identifier)
-        XCTAssertEqual(plan.binding(for: a.identifier)?.owner, a.identifier)
-        XCTAssertEqual(plan.rules.rules.count, 2)
-        let policy = try ExternalFlowPolicy(rulesWire: plan.rules)
-        let main = policy.evaluate(.init(sourceAppSigningIdentifier: chrome.identifier, remoteHostname: nil, destinationIPv4: nil))
-        XCTAssertNotEqual(main, .systemDefault)
-        XCTAssertEqual(policy.evaluate(.init(sourceAppSigningIdentifier: binding.owner, remoteHostname: nil, destinationIPv4: nil)), main)
-        for name in ["com.google.Chrome.helper.renderer", "com.google.GoogleUpdater", "com.apple.WebKit.Networking", "org.mozilla.firefox"] {
-            XCTAssertNil(plan.binding(for: name))
+    func testChromeHelpersShareOneRuleOnlyAfterExactSourceMatch() throws {
+        let chromeID = ApplicationFlowPlan.chrome
+        let helperID = ApplicationFlowPlan.chromeHelper
+        let first = Data(repeating: 3, count: 20)
+        let second = Data(repeating: 4, count: 20)
+        let chrome = ApplicationFlowPlan.Identity(identifier: chromeID, code: b.code, helperCodes: [first, second])
+        let request = ApplicationFlowRequest(session: id, sequence: 0,
+            plan: .init(applications: [a, chrome], interfaceIndex: 7))
+        let now = ContinuousClock.now
+        var lease = ApplicationFlowLease(session: id, now: now)
+        try lease.accept(ApplicationFlowRequest.read(JSONEncoder().encode(request)), now: now)
+        let loaded = try XCTUnwrap(lease.plan)
+        XCTAssertEqual(loaded.rules.rules.map(\.applicationIdentifier), [a.identifier, chromeID])
+        let policy = try ExternalFlowPolicy(rulesWire: loaded.rules)
+        for (identifier, hash) in [(chromeID, chrome.code), (helperID, first), (helperID, second)] {
+            let source = loaded.match(identifier: identifier, code: hash)
+            XCTAssertEqual(source, .verified(owner: chromeID))
+            let descriptor = ExternalFlowDescriptor(sourceAppSigningIdentifier: source.owner, remoteHostname: nil, destinationIPv4: nil)
+            XCTAssertNotEqual(policy.evaluate(descriptor), .systemDefault)
         }
-        XCTAssertThrowsError(try ApplicationFlowPlan(applications: [chrome], interfaceIndex: 7).validated())
-        XCTAssertThrowsError(try ApplicationFlowPlan(applications: [chrome], interfaceIndex: 7, chromeHelperCode: a.code).validated())
-        XCTAssertThrowsError(try ApplicationFlowPlan(applications: [a], interfaceIndex: 7, chromeHelperCode: b.code).validated())
-        XCTAssertThrowsError(try ApplicationFlowPlan(applications: [helper], interfaceIndex: 7).validated())
+        for hash in [chrome.code, a.code, Data(), Data(repeating: 5, count: 20)] {
+            XCTAssertEqual(loaded.match(identifier: helperID, code: hash), .unverified)
+        }
+        XCTAssertEqual(loaded.match(identifier: chromeID, code: second), .unverified)
+        XCTAssertEqual(plan.match(identifier: helperID, code: first), .unselected)
+        for name in ["com.google.Chrome.helper.renderer", "com.google.GoogleUpdater", "com.apple.WebKit.Networking", "org.mozilla.firefox"] {
+            XCTAssertEqual(loaded.match(identifier: name, code: second), .unselected)
+        }
+    }
+
+    func testHelperGrantsAreBoundedAndExclusiveToChrome() throws {
+        func validate(_ codes: [Data], for id: String = ApplicationFlowPlan.chrome) throws {
+            let identity = ApplicationFlowPlan.Identity(identifier: id, code: a.code, helperCodes: codes)
+            _ = try ApplicationFlowPlan(applications: [identity], interfaceIndex: 7).validated()
+        }
+        try validate([b.code])
+        for codes in [[], [a.code], [b.code, b.code], [b.code, Data()], [Data(repeating: 0, count: 21)],
+                      [b.code, Data(repeating: 3, count: 20), Data(repeating: 4, count: 20)]] {
+            XCTAssertThrowsError(try validate(codes))
+        }
+        XCTAssertThrowsError(try validate([b.code], for: a.identifier))
+        XCTAssertThrowsError(try validate([], for: ApplicationFlowPlan.chromeHelper))
+        let legacy = """
+        {"session":"\(id.uuidString)","sequence":0,"plan":{"interfaceIndex":7,
+        "applications":[{"identifier":"com.google.Chrome","code":"\(a.code.base64EncodedString())"}],
+        "chromeHelperCode":"\(b.code.base64EncodedString())"}}
+        """
+        XCTAssertThrowsError(try ApplicationFlowRequest.read(Data(legacy.utf8)))
     }
 
     func testIPv4ProxyPrefixesAreAlignedAndDoNotOverlap() {
@@ -51,7 +78,7 @@ final class ApplicationFlowTests: XCTestCase {
             let descriptor = ExternalFlowDescriptor(sourceAppSigningIdentifier: identity.identifier,
                 remoteHostname: nil, remoteEndpointHost: endpoint)
             return ExternalFlowRelayGate.decide(
-                policy: plan.identity(for: identity.identifier) == identity ? policy : nil,
+                policy: plan.match(identifier: identity.identifier, code: identity.code).owner != nil ? policy : nil,
                 paused: false, descriptor: descriptor, hasInterface: true)
         }
         for endpoint: String? in ["192.0.2.4", nil] {

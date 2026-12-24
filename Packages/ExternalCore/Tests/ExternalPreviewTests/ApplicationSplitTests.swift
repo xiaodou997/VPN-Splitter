@@ -128,13 +128,19 @@ final class ApplicationSplitTests: XCTestCase {
         typealias F = ApplicationFixture
         let chrome = ExternalInstalledApplication(displayName: "Browser", signingIdentifier: ApplicationFlowPlan.chrome,
             bundleIdentifier: ApplicationFlowPlan.chrome, location: URL(fileURLWithPath: "/synthetic/browser"),
-            verifiedCode: Data(repeating: 5, count: 20), chromeHelperCode: Data(repeating: 7, count: 20))
+            verifiedCode: Data(repeating: 5, count: 20), helperCodes: [Data(repeating: 7, count: 20), Data(repeating: 8, count: 20)])
         let rule = try ApplicationSelection.chromeRule(in: [chrome])
         let selection = try ApplicationSelection(F.workspace([rule]))
         XCTAssertTrue(selection.onlyChrome)
-        XCTAssertEqual(try selection.resolve([chrome], interfaceIndex: 7).chromeHelperCode, chrome.chromeHelperCode)
+        let initial = try selection.resolve([chrome], interfaceIndex: 7)
+        XCTAssertEqual(initial.applications.first?.helperCodes, chrome.helperCodes)
+        var updated = chrome
+        updated.helperCodes = [Data(repeating: 9, count: 20)]
+        let next = try selection.resolve([updated], interfaceIndex: 7)
+        XCTAssertEqual(next.match(identifier: ApplicationFlowPlan.chromeHelper, code: chrome.helperCodes[1]), .unverified)
+        XCTAssertEqual(initial.match(identifier: ApplicationFlowPlan.chromeHelper, code: updated.helperCodes[0]), .unverified)
         var bad = chrome
-        bad.chromeHelperCode = nil
+        bad.helperCodes = []
         XCTAssertThrowsError(try ApplicationSelection.chromeRule(in: [bad]))
         XCTAssertThrowsError(try ApplicationSelection.chromeRule(in: [chrome, chrome]))
         XCTAssertThrowsError(try ApplicationSelection.chromeRule(in: [F.app]))
@@ -147,6 +153,40 @@ final class ApplicationSplitTests: XCTestCase {
         XCTAssertFalse(session.authorized)
         XCTAssertNotNil(session.feedback)
         XCTAssertEqual(f.port.starts, 0)
+    }
+
+    func testOnlyCurrentChromeHelpersAreVerifiedAndInvalidSiblingBlocksAll() throws {
+        let manager = FileManager.default
+        let root = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? manager.removeItem(at: root) }
+        let framework = root.appendingPathComponent("Contents/Frameworks/Google Chrome Framework.framework")
+        let helpers = framework.appendingPathComponent("Versions/1.2.3.4/Helpers")
+        let base = "Google Chrome Helper"
+        let alternate = base + " (Aperitif)"
+        for name in [base, base + " (GPU)", base + " (Aperitif Renderer)", "GoogleUpdater"] {
+            try manager.createDirectory(at: helpers.appendingPathComponent(name + ".app"), withIntermediateDirectories: true)
+        }
+        try manager.createSymbolicLink(at: framework.appendingPathComponent("Helpers"), withDestinationURL: helpers)
+        let a = Data(repeating: 1, count: 20)
+        let b = Data(repeating: 2, count: 20)
+        func resolve(_ version: String = "1.2.3.4", invalid: String? = nil) -> [Data] {
+            ExternalApplicationCatalog.chromeHelpers(in: root, version: version) { url, name in
+                XCTAssertTrue([base, alternate].contains(name))
+                XCTAssertEqual(url.lastPathComponent, name + ".app")
+                if name == invalid { return nil }
+                return name == base ? a : b
+            }
+        }
+        XCTAssertEqual(resolve(), [a])
+        let extra = helpers.appendingPathComponent(alternate + ".app")
+        try manager.createDirectory(at: extra, withIntermediateDirectories: false)
+        XCTAssertEqual(resolve(), [a, b])
+        XCTAssertEqual(resolve(invalid: alternate), [])
+        XCTAssertEqual(resolve(invalid: base), [])
+        for invalid in ["1.2.3.5", "1.2.3.", "../1.2.3.4", "1.2.3.x"] { XCTAssertEqual(resolve(invalid), []) }
+        try manager.removeItem(at: extra)
+        try manager.createSymbolicLink(at: extra, withDestinationURL: helpers.appendingPathComponent(base + " (GPU).app"))
+        XCTAssertEqual(resolve(), [])
     }
 
     @MainActor func testExplicitConsentOneStartThenOwnedStop() async throws {

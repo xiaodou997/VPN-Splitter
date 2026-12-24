@@ -83,7 +83,7 @@ public final class ExternalTransparentProbeProvider: NETransparentProxyProvider,
                                     completionHandler: @escaping @Sendable ((any Error)?) -> Void) {
         counters.reset()
         if let marker = applicationHost {
-            guard marker == "TrialV2",
+            guard marker == "TrialV3",
                   let config = (protocolConfiguration as? NETunnelProviderProtocol)?.providerConfiguration,
                   config.count == 1, let id = config[ApplicationFlowRequest.preference] as? String,
                   let session = UUID(uuidString: id) else {

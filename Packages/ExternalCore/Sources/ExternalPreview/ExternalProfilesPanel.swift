@@ -111,8 +111,8 @@ struct ExternalProfilesPanel: View {
                 }
                 if draft?.enabledRules.contains(where: { $0.kind != .application }) == true {
                     SplitNotice(text: "请先停用网站、IP 和关键字规则，或新建一套应用方案。", warning: true)
-                } else if !locked && chromeOnly {
-                    SplitNotice(text: "开启后，Chrome 和同版本网络助手的新 IPv4 连接会尝试直连。可用未选中的浏览器对比出口。")
+                } else if !locked && draft?.enabledRules.contains(where: { $0.applicationIdentifier == "com.google.Chrome" }) == true {
+                    SplitNotice(text: "Chrome 规则包含已验证的内置助手。仅新建的 IPv4 连接会尝试直连，更新 Chrome 后请重新开启应用直连。")
                 } else if !locked && (!applications || !all.isEmpty) {
                     SplitNotice(text: applications ? "开启后，已启用应用的新 IPv4 连接会尝试直连。第三方 VPN 的保护策略可能阻止直连。" : "此构建只验证按应用直连。这里可以编辑地址规则。")
                 }

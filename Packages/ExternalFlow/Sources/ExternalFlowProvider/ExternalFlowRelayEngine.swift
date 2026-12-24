@@ -3,7 +3,6 @@
 import Foundation
 import Network
 import NetworkExtension
-import Security
 import ExternalFlowCore
 import ExternalFlowWire
 
@@ -154,34 +153,15 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
         let owner: String?
     }
 
-    /// The system's opaque per-build identifier is not guaranteed to be the
-    /// CodeDirectory hash. If necessary verify the actual audit-token guest.
-    /// Never infer a match from a PID, name, or signing string alone.
-    private static func verify(_ metadata: NEFlowMetaData, expected: ApplicationFlowPlan.Identity) -> Bool {
-        if metadata.sourceAppUniqueIdentifier == expected.code { return true }
-        guard let token = metadata.sourceAppAuditToken, token.count == MemoryLayout<audit_token_t>.size else { return false }
-        var guest: SecCode?
-        var code: SecStaticCode?
-        var info: CFDictionary?
-        let attributes = [kSecGuestAttributeAudit as String: token] as CFDictionary
-        guard SecCodeCopyGuestWithAttributes(nil, attributes, [], &guest) == errSecSuccess, let guest,
-              SecCodeCheckValidity(guest, [], nil) == errSecSuccess,
-              SecCodeCopyStaticCode(guest, [], &code) == errSecSuccess, let code,
-              SecCodeCopySigningInformation(code, SecCSFlags(rawValue: kSecCSSigningInformation), &info) == errSecSuccess,
-              let fields = info as? [String: Any] else { return false }
-        return fields[kSecCodeInfoIdentifier as String] as? String == expected.identifier &&
-            fields[kSecCodeInfoUnique as String] as? Data == expected.code
-    }
-
     private func admission(_ metadata: NEFlowMetaData) -> Admission {
-        let (plan, generation) = state.withLock { ($0.lease?.plan, $0.generation) }
-        let expected = plan?.binding(for: metadata.sourceAppSigningIdentifier)
-        let verified = expected.map { Self.verify(metadata, expected: $0.source) } ?? false
+        let identifier = metadata.sourceAppSigningIdentifier
+        let code = metadata.sourceAppUniqueIdentifier
         return state.withLock { s in
-            let matches = generation == s.generation && (s.lease == nil || verified)
-            return Admission(policy: matches ? s.policy : nil, paused: s.paused || !s.valid,
+            let source = s.lease?.plan?.match(identifier: identifier, code: code)
+            let authorized = s.lease == nil || source?.owner != nil
+            return Admission(policy: authorized ? s.policy : nil, paused: s.paused || !s.valid,
                              interface: s.interface, generation: s.generation, application: s.lease != nil,
-                             unverified: expected != nil && !verified, owner: matches ? expected?.owner : nil)
+                             unverified: source == .unverified, owner: source?.owner)
         }
     }
 

@@ -51,7 +51,7 @@ def generate(root: Path, run: Path, generator=None, *, applications=False, signe
     }
     if applications:
         for info in (app_info, ext_info):
-            info["VPNApplicationSplit"] = "TrialV2" if signed else "ReviewV2"
+            info["VPNApplicationSplit"] = "TrialV3" if signed else "ReviewV3"
             info["NSSystemExtensionUsageDescription"] = "验证选中应用的新连接能否使用本机网络。"
         app_info["CFBundleDisplayName"] = "VPN Splitter · 应用直连验证"
         ext_info["CFBundleDisplayName"] = "VPN Splitter · 应用代理"
