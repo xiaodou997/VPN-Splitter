@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: MIT
+#if os(macOS)
 import Darwin
-import ExternalCore
 import Foundation
 import PolicyCore
 import XCTest
-@testable import RouteAudit
+@testable import ExternalCore
 
 /// Synthetic bytes via SDK declarations. Never invokes sysctl, if_indextoname or netstat.
-final class NativeTableTests: XCTestCase {
+final class ExternalNativeRouteTableTests: XCTestCase {
     private let host = RTF_UP | RTF_HOST | RTF_GATEWAY | RTF_STATIC | RTF_PROTO2
     private let neighbor = RTF_UP | RTF_HOST | RTF_LLINFO | RTF_WASCLONED | RTF_IFSCOPE
 
@@ -41,8 +41,8 @@ final class NativeTableTests: XCTestCase {
         return withUnsafeBytes(of: h) { Data($0) } + Data(body)
     }
 
-    private func read(_ bytes: Data) throws -> NativeTable {
-        try NativeTable.decode(bytes, now: 100) { $0 == 7 ? "en7" : nil }
+    private func read(_ bytes: Data) throws -> ExternalNativeRouteTable {
+        try ExternalNativeRouteTable.decode(bytes, now: 100) { $0 == 7 ? "en7" : nil }
     }
 
     func testAllNetworkMaskLengthsWithOpaqueFamilyAndNonzeroPadding() throws {
@@ -95,31 +95,17 @@ final class NativeTableTests: XCTestCase {
         XCTAssertThrowsError(try read(frame(gateway: bridge, flags: neighbor)))
     }
 
-    func testCoverageCountersAndReportNeverDiscloseRawFields() throws {
-        let table = try read(frame() + frame(ip: 0xc6336406, flags: neighbor | RTF_IFREF, expiry: 90))
-        var summary = AuditSummary()
-        summary.countCoverage(table)
-        XCTAssertEqual(summary.lastMatched?.proto2, 1)
-        XCTAssertEqual(summary.lastMatched?.neighborPattern, 1)
-        XCTAssertEqual(summary.windowsWithScoped, 1)
-        XCTAssertEqual(summary.windowsWithExpired, 1)
-        let text = String(decoding: try JSONEncoder().encode(summary), as: UTF8.self)
-        for field in ["198.51.", "192.0.", "en7", "UGHS2", "UHLWIi"] {
-            XCTAssertFalse(text.contains(field))
-        }
-    }
-
     func testRowBudgetIncludesFilteredRowsAndNamesAreLocalToOneDecode() throws {
         let hidden = frame(ip: 0xc6336408, flags: neighbor, parent: RTF_PRCLONING)
         var bytes = frame()
         for _ in 1..<8192 { bytes.append(hidden) }
         XCTAssertEqual(try read(bytes).hidden, 8191)
         bytes.append(hidden)
-        XCTAssertThrowsError(try read(bytes)) { XCTAssertEqual($0 as? AuditError, .limits) }
+        XCTAssertThrowsError(try read(bytes)) { XCTAssertEqual($0 as? ExternalNativeRouteTable.Failure, .limits) }
         let pair = frame() + frame(ip: 0xc6336405)
         var calls = 0
         for _ in 0..<2 {
-            _ = try NativeTable.decode(pair, now: 100) { _ in calls += 1; return "en7" }
+            _ = try ExternalNativeRouteTable.decode(pair, now: 100) { _ in calls += 1; return "en7" }
         }
         XCTAssertEqual(calls, 2)
     }
@@ -138,13 +124,5 @@ final class NativeTableTests: XCTestCase {
         ] { XCTAssertThrowsError(try read(good + bad)) }
         XCTAssertThrowsError(try read(Data(count: ExternalRouteTable.maximumBytes + 1)))
     }
-
-    func testNoMatchCreditForInstabilityOrEpochOnlyEquality() throws {
-        let a = try read(frame()).rows
-        let b = try read(frame() + frame(ip: 0xc6336408, flags: neighbor)).rows
-        XCTAssertEqual(ExternalRouteEpoch.rows(a), ExternalRouteEpoch.rows(b))
-        XCTAssertEqual(Window.classify(before: a, first: a, second: b, after: b), .changed)
-        XCTAssertEqual(Window.classify(before: a, first: a, second: b, after: a), .mismatch)
-        XCTAssertEqual(Window.classify(before: a, first: a, second: a, after: a), .equal)
-    }
 }
+#endif

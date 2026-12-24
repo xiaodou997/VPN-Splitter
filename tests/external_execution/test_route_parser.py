@@ -88,7 +88,7 @@ class RouteParserTests(unittest.TestCase):
 
     def test_native_clients_preserve_bounded_diagnostics(self):
         reader = (CORE / 'ExternalSystemSnapshot.swift').read_text()
-        self.assertEqual(reader.count('ExternalRouteTable.parseDiagnosing(readRoutes())'), 2)
+        self.assertEqual(reader.count('ExternalRouteTable.parseDiagnosing(readRoutes())'), 1)
         self.assertIn('catch let error as ExternalRouteParseDiagnostic { throw error }', reader)
         self.assertIn('process.arguments = ["-rn", "-f", "inet"]', reader)
         self.assertIn('message = diagnostic.message', UI.read_text())

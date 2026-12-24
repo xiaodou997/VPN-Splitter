@@ -49,7 +49,7 @@ struct AuditSummary: Encodable {
     let productionReplacement = false
     let networkWrites = false
 
-    mutating func countCoverage(_ table: NativeTable) {
+    mutating func countCoverage(_ table: ExternalNativeRouteTable) {
         maxRows = max(maxRows, table.rows.count)
         maxCompactMasks = max(maxCompactMasks, table.compactMasks)
         maxHidden = max(maxHidden, table.hidden)
@@ -64,15 +64,16 @@ struct AuditSummary: Encodable {
 
     mutating func run(_ count: Int) {
         var capture: [Double] = [], native: [Double] = []
-        let reader = ExternalSystemSnapshotReader()
+        // Always the reference, never the reader under test.
+        let reader = ExternalSystemSnapshotReader(source: ExternalSystemSnapshotReader.netstat)
         for _ in 0..<count {
             samples += 1
             do {
                 let start = DispatchTime.now().uptimeNanoseconds
                 let before = try reader.capture()
                 let middle = DispatchTime.now().uptimeNanoseconds
-                let first = try NativeTable.read()
-                let second = try NativeTable.read()
+                let first = try ExternalNativeRouteTable.read()
+                let second = try ExternalNativeRouteTable.read()
                 let end = DispatchTime.now().uptimeNanoseconds
                 let after = try reader.capture()
                 switch Window.classify(before: before.routes, first: first.rows,
@@ -99,7 +100,7 @@ struct AuditSummary: Encodable {
             } catch ExternalError.changedDuringRead {
                 changed += 1
             } catch {
-                let category = (error as? AuditError)?.rawValue ?? (error as? ExternalError)?.rawValue ?? "observation"
+                let category = (error as? ExternalNativeRouteTable.Failure)?.rawValue ?? (error as? ExternalError)?.rawValue ?? "observation"
                 failures[category, default: 0] += 1
             }
         }
@@ -124,10 +125,10 @@ struct AuditSummary: Encodable {
     }
 
     private static func summarizeInput() throws {
-        guard isatty(STDIN_FILENO) == 0 else { throw AuditError.read }
+        guard isatty(STDIN_FILENO) == 0 else { throw ExternalNativeRouteTable.Failure.read }
         var input = Data()
         while let block = try FileHandle.standardInput.read(upToCount: 32_768), !block.isEmpty {
-            guard block.count <= ExternalRouteTable.maximumBytes - input.count else { throw AuditError.limits }
+            guard block.count <= ExternalRouteTable.maximumBytes - input.count else { throw ExternalNativeRouteTable.Failure.limits }
             input.append(block)
         }
         try emit(RowCounts(ExternalRouteTable.parse(input)))

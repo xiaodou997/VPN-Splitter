@@ -3,13 +3,25 @@
 import Foundation
 import SystemConfiguration
 import Darwin
+import OSLog
 import PolicyCore
 
 /// Synchronous read-only collector. Call off MainActor; callers provide their own isolation.
 /// This type exposes no route-write, VPN-control,
 /// Keychain, generic command, file-import, resolver-query or packet-capture operation.
 public struct ExternalSystemSnapshotReader: Sendable {
-    public init() {}
+    /// Shared by the whole process, so one agreement serves every later capture.
+    private static let automatic = ExternalRouteSource(
+        native: { try ExternalNativeRouteTable.read().rows }, system: systemRoutes,
+        report: { event in
+            // A fixed word only. Shows which reader a signed build ended up with.
+            Logger(subsystem: "io.github.xiaodou997.VPNSplitter", category: "routes")
+                .notice("native_route_table=\(event.rawValue, privacy: .public)")
+        })
+    /// The behavior before ADR-EX-INT-15. Also the way back: make it the default.
+    public static let netstat = ExternalRouteSource(native: nil, system: systemRoutes)
+    private let source: ExternalRouteSource
+    public init(source: ExternalRouteSource? = nil) { self.source = source ?? Self.automatic }
     private struct NIC: Equatable {
         var addresses: [IPv4Address] = []
         var networks: [IPv4CIDR] = []
@@ -24,7 +36,7 @@ public struct ExternalSystemSnapshotReader: Sendable {
             guard let store = SCDynamicStoreCreate(nil, "VPN-Splitter External read-only" as CFString, nil, nil) else { throw ExternalError.readFailed }
             let before = try values(store)
             let interfaces = try nics()
-            let routes = try ExternalRouteTable.parseDiagnosing(readRoutes())
+            let table = try source.open(now: began)
             let paths = try physicalPaths(before, interfaces: interfaces)
             var dns: Set<IPv4Address> = []
             for (key, value) in before where key.hasSuffix("/DNS") {
@@ -36,11 +48,10 @@ public struct ExternalSystemSnapshotReader: Sendable {
                     }
                 }
             }
-            // Compare semantic rows, excluding countdowns and cloned neighbor cache rows (ADR-EX-INT-11),
-            // retaining expired status of retained rows. No automatic
-            // retry. This is a bounded observation window, not a kernel atomic snapshot.
-            guard ExternalRouteEpoch.rows(routes) == ExternalRouteEpoch.rows(try ExternalRouteTable.parseDiagnosing(readRoutes())),
-                  interfaces == (try nics()),
+            // No automatic retry. This is a bounded observation window, not a
+            // kernel atomic snapshot.
+            try source.confirm(table, now: ProcessInfo.processInfo.systemUptime)
+            guard interfaces == (try nics()),
                   NSDictionary(dictionary: before).isEqual(to: try values(store)) else { throw ExternalError.changedDuringRead }
             try Task.checkCancellation()
             return try ExternalObservation(capturedAtUptime: began,
@@ -48,7 +59,7 @@ public struct ExternalSystemSnapshotReader: Sendable {
                     let nic = interfaces[name]!
                     return ExternalInterface(name: name, isUp: nic.up, isTunnelCandidate: nic.tunnel,
                         addresses: nic.addresses, linkIndex: nic.linkIndex, networks: nic.networks)
-                }, physicalPaths: paths, routes: routes, observedDNSServers: dns.sorted())
+                }, physicalPaths: paths, routes: table.routes, observedDNSServers: dns.sorted())
         } catch let error as ExternalRouteParseDiagnostic { throw error }
         catch let error as ExternalError { throw error }
         catch { throw ExternalError.readFailed }
@@ -128,7 +139,10 @@ public struct ExternalSystemSnapshotReader: Sendable {
         for (name, index) in indices { result[name]?.linkIndex = index }
         return result
     }
-    private func readRoutes() throws -> Data {
+    @Sendable private static func systemRoutes() throws -> Set<ExternalRoute> {
+        try ExternalRouteTable.parseDiagnosing(readRoutes())
+    }
+    private static func readRoutes() throws -> Data {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/sbin/netstat")
         process.arguments = ["-rn", "-f", "inet"]
@@ -152,7 +166,7 @@ public struct ExternalSystemSnapshotReader: Sendable {
             }
         }
         let deadline = DispatchTime.now() + .seconds(3)
-        let bytes = try Self.readTablePipe(output.fileHandleForReading.fileDescriptor, deadline: deadline)
+        let bytes = try readTablePipe(output.fileHandleForReading.fileDescriptor, deadline: deadline)
         // Pipe EOF may precede exit. A termination callback avoids a second
         // Foundation run-loop wait after the child has already been reaped.
         while true {

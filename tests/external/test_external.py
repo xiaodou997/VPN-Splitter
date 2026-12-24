@@ -40,7 +40,16 @@ class ExternalContracts(unittest.TestCase):
             self.assertIn(token, source)
         for token in ['SCDynamicStoreSet', 'SCPreferencesCommit', 'SecItem', 'startVPNTunnel', 'NETunnelProviderManager', 'URLSession', 'NWConnection', '/sbin/route', '/bin/sh', 'sudo', 'write(to:', 'UserDefaults']:
             self.assertNotIn(token, source)
-        self.assertGreaterEqual(source.count('readRoutes()'), 3)  # declaration + two observations
+        # Every window is confirmed by a second read of the same source.
+        self.assertEqual(source.count('source.open(now:'), 1)
+        self.assertEqual(source.count('source.confirm(table,'), 1)
+        native = (PACKAGE / 'Sources/ExternalCore/ExternalNativeRouteTable.swift').read_text()
+        self.assertIn('[CTL_NET, PF_ROUTE, 0, AF_INET, NET_RT_DUMP2, 0]', native)
+        for token in ['socket(', 'RTM_ADD', 'RTM_DELETE', 'print(', 'write(to:', 'Logger(']:
+            self.assertNotIn(token, native)
+        # The log says which reader is in use and nothing about the network.
+        self.assertEqual(source.count('Logger('), 1)
+        self.assertIn('native_route_table=\\(event.rawValue', source)
 
     def test_manual_preview_event_driven_control_and_stale_ui_is_cleared(self):
         app = (PACKAGE / 'Sources/ExternalPreview/ExternalPreviewApp.swift').read_text()
@@ -96,7 +105,7 @@ class ExternalContracts(unittest.TestCase):
 
     def test_all_native_sources_parse_for_mac(self):
         sources = sorted((PACKAGE / 'Sources/ExternalPreview').glob('*.swift'))
-        sources.append(PACKAGE / 'Sources/ExternalCore/ExternalSystemSnapshot.swift')
+        sources += [PACKAGE / 'Sources/ExternalCore' / name for name in ['ExternalSystemSnapshot.swift', 'ExternalNativeRouteTable.swift']]
         result = subprocess.run(['swiftc', '-frontend', '-parse', '-target', 'arm64-apple-macos26.0', *map(str, sources)], capture_output=True, text=True, timeout=30)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
