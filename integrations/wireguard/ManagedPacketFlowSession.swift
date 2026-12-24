@@ -78,19 +78,16 @@ private struct FlowPlan {
     let draft: ManagedSettingsDraft
     let mtu: Int
 
-    init(_ native: ManagedWireGuardNativeInput, configuredMTU: Int?, servers: [String?], network: ManagedUnderlaySnapshot,
+    init(_ native: ManagedWireGuardNativeInput, input: CheckedManagedWireGuardInput, servers: [String?], network: ManagedUnderlaySnapshot,
          limit: Int?, context: PlanContext) throws {
         guard zip(native.serverNames, servers).allSatisfy({ $0 == nil || $1 != nil }) else { throw ManagedRunFailure.serverName }
         self.network = network; self.servers = servers
         // The engine's buffers keep the size of the first network.
-        mtu = min(try network.resolvedMTU(configuredMTU), limit ?? .max)
+        mtu = min(try network.resolvedMTU(input.metadata.mtu), limit ?? .max)
         let value: TunnelConfiguration
         do { value = try native.makeConfiguration(servers: servers) } catch { throw ManagedRunFailure.configuration }
         value.interface.mtu = UInt16(clamping: mtu)
         configuration = .init(value: value)
-        let source = WireGuardPlanSource(addresses: value.interface.addresses.map(\.stringRepresentation),
-            dnsServers: [], searchDomains: [], mtu: mtu,
-            peers: value.peers.map { .init(endpoint: $0.endpoint?.stringRepresentation, allowedIPs: $0.allowedIPs.map(\.stringRepresentation)) })
         do {
             let underlay = try network.constraints(context: context)
             var direct = underlay.infrastructure
@@ -101,14 +98,26 @@ private struct FlowPlan {
                 guard case .ipv4(let address) = endpoint.host else { throw ManagedRunFailure.configuration }
                 direct.append(.init(id: "server-\(index)", role: .vpnEndpoint, cidr: try IPv4CIDR("\(address)/32")))
             }
+            // Only a connection that carries everything uses the file's resolvers. One that
+            // is reached directly on this network cannot be used through the tunnel.
+            let outside = direct.map(\.cidr) + native.policy.rules.compactMap { rule in
+                if rule.action == .direct, case .ipv4(let cidr) = rule.match { cidr } else { nil }
+            }
+            let resolvers = native.policy.defaultAction == .direct ? [] : input.part.dnsServers.filter { text in
+                (try? IPv4Address(text)).map { address in !outside.contains { $0.contains(address) } } ?? false
+            }
+            let source = WireGuardPlanSource(addresses: value.interface.addresses.map(\.stringRepresentation),
+                dnsServers: resolvers, searchDomains: [], mtu: mtu,
+                peers: value.peers.map { .init(endpoint: $0.endpoint?.stringRepresentation, allowedIPs: $0.allowedIPs.map(\.stringRepresentation)) })
             draft = try PreparedWireGuardPlan.prepare(source: source, policy: ManagedWireGuardInput.keepingDirect(native.policy, direct),
-                context: context, underlay: underlay, dnsSelection: .keepSystemExplicitly).settings
+                context: context, underlay: underlay, dnsSelection: resolvers.isEmpty ? .keepSystemExplicitly : .useConfigurationAsDefault).settings
         } catch let error as PolicyCompilationError {
             throw error.diagnostics.contains { $0.code == .infrastructureConflict } ? ManagedRunFailure.ruleConflict : .configuration
         } catch { throw ManagedRunFailure.configuration }
     }
     func needsSettings(after old: FlowPlan) -> Bool {
-        mtu != old.mtu || draft.includedRoutes != old.draft.includedRoutes || draft.input.endpoints.first != old.draft.input.endpoints.first
+        mtu != old.mtu || draft.includedRoutes != old.draft.includedRoutes || draft.excludedRoutes != old.draft.excludedRoutes ||
+            draft.input.dns != old.draft.input.dns || draft.input.endpoints.first != old.draft.input.endpoints.first
     }
 }
 
@@ -179,7 +188,9 @@ final class ManagedPacketFlowSession {
     private var backend: FlowPreparedBackend?
     private var started = false
     private var following: Task<Void, Never>?
-    private var refreshWanted = false
+    private var lookup: Task<Void, Never>?
+    private var changed = false
+    private var found: [String?]?
     private var controller: ProviderSessionController!
     /// The most specific reason seen, for the error the system hands to the app.
     private(set) var reason: ManagedRunFailure?
@@ -213,7 +224,7 @@ final class ManagedPacketFlowSession {
             Task { @MainActor [weak self] in
                 guard let self else { ready(.failure(.invalidState)); return }
                 do {
-                    try self.monitor.start { [weak self] in self?.follow() }
+                    try self.monitor.start { [weak self] in self?.changed = true; self?.follow() }
                     let native: ManagedWireGuardNativeInput
                     do { native = try ManagedWireGuardNativeInput(self.input) } catch { throw ManagedRunFailure.configuration }
                     self.native = native
@@ -221,7 +232,7 @@ final class ManagedPacketFlowSession {
                     if native.serverNames.contains(where: { $0 != nil }) { self.reason = .serverName }
                     let servers = await ManagedServerNames.resolve(native.serverNames)
                     self.reason = nil
-                    let plan = try FlowPlan(native, configuredMTU: self.input.metadata.mtu, servers: servers,
+                    let plan = try FlowPlan(native, input: self.input, servers: servers,
                                             network: self.monitor.state.get(), limit: nil, context: self.context)
                     guard let provider = self.provider, self.epoch.current() != nil else { throw ManagedRunFailure.unavailable }
                     let backend = try FlowPreparedBackend(provider: provider, plan: plan, epoch: self.epoch, event: self.event,
@@ -236,35 +247,52 @@ final class ManagedPacketFlowSession {
         }, completion: completion)
     }
     func stop(completion: @escaping ProviderSessionController.Completion) {
-        epoch.invalidate(); monitor.stop()
+        epoch.invalidate(); monitor.stop(); lookup?.cancel()
         controller.stop(completion: completion)
     }
     /// Also without a changed network: the sockets and the server's view are old.
-    func woke() { refreshWanted = true; follow() }
+    func woke() { changed = true; follow() }
 
+    /// One change at a time. A later one waits for the settings, never for a lookup.
     private func follow() {
-        guard started, following == nil else { refreshWanted = refreshWanted || started; return }
+        guard started, following == nil else { return }
         following = Task { @MainActor [weak self] in
-            repeat {
-                self?.refreshWanted = false
-                await self?.refresh()
-            } while self?.refreshWanted == true && self?.epoch.current() != nil
+            while let self, self.epoch.current() != nil, self.changed || self.found != nil {
+                if self.changed { self.changed = false; await self.useNetwork() }
+                else if let servers = self.found { self.found = nil; await self.useServers(servers) }
+            }
             self?.following = nil
         }
     }
-    private func refresh() async {
-        guard epoch.current() != nil, let provider, let native, let backend, let old = plan else { return }
-        guard case .success = monitor.state else {
+    private func useNetwork() async {
+        guard let provider, let native, let old = plan else { return }
+        guard case .success(let network) = monitor.state else {
             event("network_waiting"); provider.reasserting = true
             return
         }
-        event("network_changed")
-        let fresh = await ManagedServerNames.resolve(native.serverNames)
-        guard epoch.current() != nil, case .success(let network) = monitor.state else { refreshWanted = true; return }
-        do {
+        event("network_changed"); lookup?.cancel(); found = nil
+        // The known addresses first: a server rarely moves, and a lookup may need the tunnel.
+        await use(native, servers: old.servers, network: network)
+        guard epoch.current() != nil else { return }
+        event("network_followed")
+        guard native.serverNames.contains(where: { $0 != nil }) else { return }
+        lookup = Task { @MainActor [weak self] in
+            let servers = await ManagedServerNames.resolve(native.serverNames)
+            guard !Task.isCancelled, let self, let current = self.plan?.servers else { return }
             // A failed lookup keeps the previous address, which usually still works.
-            let next = try FlowPlan(native, configuredMTU: input.metadata.mtu, servers: zip(fresh, old.servers).map { $0 ?? $1 },
-                                    network: network, limit: backend.worker.mtu, context: context)
+            let next = zip(servers, current).map { $0 ?? $1 }
+            if next != current { self.found = next; self.follow() }
+        }
+    }
+    private func useServers(_ servers: [String?]) async {
+        guard let native, let network = plan?.network else { return }
+        await use(native, servers: servers, network: network)
+        event("server_moved")
+    }
+    private func use(_ native: ManagedWireGuardNativeInput, servers: [String?], network: ManagedUnderlaySnapshot) async {
+        guard let provider, let backend, let old = plan else { return }
+        do {
+            let next = try FlowPlan(native, input: input, servers: servers, network: network, limit: backend.worker.mtu, context: context)
             if next.needsSettings(after: old) {
                 provider.reasserting = true
                 do { try await backend.replace(with: next) } catch { throw ManagedRunFailure.settings }
@@ -273,12 +301,11 @@ final class ManagedPacketFlowSession {
             plan = next
             backend.worker.refresh(next.configuration)
             provider.reasserting = false
-            event("network_followed")
         } catch { end(error as? ManagedRunFailure ?? .settings) }
     }
     private func end(_ failure: ManagedRunFailure?) {
         if reason == nil { reason = failure }
-        epoch.invalidate(); monitor.stop()
+        epoch.invalidate(); monitor.stop(); lookup?.cancel()
         controller.contextChanged()
     }
     private func handle(_ value: ProviderSessionEvent) {
@@ -287,7 +314,8 @@ final class ManagedPacketFlowSession {
             started = true
             event("engine_ready_handshake_unverified")
             // The network may have changed between the plan and this moment.
-            if let plan, monitor.state != .success(plan.network) { follow() }
+            if let plan, monitor.state != .success(plan.network) { changed = true }
+            follow()
         case .failed(let failure):
             event("failed_" + failure.rawValue + (reason.map { "_\($0)" } ?? ""))
             if failure == .cleanupUnconfirmed { reason = .cleanup }

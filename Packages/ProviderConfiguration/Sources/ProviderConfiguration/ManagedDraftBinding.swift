@@ -9,12 +9,12 @@ public struct ManagedDraftBinding: Sendable {
     public let archive: Data
     private let metadata: WGMetadata
 
-    public init(draft: UUID, revision: UUID, metadata: WGMetadata, targets: String) throws {
-        _ = try ManagedWireGuardInput.reviewDraft(metadata, targets: targets)
+    public init(draft: UUID, revision: UUID, metadata: WGMetadata, targets: String, bypass: Bool = false) throws {
+        _ = try ManagedWireGuardInput.reviewDraft(metadata, targets: targets, bypass: bypass)
         self.draft = draft
         self.revision = revision
         self.metadata = metadata
-        archive = try ManagedWireGuardInput.encodeIncludePolicy(targets)
+        archive = try ManagedWireGuardInput.encodePolicy(targets, bypass: bypass)
     }
 
     public func matches(_ profile: ManagedProfileDescriptor?) -> Bool {

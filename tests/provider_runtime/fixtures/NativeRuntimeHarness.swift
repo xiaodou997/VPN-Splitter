@@ -12,19 +12,19 @@ private final class Run {
     let session: ManagedPacketFlowSession
     var result: Result<Void, ProviderSessionFailure>?
 
-    init(server: String = "203.0.113.9:51820", rules: String = "10.77.0.0/24") throws {
+    init(server: String = "203.0.113.9:51820", rules: String = "10.77.0.0/24", bypass: Bool = false, dns: String = "1.1.1.1") throws {
         let key = Data(repeating: 9, count: 32).base64EncodedString()
         let text = """
         [Interface]
         PrivateKey = \(key)
         Address = 10.77.0.2/24
-        DNS = 1.1.1.1
+        DNS = \(dns)
         [Peer]
         PublicKey = \(key)
         Endpoint = \(server)
         AllowedIPs = 0.0.0.0/0, ::/0
         """
-        let material = try ManagedCredentialMaterial(configuration: Data(text.utf8), policyArchive: ManagedWireGuardInput.encodeIncludePolicy(rules))
+        let material = try ManagedCredentialMaterial(configuration: Data(text.utf8), policyArchive: ManagedWireGuardInput.encodePolicy(rules, bypass: bypass))
         let profile = try ManagedProfileDescriptor(profileID: UUID(), credentialID: UUID(), policyRevision: UUID(), generation: 1)
         let handle = try ManagedCredentialHandle(profile: profile, ownerUID: 501, persistentReference: Data([1]))
         let grant = ManagedDeliveryAuthorization(id: UUID(), handle: handle, request: .init(profile: profile))
@@ -52,6 +52,8 @@ private final class Run {
 }
 private func count(_ prefix: String) -> Int { Trace.shared.read().filter { $0.hasPrefix(prefix) }.count }
 private func index(_ prefix: String) -> Int { Trace.shared.read().firstIndex { $0.hasPrefix(prefix) }! }
+
+private func applied() -> String { String(Trace.shared.read().last { $0.hasPrefix("apply") }!.dropFirst(6)) }
 
 @main struct NativeRuntimeHarness {
     @MainActor static func main() async throws {
@@ -100,6 +102,19 @@ private func index(_ prefix: String) -> Int { Trace.shared.read().firstIndex { $
         // A network that makes the rule impossible ends the run and says why.
         network.become(.success(.init(gateway: "10.0.0.1", lan: "10.0.0.0/8")))
         await wait { count("cancel 6") == 1 }; await finished()
+
+        // Everything through the VPN except the rules: the file's resolvers, the local network,
+        // the server and the rules stay direct and follow the network.
+        run = try Run(rules: "198.51.100.0/24", bypass: true); await run.connected()
+        precondition(applied() == "0.0.0.0 - 192.168.1.0,198.51.100.0,203.0.113.9 dns 1.1.1.1", applied())
+        ManagedUnderlayMonitor.latest!.become(.success(.init(gateway: "172.16.5.1", lan: "172.16.5.0/24")))
+        await wait { count("network_followed") == 1 }
+        precondition(applied() == "0.0.0.0 - 172.16.5.0,198.51.100.0,203.0.113.9 dns 1.1.1.1", applied())
+        run.stop(); await wait { count("finishRun") > 0 }; Trace.shared.reset()
+        // A resolver on the local network is reached directly, so the system's choice stays.
+        run = try Run(rules: "", bypass: true, dns: "192.168.1.1"); await run.connected()
+        precondition(applied() == "0.0.0.0 - 192.168.1.0,203.0.113.9 dns", applied())
+        run.stop(); await finished()
 
         // Reasons found before anything is changed.
         for (first, server, rules, reason) in [

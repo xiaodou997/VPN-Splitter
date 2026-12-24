@@ -78,7 +78,12 @@ public struct ManagedSettingsDraft: Equatable, Sendable {
         let included = try mode == .include ? vpn : [IPv4CIDR("0.0.0.0/0")]
         // Include installs nothing for the rest: it never enters the tunnel, and a list of
         // exclusions would become routes of its own over the user's other networks.
-        let excluded = mode == .include ? [] : direct
+        // Bypass leaves out what never uses a default route: the interface's own address and
+        // loopback, link-local or multicast space. The system keeps its own routes for those.
+        let own = declared.filter { $0.role == .localAddress || $0.role == .systemReserved }.map(\.cidr)
+        let excluded = mode == .include ? [] : direct.filter { cidr in
+            !own.contains { $0.prefixLength <= cidr.prefixLength && $0.contains(cidr.networkAddress) }
+        }
         guard (1...CompilationLimits.routeCeiling).contains(maxRoutes),
               included.count <= maxRoutes, excluded.count <= maxRoutes - included.count else {
             throw SettingsError.routeLimit

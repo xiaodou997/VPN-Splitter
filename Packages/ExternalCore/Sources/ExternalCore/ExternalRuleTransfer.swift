@@ -22,7 +22,11 @@ public enum RuleInputError: Error, Equatable, Sendable {
 /// Exchange a single profile, never the workspace, selected revision or lease.
 public enum ExternalRuleTransfer {
     private static func format(_ mode: SplitRuleMode) -> String {
-        mode == .wireGuard ? "vpn-splitter-wireguard-include-v1" : "vpn-splitter-rules-v1"
+        switch mode {
+        case .external: "vpn-splitter-rules-v1"
+        case .wireGuard: "vpn-splitter-wireguard-include-v1"
+        case .wireGuardBypass: "vpn-splitter-wireguard-bypass-v1"
+        }
     }
     private struct Document: Codable {
         let format: String
@@ -57,7 +61,7 @@ public enum ExternalRuleTransfer {
             let value = part.trimmingCharacters(in: .whitespaces)
             guard !value.isEmpty, !value.hasPrefix("#") else { continue }
             guard profile.rules.count < 64 else { throw RuleInputError.tooMany }
-            if mode == .wireGuard {
+            if mode.managed {
                 let rule = try target(value, line: index + 1)
                 try mode.validate([rule])
                 profile.rules.append(rule)
@@ -97,7 +101,7 @@ public enum ExternalRuleTransfer {
                   Set($0.keys).isSubset(of: ["kind", "target", "applicationIdentifier", "enabled"])
               }) else { throw RuleInputError.format }
         guard doc.format == format(mode) else {
-            if doc.format == format(mode == .external ? .wireGuard : .external) { throw RuleInputError.wrongDirection }
+            if [SplitRuleMode.external, .wireGuard, .wireGuardBypass].contains(where: { doc.format == format($0) }) { throw RuleInputError.wrongDirection }
             throw RuleInputError.format
         }
         guard !doc.rules.isEmpty else { throw RuleInputError.empty }

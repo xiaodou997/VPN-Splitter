@@ -77,7 +77,7 @@ struct ConsumerWelcome: View {
                         .font(.system(size: 15)).foregroundStyle(SplitStyle.muted).padding(.bottom, 16)
                     choice("我在用其他 VPN 应用", ApplicationSplit.available ? "用原来的 VPN 连接，在这里选择不走 VPN 的应用、网站和 IP。" : "继续用原来的应用连接，在这里选择哪些网站直接访问。",
                            "link", primary: true, action: useExisting)
-                    choice("我有 WireGuard 配置文件", "导入 .conf 文件，选择需要通过 VPN 访问的 IP 地址。",
+                    choice("我有 WireGuard 配置文件", "导入 .conf 文件，选择哪些 IP 地址走 VPN。",
                            "doc.text", primary: false, action: importFile)
                     Button("不确定怎么选？", systemImage: "questionmark.circle") { help = true }
                         .buttonStyle(.borderless).padding(.top, 12)
@@ -115,6 +115,7 @@ struct ConsumerWelcome: View {
 
 struct SplitScope: View {
     let managed: Bool
+    var bypass = false
     @Environment(\.dismiss) private var dismiss
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
@@ -123,10 +124,10 @@ struct SplitScope: View {
                 Text("应用：只处理选中应用的新 IPv4 TCP 和 UDP 连接。其他程序、独立子进程和无法识别的来源沿用系统路径。端口 53 不参与。")
                 Text("网站与 IP：对所有应用生效，每分钟重新解析一次。同一 IP 上的其他网站也会直连。只处理你填写的域名本身，子域名要单独添加。")
             } else {
-                Text(managed ? "只有选中的 IPv4 地址或网段走 WireGuard。其他地址直接连接，网站和应用暂不能用于分流。" :
+                Text(bypass ? "除选中的 IPv4 地址外，其他 IPv4 流量都走 WireGuard。本地网络保持直连。配置文件里有 DNS 时，域名解析也走 VPN。" : managed ? "只有选中的 IPv4 地址或网段走 WireGuard。其他地址直接连接，网站和应用暂不能用于分流。" :
                     "网站按解析到的 IPv4 地址直接连接。共用这些 IP 的网站也可能直连。域名后缀只处理填写的域名本身，不自动包含子域名。")
             }
-            Text("保留原有域名解析（DNS）设置。IPv6 不在此次分流范围内，断线后不会自动阻止网络访问。")
+            Text((bypass ? "" : "保留原有域名解析（DNS）设置。") + "IPv6 不在此次分流范围内，断线后不会自动阻止网络访问。")
             SplitNotice(text: "分流状态只说明规则是否已应用，实际出口仍需另行核实。")
             HStack { Spacer(); Button("知道了") { dismiss() }.keyboardShortcut(.cancelAction) }
         }.lineSpacing(4).padding(26).frame(width: 450)
@@ -159,7 +160,7 @@ struct ConsumerMenu: View {
     var body: some View {
         Text(parts.locked ? parts.status : wireGuard.enabled && connections.managed ? wireGuard.status : helper.active ? "分流已开启" : helper.needsRecovery ? "网络需要检查" :
              tunnel.locked || connections.managed ? tunnel.status : helper.prepared ? "等待确认" : "分流未开启")
-        Text(connections.managed ? "WireGuard · 仅指定 IPv4" : ApplicationSplit.available ? "已有 VPN · 选中的不走 VPN" : "已有 VPN · 仅指定 IPv4")
+        Text(connections.managed ? (connections.selected?.bypass == true ? "WireGuard · 除选中的都走 VPN" : "WireGuard · 仅指定 IPv4") : ApplicationSplit.available ? "已有 VPN · 选中的不走 VPN" : "已有 VPN · 仅指定 IPv4")
         Divider()
         Button("打开 VPN Splitter") { show(.rules) }
         if parts.canStop || tunnel.submitted || helper.active {

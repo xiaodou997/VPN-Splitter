@@ -79,4 +79,32 @@ final class IncludeDraftTests: XCTestCase, @unchecked Sendable {
             XCTFail("A copied draft must not bind to another UUID")
         } catch ExternalProfileError.invalidDocument {}
     }
+
+    func testEachDirectionHasItsOwnListAndFile() async throws {
+        let parent = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: parent) }
+        let root = parent.appendingPathComponent("rules", isDirectory: true), id = UUID()
+        let include = ExternalProfileStore(directory: root, wireGuardDraftID: id)
+        let bypass = ExternalProfileStore(directory: root, wireGuardDraftID: id, bypass: true)
+        XCTAssertEqual([include.mode, bypass.mode], [.wireGuard, .wireGuardBypass])
+        let profile = try ExternalSavedProfile(name: "Direct", rules: [ExternalRuleTransfer.target("10.20.1.7")]).validated()
+        let saved = try await bypass.save(ExternalProfileWorkspace(profiles: [profile], selectedID: profile.id), expectedRevision: nil)
+        let other = try await include.load(), same = try await bypass.load()
+        XCTAssertTrue(other.profiles.isEmpty); XCTAssertEqual(same, saved)
+        // A renamed file of the other direction is refused, not reinterpreted.
+        try FileManager.default.copyItem(at: root.appendingPathComponent("bypass-\(id.uuidString).json"),
+                                         to: root.appendingPathComponent("include-\(id.uuidString).json"))
+        do { _ = try await include.load(); XCTFail() } catch { XCTAssertEqual(error as? ExternalProfileError, .unsupportedVersion) }
+        let file = try ExternalRuleTransfer.encode(profile, mode: .wireGuardBypass)
+        XCTAssertNoThrow(try ExternalRuleTransfer.decode(file, plainText: false, mode: .wireGuardBypass))
+        for mode in [SplitRuleMode.external, .wireGuard] {
+            XCTAssertThrowsError(try ExternalRuleTransfer.decode(file, plainText: false, mode: mode)) {
+                guard case .wrongDirection? = $0 as? RuleInputError else { return XCTFail("\($0)") }
+            }
+        }
+        XCTAssertEqual(try ExternalSavedProfile(name: "Empty").wireGuardReviewTargets(bypass: true), "")
+        XCTAssertThrowsError(try ExternalSavedProfile(name: "Empty").wireGuardReviewTargets())
+        XCTAssertThrowsError(try SplitRuleMode.wireGuardBypass.validate([.init(kind: .domain, target: "example.org")]))
+    }
 }

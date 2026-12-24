@@ -26,8 +26,11 @@ struct ExternalProfilesPanel: View {
     var locked = false
     @State var applications = false
     @State private var sheet: RuleSheet?
-    private var managed: Bool { profiles.mode == .wireGuard }
+    private var managed: Bool { profiles.mode.managed }
+    private var bypass: Bool { profiles.mode == .wireGuardBypass }
     var metadata: WGMetadata?
+    /// Chooses which of the connection's two lists is used. Nil where only one is.
+    var setBypass: ((Bool) -> Void)?
     @State private var query = ""
     @State private var searching = false
     @State private var scope = false
@@ -66,12 +69,21 @@ struct ExternalProfilesPanel: View {
                 Group {
                     if appTrial {
                         Text("开启后，打开的应用、网站和 IP \(Text("不走 VPN").foregroundStyle(SplitStyle.tint).bold())，其他流量继续走原 VPN。")
+                    } else if bypass {
+                        Text("连接后，选中的 IP \(Text("直接连接").foregroundStyle(SplitStyle.tint).bold())，其他 IPv4 流量都走 VPN。")
                     } else if managed {
                         Text("开启后，选中的 IP \(Text("走 VPN").foregroundStyle(SplitStyle.tint).bold())，其他地址直接连接。")
                     } else {
                         Text("开启后，选中的网站和 IP \(Text("直接连接").foregroundStyle(SplitStyle.tint).bold())，其他流量继续走原 VPN。")
                     }
                 }.font(.system(size: 14)).foregroundStyle(SplitStyle.muted)
+                if let setBypass {
+                    Picker("哪些流量走 VPN", selection: Binding(get: { bypass }, set: setBypass)) {
+                        Text("只有选中的走 VPN").tag(false)
+                        Text("除选中的都走 VPN").tag(true)
+                    }.pickerStyle(.segmented).labelsHidden().fixedSize()
+                        .disabled(disabled || profiles.hasUnsavedChanges)
+                }
             }.padding(.bottom, compact ? 6 : 13)
             HStack(spacing: 18) {
                 HStack(spacing: 0) {
@@ -178,7 +190,7 @@ struct ExternalProfilesPanel: View {
         .sheet(isPresented: $reviewingComponents) {
             ApplicationReviewPanel(workspace: profiles.editor.workspace, start: nil, inspectionOnly: !appTrial)
         }
-        .sheet(isPresented: $scope) { SplitScope(managed: managed) }
+        .sheet(isPresented: $scope) { SplitScope(managed: managed, bypass: bypass) }
         .alert("移除这条规则？", isPresented: Binding(get: { removing != nil },
             set: { if !$0 { removing = nil } }), presenting: removing) { item in
             Button("取消", role: .cancel) {}
@@ -277,7 +289,7 @@ struct ExternalProfilesPanel: View {
                 .font(.system(size: 17, weight: .semibold))
             if searching { Button("清除搜索") { clearSearch() } }
             else if !locked {
-                Text(applications ? "选择常用应用，稍后可在这里管理。" : managed ? "添加需要通过 VPN 访问的 IP 地址。" : "添加你想绕过 VPN 直接访问的网站或 IP。")
+                Text(applications ? "选择常用应用，稍后可在这里管理。" : bypass ? "不添加也可以连接，所有 IPv4 流量都走 VPN。" : managed ? "添加需要通过 VPN 访问的 IP 地址。" : "添加你想绕过 VPN 直接访问的网站或 IP。")
                     .foregroundStyle(SplitStyle.muted)
                 Button(applications ? "选择应用" : "添加第一条规则", systemImage: "plus") { startAdding() }
                     .disabled(disabled || profiles.hasUnsavedChanges).controlSize(.large)
@@ -322,7 +334,7 @@ struct ExternalProfilesPanel: View {
             if unsupported && !rule.enabled {
                 Text("仅保存").foregroundStyle(.secondary)
             } else {
-                Toggle(unsupported ? "需停用" : appTrial && isApp ? (rule.enabled ? "已纳入" : "未纳入") : managed ? (rule.enabled ? "走 VPN" : "直接连接") : (rule.enabled ? "直接连接" : "跟随原 VPN"), isOn: Binding(get: { rule.enabled }, set: { enabled in
+                Toggle(unsupported ? "需停用" : appTrial && isApp ? (rule.enabled ? "已纳入" : "未纳入") : bypass ? (rule.enabled ? "直接连接" : "走 VPN") : managed ? (rule.enabled ? "走 VPN" : "直接连接") : (rule.enabled ? "直接连接" : "跟随原 VPN"), isOn: Binding(get: { rule.enabled }, set: { enabled in
                     do {
                         if enabled { try checkRange([rule.target]) }
                         error = nil
@@ -330,7 +342,7 @@ struct ExternalProfilesPanel: View {
                     } catch { self.error = describe(error) }
                 })).toggleStyle(SplitSwitchStyle()).fixedSize()
                     .foregroundStyle(rule.enabled ? SplitStyle.tint : Color.secondary)
-                    .accessibilityLabel(rule.target + (managed ? " 走 WireGuard" : appTrial && isApp ? " 纳入清单" : " 直连"))
+                    .accessibilityLabel(rule.target + (bypass ? " 直接连接" : managed ? " 走 WireGuard" : appTrial && isApp ? " 纳入清单" : " 直连"))
             }
             Menu {
                 Button(isApp ? "重新选择应用…" : "编辑…") {
@@ -367,7 +379,7 @@ struct ExternalProfilesPanel: View {
         }
         guard !targets.isEmpty else { return }
         guard let metadata else { throw ExternalProfileError.wireGuardRules }
-        _ = try ManagedWireGuardInput.reviewDraft(metadata, targets: targets.joined(separator: "\n"))
+        _ = try ManagedWireGuardInput.reviewDraft(metadata, targets: targets.joined(separator: "\n"), bypass: bypass)
     }
     private func contains(_ rule: ExternalSavedRule, excluding: UUID? = nil) -> Bool {
         draft?.rules.contains { $0.id != excluding && $0.kind == rule.kind && $0.target == rule.target } ?? false
@@ -394,7 +406,9 @@ struct ExternalProfilesPanel: View {
         switch item {
         case .add:
             RuleEditorSheet(title: "添加规则", hint: managed ? "IP 地址或网段" : "网站、IP 地址或网段",
-                            detail: managed ? "走 VPN" : "直接连接", profile: profileName) { text in
+                            detail: managed && !bypass ? "走 VPN" : "直接连接",
+                            note: bypass ? "只能填写 IPv4 地址或网段。其他地址继续走 VPN。" : managed ? "只可添加配置允许的 IPv4 地址或网段。" :
+                                "只处理填写的域名，子域名（如 www）要单独添加。同一 IP 上的其他网站也会直连。", profile: profileName) { text in
                 let rule = try ExternalRuleTransfer.target(text)
                 try profiles.mode.validate([rule])
                 guard !contains(rule) else { throw RuleInputError.duplicate }
@@ -412,7 +426,7 @@ struct ExternalProfilesPanel: View {
                 }
             }
         case .batch:
-            RuleEditorSheet(title: "批量添加", hint: managed ? "每行一个 IPv4 地址或对齐的网段，计划通过 WireGuard 访问。" : "每行填写一个域名、IP 或网段，也支持原有带类型的规则。", multiline: true) { text in
+            RuleEditorSheet(title: "批量添加", hint: managed ? "每行一个 IPv4 地址或网段，\(bypass ? "直接连接" : "走 VPN")。" : "每行填写一个域名、IP 或网段，也支持原有带类型的规则。", multiline: true) { text in
                 let rules = try ExternalRuleTransfer.textRules(text, mode: profiles.mode)
                 try checkRange(rules.filter(\.enabled).map(\.target))
                 try profiles.insert(rules)
@@ -448,7 +462,7 @@ struct ExternalProfilesPanel: View {
                         Text(rule.kind.displayName).foregroundStyle(.secondary)
                         Text(rule.target).lineLimit(1).truncationMode(.middle)
                         Spacer()
-                        Text(!rule.enabled ? "停用" : managed ? "走 VPN" : (rule.kind.routeResolvable || appTrial && rule.kind == .application) ? "直连" : "不支持")
+                        Text(!rule.enabled ? "停用" : bypass ? "直连" : managed ? "走 VPN" : (rule.kind.routeResolvable || appTrial && rule.kind == .application) ? "直连" : "不支持")
                     }
                 }.frame(height: 210)
                 if appTrial {
@@ -481,6 +495,7 @@ private struct RuleEditorSheet: View {
     var initial = ""
     var multiline = false
     var detail: String?
+    var note = ""
     var profile = ""
     let commit: (String) throws -> Void
     @State private var text = ""
@@ -502,7 +517,7 @@ private struct RuleEditorSheet: View {
                     Divider()
                     SplitFact(title: "保存到", value: profile)
                 }
-                SplitNotice(text: detail == "走 VPN" ? "只可添加配置允许的 IPv4 地址或网段。" : "只处理填写的域名，子域名（如 www）要单独添加。同一 IP 上的其他网站也会直连。")
+                SplitNotice(text: note)
             }
             if let error { SplitNotice(text: error, warning: true) }
             HStack {

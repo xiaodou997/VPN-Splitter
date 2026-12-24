@@ -40,7 +40,7 @@ class RuntimeHostTests(unittest.TestCase):
                 *[str(FIXTURES / n) for n in ['NativeRuntimeDoubles.swift', 'NativeRuntimeHarness.swift']],
                 '-Xlinker', '-rpath', '-Xlinker', str(work), '-o', str(work / 'harness')])
             result = run([str(work / 'harness')])
-            self.assertIn('runtime-host=PASS scenarios=10', result)
+            self.assertIn('runtime-host=PASS scenarios=11', result)
             print(result.strip())
 
 if __name__ == '__main__': unittest.main()

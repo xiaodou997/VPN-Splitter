@@ -199,6 +199,26 @@ final class WireGuardConnectionTests: XCTestCase {
         XCTAssertEqual(port.deliveries, 0); XCTAssertNil(link.feedback)
     }
 
+    func testTheOtherDirectionKeepsBothListsAndNeedsNoRule() async throws {
+        let link = try await prepare(); defer { clean() }
+        source.setBypass(true)
+        try await wait { !self.source.locked && self.source.canReview }
+        XCTAssertEqual(source.selected?.rules.mode, .wireGuardBypass)
+        XCTAssertTrue(try XCTUnwrap(source.selected?.rules).editor.workspace.profiles.isEmpty)
+        link.connect(source); try await wait { link.phase == .connecting }
+        XCTAssertEqual(port.saves, 1)
+        port.become(.connected); link.stop(); port.become(.idle)
+        try await addRule("192.0.2.9")
+        link.connect(source); try await wait { link.phase == .connecting }
+        XCTAssertEqual(port.saves, 2)
+        port.become(.connected); link.stop(); port.become(.idle)
+        source.setBypass(false)
+        try await wait { !self.source.locked && self.source.canReview }
+        XCTAssertEqual(source.selected?.rules.editor.draft?.enabledRules.map(\.target), ["10.20.1.8/32"])
+        link.connect(source); try await wait { link.phase == .connecting }
+        XCTAssertEqual(port.saves, 3)
+    }
+
     func testRemovingAConnectionRemovesItsKeys() async throws {
         _ = try await prepare(); defer { clean() }
         XCTAssertEqual(items.items.count, 1)

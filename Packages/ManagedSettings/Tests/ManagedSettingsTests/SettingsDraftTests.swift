@@ -44,6 +44,8 @@ private func plan(_ input: SettingsInput, defaultAction: PolicyAction = .direct,
 }
 // Independent interpretation of the emitted route representation, NOT an OS probe.
 private func representedAction(_ draft: ManagedSettingsDraft, _ address: IPv4Address) -> PolicyAction {
+    // The system delivers the interface's own address itself, whatever the routes say.
+    if draft.input.addresses.contains(where: { $0.address == address }) { return .direct }
     if draft.excludedRoutes.contains(where: { $0.cidr.contains(address) }) { return .direct }
     return draft.includedRoutes.contains(where: { $0.cidr.contains(address) }) ? .vpn : .direct
 }
@@ -89,11 +91,22 @@ func malformedInterfaceDoesNotLeakOrResolve(_ value: String) {
     #expect(draft.mode == .bypass)
     #expect(draft.interfaceMasks == ["255.255.255.0"])
     #expect(draft.includedRoutes.map { $0.cidr.description } == ["0.0.0.0/0"])
-    #expect(draft.excludedRoutes.map(\.cidr) == plan.routes.filter { $0.action == .direct }.map(\.cidr))
+    let own = try IPv4CIDR("10.8.0.2/32")
+    #expect(draft.excludedRoutes.map(\.cidr) == plan.routes.filter { $0.action == .direct && $0.cidr != own }.map(\.cidr))
     for host in ["198.51.100.7", "203.0.113.9", "10.8.0.2"] {
         #expect(try representedAction(draft, IPv4Address(host)) == .direct)
     }
     #expect(try representedAction(draft, IPv4Address("198.51.100.8")) == .vpn)
+}
+
+@Test func bypassNeverMovesLoopbackLinkLocalOrMulticast() throws {
+    let input = try input()
+    let reserved = ["0.0.0.0/8", "127.0.0.0/8", "169.254.0.0/16", "224.0.0.0/3"]
+    let declared = try requirements(input) + reserved.enumerated().map {
+        InfrastructureRequirement(id: "reserved-\($0)", role: .systemReserved, cidr: try IPv4CIDR($1))
+    } + [.init(id: "lan", role: .physicalLAN, cidr: try IPv4CIDR("192.168.1.0/24"))]
+    let draft = try ManagedSettingsDraft.prepare(plan(input, defaultAction: .vpn, declared: declared), input: input)
+    #expect(draft.excludedRoutes.map(\.cidr.description).sorted() == ["192.168.1.0/24", "203.0.113.9/32"])
 }
 
 @Test func firstMatchIsNotReplacedByRawLongestPrefixOrdering() throws {

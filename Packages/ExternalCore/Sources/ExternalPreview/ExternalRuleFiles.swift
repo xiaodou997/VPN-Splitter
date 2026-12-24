@@ -27,7 +27,7 @@ enum ExternalRuleFiles {
     @MainActor static func choose(mode: SplitRuleMode) async throws -> ExternalSavedProfile? {
         let panel = NSOpenPanel()
         panel.title = "导入分流规则"
-        panel.message = mode == .wireGuard ? "选择 WireGuard 规则 JSON，或每行一个 IPv4 地址或网段的 TXT。" : "选择导出的 JSON，或每行一个域名、IPv4 地址或网段的 TXT 文件。"
+        panel.message = mode.managed ? "选择 WireGuard 规则 JSON，或每行一个 IPv4 地址或网段的 TXT。" : "选择导出的 JSON，或每行一个域名、IPv4 地址或网段的 TXT 文件。"
         panel.allowedContentTypes = [.json, .plainText]
         panel.resolvesAliases = false
         guard await panel.begin() == .OK, let url = panel.url else { return nil }
@@ -40,7 +40,7 @@ enum ExternalRuleFiles {
         panel.title = "导出当前方案"
         panel.message = "文件含域名、IP 和应用偏好，请只分享给可信任的人。不会导出密钥或连接配置。"
         panel.allowedContentTypes = [.json]
-        panel.nameFieldStringValue = mode == .wireGuard ? "WireGuard-Include.json" : "VPN-Splitter.json"
+        panel.nameFieldStringValue = mode == .wireGuard ? "WireGuard-Include.json" : mode == .wireGuardBypass ? "WireGuard-Bypass.json" : "VPN-Splitter.json"
         guard await panel.begin() == .OK, let url = panel.url else { return }
         try await Task.detached {
             guard url.isFileURL, url.pathExtension.lowercased() == "json" else { throw RuleInputError.format }

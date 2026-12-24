@@ -72,13 +72,12 @@ struct TunnelDocument {
 
     init(_ source: ConnectionSelection) throws {
         guard source.canReview, let selected = source.selected, let metadata = selected.draft.wireGuard,
-              let revision = selected.rules.editor.workspace.revision,
-              let profile = selected.rules.editor.workspace.selected else { throw UnifiedFailure.changed }
+              let targets = try selected.targets() else { throw UnifiedFailure.changed }
         self.source = source
         choice = selected
         workspace = selected.rules.editor.workspace
-        binding = try ManagedDraftBinding(draft: selected.draft.id, revision: revision,
-                                         metadata: metadata, targets: profile.wireGuardReviewTargets())
+        binding = try ManagedDraftBinding(draft: selected.draft.id, revision: selected.revision,
+                                         metadata: metadata, targets: targets, bypass: selected.bypass)
     }
 
     func verify() async throws {
@@ -164,7 +163,7 @@ final class UnifiedTunnel: NSObject, ObservableObject, @preconcurrency OSSystemE
 
     func matches(_ source: ConnectionSelection) -> Bool {
         guard loaded, let selected = source.selected, let profile, source.canReview else { return false }
-        return profile.profileID == selected.draft.id && profile.policyRevision == selected.rules.editor.workspace.revision
+        return profile.profileID == selected.draft.id && profile.policyRevision == selected.revision
     }
 
     private func control() throws -> any TunnelPort {

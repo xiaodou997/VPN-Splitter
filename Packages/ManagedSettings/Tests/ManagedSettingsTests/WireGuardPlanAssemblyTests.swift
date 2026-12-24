@@ -46,7 +46,7 @@ private func prepare(_ input: WireGuardPlanSource = source(), policy: IPv4Policy
     let result = try prepare(policy: policy)
     #expect(result.settings.mode == .bypass)
     #expect(result.settings.includedRoutes.map(\.cidr.description) == ["0.0.0.0/0"])
-    for address in ["203.0.113.7", "198.51.100.20", "10.8.0.2"] {
+    for address in ["203.0.113.7", "198.51.100.20"] {
         #expect(result.settings.excludedRoutes.contains { $0.cidr.contains(try! IPv4Address(address)) })
     }
 }

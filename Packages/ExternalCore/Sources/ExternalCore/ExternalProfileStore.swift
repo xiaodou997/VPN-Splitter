@@ -14,7 +14,7 @@ public actor ExternalProfileStore {
     // Reuse the private directory, locking, bounds and atomic writer, never
     // the External document identity. The UUID is generated on .conf import.
     private struct IncludeDocument: Codable {
-        static let schema = "wireguard-include-drafts-v1"
+        static let schema = "wireguard-include-drafts-v1", bypassSchema = "wireguard-bypass-drafts-v1"
         let format: String
         let connection: UUID
         let revision: UUID
@@ -22,11 +22,15 @@ public actor ExternalProfileStore {
         let selectedID: UUID?
     }
     public nonisolated let wireGuardDraftID: UUID?
+    /// Each direction has a list of its own, so switching never changes what a rule means.
+    public nonisolated let mode: SplitRuleMode
+    private var schema: String { mode == .wireGuardBypass ? IncludeDocument.bypassSchema : IncludeDocument.schema }
     private let fileName: String
-    public init(directory: URL, wireGuardDraftID: UUID? = nil) {
+    public init(directory: URL, wireGuardDraftID: UUID? = nil, bypass: Bool = false) {
+        mode = wireGuardDraftID == nil ? .external : bypass ? .wireGuardBypass : .wireGuard
         self.directory = directory
         self.wireGuardDraftID = wireGuardDraftID
-        fileName = wireGuardDraftID.map { "include-" + $0.uuidString + ".json" } ?? "profiles.json"
+        fileName = wireGuardDraftID.map { (bypass ? "bypass-" : "include-") + $0.uuidString + ".json" } ?? "profiles.json"
     }
     private func validateScope(_ workspace: ExternalProfileWorkspace) throws {
         if wireGuardDraftID != nil {
@@ -56,7 +60,7 @@ public actor ExternalProfileStore {
             let data: Data
             do {
                 if let connection = wireGuardDraftID, let revision = next.revision {
-                    data = try encoder.encode(IncludeDocument(format: IncludeDocument.schema, connection: connection,
+                    data = try encoder.encode(IncludeDocument(format: schema, connection: connection,
                         revision: revision, profiles: next.profiles, selectedID: next.selectedID))
                 } else {
                     data = try encoder.encode(next)
@@ -157,7 +161,7 @@ public actor ExternalProfileStore {
             let data = Data(bytes.prefix(used))
             if let id = wireGuardDraftID {
                 let doc = try JSONDecoder().decode(IncludeDocument.self, from: data)
-                guard doc.format == IncludeDocument.schema else { throw ExternalProfileError.unsupportedVersion }
+                guard doc.format == schema else { throw ExternalProfileError.unsupportedVersion }
                 guard doc.connection == id else { throw ExternalProfileError.invalidDocument }
                 let value = ExternalProfileWorkspace(revision: doc.revision, profiles: doc.profiles, selectedID: doc.selectedID)
                 try validateScope(value)

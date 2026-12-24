@@ -215,6 +215,28 @@ final class ManagedWireGuardInputTests: XCTestCase {
             XCTAssertTrue(checked.part.ignoresDNS); XCTAssertFalse(checked.part.ignoresIPv6)
         }
     }
+    func testEverythingButTheRulesIsAPolicyOfItsOwn() throws {
+        let whole = source(allowed: "0.0.0.0/1, 128.0.0.0/1, ::/0", extra: "DNS = 10.20.0.53, 10.20.0.53, fd00::1, corp.example")
+        let empty = try ManagedWireGuardInput.encodePolicy("", bypass: true)
+        let input = try ManagedWireGuardInput.prepare(configuration: whole, policyArchive: empty)
+        XCTAssertEqual(input.policy, IPv4Policy(defaultAction: .vpn, rules: []))
+        XCTAssertEqual(input.part.dnsServers, ["10.20.0.53"])
+        let rules = try ManagedWireGuardInput.encodePolicy("192.0.2.0/24", bypass: true)
+        XCTAssertEqual(try ManagedWireGuardInput.decodePolicy(rules).rules.map(\.action), [.direct])
+        // The rules mean the opposite of the other direction and never bind to it.
+        let binding = try ManagedDraftBinding(draft: UUID(), revision: UUID(), metadata: input.metadata, targets: "192.0.2.0/24", bypass: true)
+        try binding.check(ManagedWireGuardInput.prepare(configuration: whole, policyArchive: rules))
+        XCTAssertThrowsError(try binding.check(prepare(whole, rules: "192.0.2.0/24")))
+        // A server that carries a part only cannot carry everything.
+        reject(.partialAllowedIPs) { _ = try ManagedWireGuardInput.prepare(configuration: source(), policyArchive: empty) }
+        reject(.partialAllowedIPs) { _ = try ManagedWireGuardInput.reviewDraft(WireGuardImport.parse(source()), targets: "", bypass: true) }
+        reject(.policyLimit) { _ = try ManagedWireGuardInput.encodePolicy("", bypass: false) }
+        reject(.policy) { _ = try ManagedWireGuardInput.prepare(configuration: whole, policyArchive: ManagedWireGuardInput.encodePolicy("0.0.0.0/0", bypass: true)) }
+        for change: [String: Any] in [["schema": ManagedWireGuardInput.bypassPolicySchema],
+                                      ["schema": ManagedWireGuardInput.bypassPolicySchema, "default": "VPN"], ["default": "VPN"]] {
+            reject(.policy) { _ = try ManagedWireGuardInput.decodePolicy(plist(change)) }
+        }
+    }
     func testEndpointMustBePresentAndUnicastOrAName() throws {
         XCTAssertEqual(try prepare(source(endpoint: "vpn.example:51820")).part.peers[0].metadata.endpoint?.isHostname, true)
         for value in ["[2001:db8::1]:51820", "127.0.0.1:51820", "0.0.0.0:51820", "224.0.0.1:51820", "169.254.1.2:51820"] {

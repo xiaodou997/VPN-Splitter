@@ -14,7 +14,7 @@ final class ExternalProfilesModel: ObservableObject {
     @Published var batchText = ""
     private var store: ExternalProfileStore?
     private var operation: Task<Void, Never>?
-    var mode: SplitRuleMode { store?.wireGuardDraftID == nil ? .external : .wireGuard }
+    var mode: SplitRuleMode { store?.mode ?? .external }
     var hasUnsavedChanges: Bool { editor.isDirty || !batchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     /// Read-only overview preview input: literal IPv4 rules only; domain rows resolve in the Helper.
     var enabledRules: String { mode == .external ? (try? editor.draft?.validated().routePreviewRulesText()) ?? "" : "" }

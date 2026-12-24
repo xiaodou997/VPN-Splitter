@@ -72,7 +72,7 @@ struct ExternalSettingsView: View {
                     case .rules:
                         group("当前方案") {
                             row("square.3.layers.3d", current.editor.draft?.name ?? "日常使用",
-                                connections.managed ? "选中的 IP 走 VPN，其他地址直接连接。" : ApplicationSplit.available ? "选中的应用、网站和 IP 不走 VPN，其他流量跟随原 VPN。" : "选中的网站和 IP 直接连接，其他流量跟随原 VPN。") {
+                                connections.selected?.bypass == true ? "选中的 IP 直接连接，其他流量走 VPN。" : connections.managed ? "选中的 IP 走 VPN，其他地址直接连接。" : ApplicationSplit.available ? "选中的应用、网站和 IP 不走 VPN，其他流量跟随原 VPN。" : "选中的网站和 IP 直接连接，其他流量跟随原 VPN。") {
                                 Button("管理") { show(.rules) }
                             }
                         }

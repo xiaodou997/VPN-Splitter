@@ -35,7 +35,8 @@ public final class NEIPv4Settings {
 public final class NEIPv6Settings {}
 public final class NEDNSSettings {
     public var searchDomains: [String]?, matchDomains: [String]?, matchDomainsNoSearch = false
-    public init(servers: [String]) {}
+    public let servers: [String]
+    public init(servers: [String]) { self.servers = servers }
 }
 public final class NEPacketTunnelNetworkSettings {
     public let tunnelRemoteAddress: String
@@ -48,8 +49,10 @@ public final class NEPacketTunnelProvider: @unchecked Sendable {
     public func setTunnelNetworkSettings(_ value: NEPacketTunnelNetworkSettings?,
                                          completionHandler: (@Sendable ((any Error)?) -> Void)? = nil) {
         let ip = value?.ipv4Settings
-        Trace.shared.record(value.map { _ in "apply " + (ip?.includedRoutes ?? []).map(\.destinationAddress).joined(separator: ",") } ?? "clear")
-        if value != nil { precondition(value?.dnsSettings == nil && ip?.excludedRoutes?.isEmpty != false) }
+        func list(_ routes: [NEIPv4Route]?) -> String { (routes ?? []).map(\.destinationAddress).joined(separator: ",") }
+        let excluded = list(ip?.excludedRoutes), dns = value?.dnsSettings.map { " " + $0.servers.joined(separator: ",") } ?? ""
+        Trace.shared.record(value == nil ? "clear" : "apply " + list(ip?.includedRoutes) +
+            (excluded.isEmpty ? "" : " - " + excluded + " dns" + dns))
         if let completionHandler { Trace.shared.answer(completionHandler, clearing: value == nil) }
     }
     public func cancelTunnelWithError(_ error: (any Error)?) { Trace.shared.record("cancel \((error as NSError?)?.code ?? 0)") }
