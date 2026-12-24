@@ -8,7 +8,7 @@ public enum ExternalProfileError: String, Error, Sendable {
     case missingProfile, unsavedChanges, staleRevision, busy, unsafeStorage, readFailed, writeFailed, saveUncertain
     public var message: String {
         switch self {
-        case .wireGuardRules: return "WireGuard 只能使用 IPv4 地址或网段。网站和应用暂时不能选。"
+        case .wireGuardRules: return "这里只能添加 IPv4 地址或网段。网站暂时不能走 WireGuard。"
         case .invalidName: return "方案名称须为 1–64 个字符，且不能包含控制字符。"
         case .invalidRules: return "规则格式无效；请检查 IP/CIDR、域名或应用名称。"
         case .ruleNeedsFlowBackend: return "当前方案含域名关键字/应用规则；Route Bypass 无法按关键字或来源应用确定 IP 集合，只有 Flow Bypass 能执行。"
@@ -52,8 +52,10 @@ public enum ExternalSavedRuleKind: String, Codable, CaseIterable, Sendable {
 /// A document has one direction. No conversion between destinations for
 /// direct access and destinations for a managed tunnel.
 public enum SplitRuleMode: Sendable {
-    /// `wireGuard`: only the listed targets use the VPN. `wireGuardBypass`: all others do.
-    case external, wireGuard, wireGuardBypass
+    /// What a WireGuard list means. `wireGuard`: only these addresses use the VPN.
+    /// `wireGuardBypass`: all other addresses do. `wireGuardApplications`: only these programs do.
+    case external, wireGuard, wireGuardBypass, wireGuardApplications
+    public static let connection: [Self] = [.wireGuard, .wireGuardBypass, .wireGuardApplications]
     public var managed: Bool { self != .external }
 
     public func validate(_ rules: [ExternalSavedRule]) throws {
@@ -61,9 +63,9 @@ public enum SplitRuleMode: Sendable {
         for rule in rules {
             switch rule.kind {
             case .ipCIDR:
-                guard rule == (try rule.validated()) else { throw ExternalProfileError.wireGuardRules }
+                guard self != .wireGuardApplications, rule == (try rule.validated()) else { throw ExternalProfileError.wireGuardRules }
             case .application:
-                guard !rule.enabled, rule.applicationIdentifier != nil, rule == (try rule.validated()) else {
+                guard !rule.enabled || self == .wireGuardApplications, rule.applicationIdentifier != nil, rule == (try rule.validated()) else {
                     throw ExternalProfileError.wireGuardRules
                 }
             default: throw ExternalProfileError.wireGuardRules
@@ -181,10 +183,11 @@ public struct ExternalSavedProfile: Codable, Equatable, Identifiable, Sendable {
         return try Self(id: id, name: title, rules: rules.map { try $0.validated() })
     }
     public var enabledRules: [ExternalSavedRule] { rules.filter(\.enabled) }
-    public func wireGuardReviewTargets(bypass: Bool = false) throws -> String {
-        try SplitRuleMode.wireGuard.validate(rules)
-        guard bypass || !enabledRules.isEmpty else { throw ExternalProfileError.wireGuardRules }
-        return enabledRules.map(\.target).joined(separator: "\n")
+    /// The addresses of a connection's list. Programs are not addresses, so theirs is empty.
+    public func wireGuardReviewTargets(_ mode: SplitRuleMode = .wireGuard) throws -> String {
+        try mode.validate(rules)
+        guard mode == .wireGuardBypass || !enabledRules.isEmpty else { throw ExternalProfileError.wireGuardRules }
+        return mode == .wireGuardApplications ? "" : enabledRules.map(\.target).joined(separator: "\n")
     }
     public var hasEnabledFlowRules: Bool { enabledRules.contains { $0.kind.requiresFlowBackend } }
     /// DOMAIN-KEYWORD/APPLICATION stay Flow-only; DOMAIN/DOMAIN-SUFFIX resolve at prepare.

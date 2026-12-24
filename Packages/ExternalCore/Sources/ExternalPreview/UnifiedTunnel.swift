@@ -77,7 +77,7 @@ struct TunnelDocument {
         choice = selected
         workspace = selected.rules.editor.workspace
         binding = try ManagedDraftBinding(draft: selected.draft.id, revision: selected.revision,
-                                         metadata: metadata, targets: targets, bypass: selected.bypass)
+                                         metadata: metadata, targets: targets, scope: selected.mode.scope)
     }
 
     func verify() async throws {

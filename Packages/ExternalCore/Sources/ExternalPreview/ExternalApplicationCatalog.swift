@@ -354,14 +354,15 @@ struct ApplicationChoices {
 import ExternalCore
 
 extension ApplicationChoices {
-    static func additions(_ selection: [ExternalInstalledApplication], existing: [ExternalSavedRule]) throws -> [ExternalSavedRule] {
+    static func additions(_ selection: [ExternalInstalledApplication], existing: [ExternalSavedRule],
+                          enabled: Bool = false) throws -> [ExternalSavedRule] {
         guard !selection.isEmpty else { throw RuleInputError.empty }
         guard selection.count + existing.count <= 64 else { throw RuleInputError.tooMany }
         var known = Set(existing.compactMap(\.applicationIdentifier))
         return try selection.map { app in
             guard known.insert(app.signingIdentifier).inserted else { throw RuleInputError.duplicate }
             return try ExternalSavedRule(kind: .application, target: app.displayName,
-                                         applicationIdentifier: app.signingIdentifier, enabled: false).validated()
+                                         applicationIdentifier: app.signingIdentifier, enabled: enabled).validated()
         }
     }
 }

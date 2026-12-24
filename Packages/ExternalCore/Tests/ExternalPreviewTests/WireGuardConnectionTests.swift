@@ -26,11 +26,22 @@ private final class Port: WireGuardPort {
     var beforeCommit: (() -> Void)?
     var answers = false
     var reason: ManagedRunFailure?
+    var applications: [ManagedApplicationRule] = [], selected: [ManagedApplicationRule] = []
+    var releases = 0
+    var releaseError: ManagedTransferError?
+    func select(_ applications: [ManagedApplicationRule]) -> Bool {
+        selected = applications
+        return selectedProfile != nil && applications == self.applications
+    }
+    func releaseApplications() async throws {
+        if let releaseError { throw releaseError }
+        releases += 1
+    }
     func refresh() async throws { if let refreshError { throw refreshError } }
     func save(configuration: Data, policyArchive: Data, binding: ManagedDraftBinding?) async throws {
         let binding = try XCTUnwrap(binding)
         try binding.check(ManagedWireGuardInput.prepare(configuration: configuration, policyArchive: policyArchive))
-        saves += 1; saved = configuration
+        saves += 1; saved = configuration; applications = selected
         selectedProfile = try ManagedProfileDescriptor(profileID: binding.draft, credentialID: UUID(),
             policyRevision: binding.revision, generation: UInt64(saves))
     }
@@ -60,6 +71,8 @@ final class WireGuardConnectionTests: XCTestCase {
     private var otherVPN = false
     private var extensionAsks = false
     private var extensionError: (any Error)?
+    private var defaults: UserDefaults!
+    private var network = NetworkDefaults(interface: "en0", resolvers: ["192.0.2.1"])
     private let config = """
     [Interface]
     PrivateKey = \(Data(repeating: 1, count: 32).base64EncodedString())
@@ -86,17 +99,26 @@ final class WireGuardConnectionTests: XCTestCase {
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         suite = UUID().uuidString
         let files = ManagedConfigurationFiles(backend: items)
-        source = ConnectionSelection(drafts: ConnectionDrafts(directory: root), files: files, defaults: try XCTUnwrap(UserDefaults(suiteName: suite)))
+        defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        source = ConnectionSelection(drafts: ConnectionDrafts(directory: root), files: files, defaults: defaults)
         draft = ProfileDraft(name: "Synthetic")
         draft.wireGuard = try ManagedWireGuardInput.inspectConfiguration(Data(config.utf8))
         _ = try await source.add(draft, file: keepingFile ? Data(config.utf8) : nil)
         try await wait { !self.source.locked }
         try await addRule("10.20.1.8")
-        return WireGuardConnection(enabled: true, files: files, openPort: { self.port }, otherVPN: { self.otherVPN }, allowExtension: { asking in
+        return open()
+    }
+    private func open() -> WireGuardConnection {
+        WireGuardConnection(enabled: true, files: source.files, openPort: { self.port }, otherVPN: { self.otherVPN }, allowExtension: { asking in
             if self.extensionAsks { asking() }
             if let error = self.extensionError { throw error }
             if self.extensionAsks { try await Task.sleep(for: .milliseconds(100)) }
-        })
+        }, programs: { workspace in
+            try XCTUnwrap(workspace.selected).enabledRules.map {
+                if $0.target == "Unsigned" { throw ApplicationSplitFailure.missing }
+                return try XCTUnwrap(ManagedApplicationRule(identifier: $0.applicationIdentifier!, requirement: "identifier \($0.target)"))
+            }
+        }, network: { self.network }, defaults: defaults)
     }
     private func addRule(_ target: String) async throws {
         try XCTUnwrap(source.selected?.rules).insert([ExternalRuleTransfer.target(target)])
@@ -201,7 +223,7 @@ final class WireGuardConnectionTests: XCTestCase {
 
     func testTheOtherDirectionKeepsBothListsAndNeedsNoRule() async throws {
         let link = try await prepare(); defer { clean() }
-        source.setBypass(true)
+        source.choose(.wireGuardBypass)
         try await wait { !self.source.locked && self.source.canReview }
         XCTAssertEqual(source.selected?.rules.mode, .wireGuardBypass)
         XCTAssertTrue(try XCTUnwrap(source.selected?.rules).editor.workspace.profiles.isEmpty)
@@ -212,11 +234,100 @@ final class WireGuardConnectionTests: XCTestCase {
         link.connect(source); try await wait { link.phase == .connecting }
         XCTAssertEqual(port.saves, 2)
         port.become(.connected); link.stop(); port.become(.idle)
-        source.setBypass(false)
+        source.choose(.wireGuard)
         try await wait { !self.source.locked && self.source.canReview }
         XCTAssertEqual(source.selected?.rules.editor.draft?.enabledRules.map(\.target), ["10.20.1.8/32"])
         link.connect(source); try await wait { link.phase == .connecting }
         XCTAssertEqual(port.saves, 3)
+    }
+
+    private func chooseApplications(_ names: String...) async throws {
+        source.choose(.wireGuardApplications)
+        try await wait { !self.source.locked }
+        try XCTUnwrap(source.selected?.rules).insert(names.map {
+            ExternalSavedRule(kind: .application, target: $0, applicationIdentifier: "com.example." + $0)
+        })
+        try await wait { !self.source.locked && self.source.canReview }
+    }
+
+    func testSelectedApplicationsAreHandedOverAndReleasedWithTheTunnel() async throws {
+        let link = try await prepare(); defer { clean() }
+        try await chooseApplications("Mail", "Browser")
+        link.connect(source); try await wait { link.phase == .connecting }
+        XCTAssertEqual(port.applications.map(\.identifier), ["com.example.Mail", "com.example.Browser"])
+        port.become(.connected); XCTAssertEqual(link.phase, .connected)
+        link.stop(); port.become(.idle)
+        XCTAssertEqual(link.phase, .stopping) // The applications are still held back.
+        try await wait { !link.locked }
+        XCTAssertEqual(port.releases, 1); XCTAssertNil(link.feedback)
+        // An unchanged list is not written again. Addresses never need a release.
+        link.connect(source); try await wait { link.phase == .connecting }
+        XCTAssertEqual(port.saves, 1)
+        port.become(.connected); port.become(.idle); try await wait { link.feedback != nil }
+        XCTAssertEqual(port.releases, 2); XCTAssertFalse(link.failed)
+        source.choose(.wireGuard); try await wait { !self.source.locked && self.source.canReview }
+        link.connect(source); try await wait { link.phase == .connecting }
+        XCTAssertEqual(port.applications, []); XCTAssertEqual(port.saves, 2)
+        port.become(.connected); link.stop(); port.become(.idle)
+        XCTAssertEqual(link.phase, .idle); XCTAssertEqual(port.releases, 2)
+    }
+
+    func testApplicationsAreReleasedAfterAFailedStartACrashAndWhenQuitting() async throws {
+        var link = try await prepare(); defer { clean() }
+        try await chooseApplications("Mail")
+        port.deliveryError = .connectionClosed
+        link.connect(source); try await wait { !link.locked }
+        XCTAssertTrue(link.failed); XCTAssertEqual(port.releases, 1)
+        port.deliveryError = nil
+        link.connect(source); try await wait { link.phase == .connecting }
+        port.become(.connected)
+        port.state = .idle // This app ended without seeing it.
+        link = open()
+        XCTAssertFalse(link.phase == .idle)
+        try await wait { !link.locked }
+        XCTAssertEqual(port.releases, 2); XCTAssertNil(link.feedback)
+        link = open(); XCTAssertEqual(link.phase, .idle)
+
+        link.connect(source); try await wait { link.phase == .connecting }
+        port.become(.connected)
+        var left = 0
+        XCTAssertTrue(link.stop { left += 1 }); XCTAssertEqual(left, 0)
+        port.releaseError = .publicationUnconfirmed
+        port.become(.idle); try await wait { left == 1 }
+        XCTAssertEqual(link.feedback, WireGuardConnection.Failure.held.message)
+        XCTAssertFalse(link.stop { left += 1 }) // The app may leave now, and tries again next time.
+        port.releaseError = nil; link = open()
+        try await wait { !link.locked }
+        XCTAssertEqual(port.releases, 3)
+    }
+
+    func testATunnelForApplicationsThatTakesEverythingIsEnded() async throws {
+        let link = try await prepare(); defer { clean() }
+        try await chooseApplications("Mail")
+        for taken in [NetworkDefaults(interface: "utun7", resolvers: network.resolvers),
+                      NetworkDefaults(interface: "en0", resolvers: ["192.0.2.55"])] {
+            let own = network
+            link.connect(source); try await wait { link.phase == .connecting }
+            network = taken
+            port.become(.connected)
+            XCTAssertEqual(link.phase, .stopping)
+            port.become(.idle); try await wait { !link.locked }
+            XCTAssertEqual(link.feedback, WireGuardConnection.Failure.everyone.message); XCTAssertTrue(link.failed)
+            network = own
+        }
+        XCTAssertEqual(port.cancels, 2); XCTAssertEqual(port.releases, 2)
+        // Another Wi-Fi in the same moment is not that.
+        link.connect(source); try await wait { link.phase == .connecting }
+        network = .init(interface: "en1", resolvers: ["192.0.2.2"])
+        port.become(.connected); XCTAssertEqual(link.phase, .connected)
+    }
+
+    func testAnApplicationWithoutAProvenIdentityStartsNothing() async throws {
+        let link = try await prepare(); defer { clean() }
+        try await chooseApplications("Unsigned")
+        link.connect(source); try await wait { !link.locked }
+        XCTAssertEqual(link.feedback, WireGuardConnection.Failure.applications.message)
+        XCTAssertEqual(port.saves, 0); XCTAssertEqual(port.releases, 0)
     }
 
     func testRemovingAConnectionRemovesItsKeys() async throws {

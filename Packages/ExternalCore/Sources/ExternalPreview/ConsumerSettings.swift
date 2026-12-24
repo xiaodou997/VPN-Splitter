@@ -72,7 +72,7 @@ struct ExternalSettingsView: View {
                     case .rules:
                         group("当前方案") {
                             row("square.3.layers.3d", current.editor.draft?.name ?? "日常使用",
-                                connections.selected?.bypass == true ? "选中的 IP 直接连接，其他流量走 VPN。" : connections.managed ? "选中的 IP 走 VPN，其他地址直接连接。" : ApplicationSplit.available ? "选中的应用、网站和 IP 不走 VPN，其他流量跟随原 VPN。" : "选中的网站和 IP 直接连接，其他流量跟随原 VPN。") {
+                                connections.managed ? connections.selected?.mode.consequence ?? "" : ApplicationSplit.available ? "选中的应用、网站和 IP 不走 VPN，其他流量跟随原 VPN。" : "选中的网站和 IP 直接连接，其他流量跟随原 VPN。") {
                                 Button("管理") { show(.rules) }
                             }
                         }
@@ -81,7 +81,7 @@ struct ExternalSettingsView: View {
                                 Button("前往规则") { show(.rules) }
                             }
                         }
-                        SplitNotice(text: ApplicationSplit.available && !connections.managed ? "应用、网站和 IP 可以一起开启，也可以只开一种。域名关键字暂时不能执行。" : "应用目前只能保存，暂时不能按应用分流。")
+                        if !connections.managed { SplitNotice(text: ApplicationSplit.available ? "应用、网站和 IP 可以一起开启，也可以只开一种。域名关键字暂时不能执行。" : "应用目前只能保存，暂时不能按应用分流。") }
                     case .network:
                         security
                     case .about:
@@ -102,7 +102,7 @@ struct ExternalSettingsView: View {
             }.frame(maxWidth: .infinity).background(SplitStyle.background)
         }
         .frame(width: 860, height: 570).tint(SplitStyle.tint)
-        .sheet(isPresented: $scope) { SplitScope(managed: connections.managed) }
+        .sheet(isPresented: $scope) { SplitScope(mode: connections.selected?.mode ?? .external) }
     }
 
     @ViewBuilder private var general: some View {

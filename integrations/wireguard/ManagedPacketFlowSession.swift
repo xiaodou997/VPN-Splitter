@@ -200,6 +200,10 @@ final class ManagedPacketFlowSession {
         guard received.purpose == .run, let authorization = received.authorization, authorization.isCurrent() else {
             throw ManagedRunFailure.unavailable
         }
+        // The system, not the app, says whether it separates programs or addresses here.
+        guard provider.routingMethod == (input.scope == .applications ? .sourceApplication : .destinationIP) else {
+            throw ManagedRunFailure.routing
+        }
         self.provider = provider; self.input = input; self.event = event
         let p = received.request.profile
         let id = ProviderSessionIdentity(provider: UUID(), session: received.request.attemptID,

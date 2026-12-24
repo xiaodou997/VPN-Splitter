@@ -34,7 +34,7 @@ final class ManagedWireGuardInputTests: XCTestCase {
             policyArchive: ManagedWireGuardInput.encodeIncludePolicy(rules))
     }
     private func plist(_ changes: [String: Any] = [:], format: PropertyListSerialization.PropertyListFormat = .binary) throws -> Data {
-        var fields: [String: Any] = ["schema": ManagedWireGuardInput.policySchema, "default": "DIRECT", "vpnCIDRs": ["10.20.1.0/24"]]
+        var fields: [String: Any] = ["schema": ManagedTrafficScope.listed.schema, "default": "DIRECT", "vpnCIDRs": ["10.20.1.0/24"]]
         fields.merge(changes) { _, new in new }
         return try PropertyListSerialization.data(fromPropertyList: fields, format: format, options: 0)
     }
@@ -217,24 +217,49 @@ final class ManagedWireGuardInputTests: XCTestCase {
     }
     func testEverythingButTheRulesIsAPolicyOfItsOwn() throws {
         let whole = source(allowed: "0.0.0.0/1, 128.0.0.0/1, ::/0", extra: "DNS = 10.20.0.53, 10.20.0.53, fd00::1, corp.example")
-        let empty = try ManagedWireGuardInput.encodePolicy("", bypass: true)
+        let empty = try ManagedWireGuardInput.encodePolicy("", scope: .unlisted)
         let input = try ManagedWireGuardInput.prepare(configuration: whole, policyArchive: empty)
         XCTAssertEqual(input.policy, IPv4Policy(defaultAction: .vpn, rules: []))
         XCTAssertEqual(input.part.dnsServers, ["10.20.0.53"])
-        let rules = try ManagedWireGuardInput.encodePolicy("192.0.2.0/24", bypass: true)
+        let rules = try ManagedWireGuardInput.encodePolicy("192.0.2.0/24", scope: .unlisted)
         XCTAssertEqual(try ManagedWireGuardInput.decodePolicy(rules).rules.map(\.action), [.direct])
         // The rules mean the opposite of the other direction and never bind to it.
-        let binding = try ManagedDraftBinding(draft: UUID(), revision: UUID(), metadata: input.metadata, targets: "192.0.2.0/24", bypass: true)
+        let binding = try ManagedDraftBinding(draft: UUID(), revision: UUID(), metadata: input.metadata, targets: "192.0.2.0/24", scope: .unlisted)
         try binding.check(ManagedWireGuardInput.prepare(configuration: whole, policyArchive: rules))
         XCTAssertThrowsError(try binding.check(prepare(whole, rules: "192.0.2.0/24")))
         // A server that carries a part only cannot carry everything.
         reject(.partialAllowedIPs) { _ = try ManagedWireGuardInput.prepare(configuration: source(), policyArchive: empty) }
-        reject(.partialAllowedIPs) { _ = try ManagedWireGuardInput.reviewDraft(WireGuardImport.parse(source()), targets: "", bypass: true) }
-        reject(.policyLimit) { _ = try ManagedWireGuardInput.encodePolicy("", bypass: false) }
-        reject(.policy) { _ = try ManagedWireGuardInput.prepare(configuration: whole, policyArchive: ManagedWireGuardInput.encodePolicy("0.0.0.0/0", bypass: true)) }
-        for change: [String: Any] in [["schema": ManagedWireGuardInput.bypassPolicySchema],
-                                      ["schema": ManagedWireGuardInput.bypassPolicySchema, "default": "VPN"], ["default": "VPN"]] {
+        reject(.partialAllowedIPs) { _ = try ManagedWireGuardInput.reviewDraft(WireGuardImport.parse(source()), targets: "", scope: .unlisted) }
+        reject(.policyLimit) { _ = try ManagedWireGuardInput.encodePolicy("", scope: .listed) }
+        reject(.policy) { _ = try ManagedWireGuardInput.prepare(configuration: whole, policyArchive: ManagedWireGuardInput.encodePolicy("0.0.0.0/0", scope: .unlisted)) }
+        for change: [String: Any] in [["schema": ManagedTrafficScope.unlisted.schema],
+                                      ["schema": ManagedTrafficScope.unlisted.schema, "default": "VPN"], ["default": "VPN"]] {
             reject(.policy) { _ = try ManagedWireGuardInput.decodePolicy(plist(change)) }
+        }
+    }
+    func testApplicationsAreAScopeAndNotAnEmptyListOfAddresses() throws {
+        let whole = source(allowed: "0.0.0.0/0")
+        let archive = try ManagedWireGuardInput.encodePolicy("", scope: .applications)
+        let input = try ManagedWireGuardInput.prepare(configuration: whole, policyArchive: archive)
+        XCTAssertEqual(input.scope, .applications); XCTAssertEqual(input.policy, IPv4Policy(defaultAction: .vpn, rules: []))
+        // The same routes, but a tunnel for everything must never start in its place.
+        let everything = try ManagedWireGuardInput.prepare(configuration: whole, policyArchive: ManagedWireGuardInput.encodePolicy("", scope: .unlisted))
+        XCTAssertEqual(everything.policy, input.policy); XCTAssertEqual(everything.scope, .unlisted)
+        let binding = try ManagedDraftBinding(draft: UUID(), revision: UUID(), metadata: input.metadata, targets: "", scope: .applications)
+        try binding.check(input)
+        XCTAssertThrowsError(try binding.check(everything))
+        reject(.policyLimit) { _ = try ManagedWireGuardInput.encodePolicy("192.0.2.0/24", scope: .applications) }
+        reject(.partialAllowedIPs) { _ = try ManagedWireGuardInput.prepare(configuration: source(), policyArchive: archive) }
+        reject(.policy) {
+            _ = try ManagedWireGuardInput.decodePolicy(plist(["schema": ManagedTrafficScope.applications.schema, "default": "VPN", "directCIDRs": ["192.0.2.0/24"]]))
+        }
+    }
+    func testApplicationRulesHoldAnIdentityOnly() {
+        let rule = ManagedApplicationRule(identifier: "com.example.Mail", requirement: "identifier \"com.example.Mail\" and anchor apple generic")
+        XCTAssertNotNil(rule); XCTAssertEqual("\(rule!)", "ManagedApplicationRule(<redacted>)")
+        for (identifier, requirement) in [("", "anchor apple"), ("com.example", ""), ("com.example\n", "anchor apple"),
+                                          (String(repeating: "a", count: 256), "anchor apple"), ("a", String(repeating: "a", count: 8193))] {
+            XCTAssertNil(ManagedApplicationRule(identifier: identifier, requirement: requirement))
         }
     }
     func testEndpointMustBePresentAndUnicastOrAName() throws {
@@ -289,7 +314,7 @@ final class ManagedWireGuardInputTests: XCTestCase {
     }
     func testPolicyRejectsMissingFieldsXMLAndNoncanonicalCIDRs() throws {
         for missing in ["schema", "default", "vpnCIDRs"] {
-            var fields: [String: Any] = ["schema": ManagedWireGuardInput.policySchema, "default": "DIRECT", "vpnCIDRs": ["10.20.1.0/24"]]
+            var fields: [String: Any] = ["schema": ManagedTrafficScope.listed.schema, "default": "DIRECT", "vpnCIDRs": ["10.20.1.0/24"]]
             fields.removeValue(forKey: missing)
             let data = try PropertyListSerialization.data(fromPropertyList: fields, format: .binary, options: 0)
             reject(.policy) { _ = try ManagedWireGuardInput.prepare(configuration: source(), policyArchive: data) }

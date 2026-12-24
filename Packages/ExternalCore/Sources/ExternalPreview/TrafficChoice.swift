@@ -1,0 +1,43 @@
+// SPDX-License-Identifier: MIT
+#if os(macOS)
+import ExternalCore
+import ProviderConfiguration
+
+/// The words for what a list means, in one place: every screen says it the same way, and
+/// each sentence names both what is selected and what happens to the rest.
+extension SplitRuleMode {
+    var scope: ManagedTrafficScope {
+        switch self {
+        case .wireGuardBypass: .unlisted
+        case .wireGuardApplications: .applications
+        case .external, .wireGuard: .listed
+        }
+    }
+    var choice: String {
+        switch self {
+        case .external: "选中的不走 VPN"
+        case .wireGuard: "只有选中的 IP 走 VPN"
+        case .wireGuardBypass: "除选中的 IP 外都走 VPN"
+        case .wireGuardApplications: "只有选中的应用走 VPN"
+        }
+    }
+    var consequence: String {
+        switch self {
+        case .external: "选中的直接连接，其他流量跟随原 VPN。"
+        case .wireGuard: "选中的 IP 走 VPN，其他地址直接连接。"
+        case .wireGuardBypass: "选中的 IP 直接连接，其他流量走 VPN。"
+        case .wireGuardApplications: "选中的应用走 VPN，其他应用直接连接。"
+        }
+    }
+    var scopeDetail: String {
+        switch self {
+        case .external: ""
+        case .wireGuard: "只有选中的 IPv4 地址或网段走 WireGuard，对所有应用生效。其他地址直接连接。保留原有域名解析（DNS）设置。"
+        case .wireGuardBypass: "除选中的 IPv4 地址外，其他 IPv4 流量都走 WireGuard，对所有应用生效。本地网络保持直连。配置文件里有 DNS 时，域名解析也走 VPN。"
+        case .wireGuardApplications: "只有选中的应用走 WireGuard，包括它自带的组件和它启动的工具。这些应用访问任何 IPv4 地址都走 VPN，其他应用直接连接。断开后，选中的应用恢复直接连接。"
+        }
+    }
+    /// The programs are the list itself.
+    var listsApplications: Bool { self == .wireGuardApplications }
+}
+#endif

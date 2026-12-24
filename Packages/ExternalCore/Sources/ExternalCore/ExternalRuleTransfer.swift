@@ -26,6 +26,7 @@ public enum ExternalRuleTransfer {
         case .external: "vpn-splitter-rules-v1"
         case .wireGuard: "vpn-splitter-wireguard-include-v1"
         case .wireGuardBypass: "vpn-splitter-wireguard-bypass-v1"
+        case .wireGuardApplications: "vpn-splitter-wireguard-applications-v1"
         }
     }
     private struct Document: Codable {
@@ -101,7 +102,7 @@ public enum ExternalRuleTransfer {
                   Set($0.keys).isSubset(of: ["kind", "target", "applicationIdentifier", "enabled"])
               }) else { throw RuleInputError.format }
         guard doc.format == format(mode) else {
-            if [SplitRuleMode.external, .wireGuard, .wireGuardBypass].contains(where: { doc.format == format($0) }) { throw RuleInputError.wrongDirection }
+            if ([.external] + SplitRuleMode.connection).contains(where: { doc.format == format($0) }) { throw RuleInputError.wrongDirection }
             throw RuleInputError.format
         }
         guard !doc.rules.isEmpty else { throw RuleInputError.empty }

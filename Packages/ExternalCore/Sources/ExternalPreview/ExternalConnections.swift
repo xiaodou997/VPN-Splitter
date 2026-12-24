@@ -43,14 +43,14 @@ final class ConnectionSelection: ObservableObject {
         let draft: ProfileDraft
         let rules: ExternalProfilesModel
         let store: ExternalProfileStore
-        var bypass: Bool { store.mode == .wireGuardBypass }
+        var mode: SplitRuleMode { store.mode }
         /// Without any saved rule, everything uses the VPN; the connection stands for that list.
         @MainActor var revision: UUID { rules.editor.workspace.revision ?? draft.id }
         /// Nil when nothing is selected that could run.
         @MainActor func targets() throws -> String? {
-            guard let profile = rules.editor.workspace.selected else { return bypass ? "" : nil }
+            guard let profile = rules.editor.workspace.selected else { return mode == .wireGuardBypass ? "" : nil }
             guard rules.editor.workspace.revision != nil else { return nil }
-            return try profile.wireGuardReviewTargets(bypass: bypass)
+            return try profile.wireGuardReviewTargets(mode)
         }
     }
     let drafts: ConnectionDrafts
@@ -58,8 +58,8 @@ final class ConnectionSelection: ObservableObject {
     let files: ManagedConfigurationFiles?
     private let defaults: UserDefaults
     private let preference = "selectedWireGuardDraftID"
-    /// Connections that send everything but the listed addresses through the VPN.
-    private let directions = "wireGuardBypassDraftIDs"
+    /// The connections that use another list than the first choice.
+    private let choices: [SplitRuleMode: String] = [.wireGuardBypass: "wireGuardBypassDraftIDs", .wireGuardApplications: "wireGuardApplicationDraftIDs"]
     private var observation: AnyCancellable?
     @Published private(set) var selected: Selection?
     @Published private(set) var busy = false
@@ -92,7 +92,7 @@ final class ConnectionSelection: ObservableObject {
     var canReview: Bool {
         guard let selected, !locked else { return false }
         if selected.rules.editor.draft?.enabledRules.isEmpty == false { return selected.rules.canSave }
-        return selected.bypass && selected.rules.editor.loaded && !selected.rules.editor.mustReload && !selected.rules.busy
+        return selected.mode == .wireGuardBypass && selected.rules.editor.loaded && !selected.rules.editor.mustReload && !selected.rules.busy
     }
 
     private func resetReview() {
@@ -105,19 +105,20 @@ final class ConnectionSelection: ObservableObject {
         activate(draft)
     }
 
-    private func bypasses(_ id: UUID) -> Bool {
-        defaults.stringArray(forKey: directions)?.contains(id.uuidString) == true
+    private func mode(_ id: UUID) -> SplitRuleMode {
+        choices.first { defaults.stringArray(forKey: $0.value)?.contains(id.uuidString) == true }?.key ?? .wireGuard
     }
-    /// Shows the other list of the same connection. Both are kept.
-    func setBypass(_ value: Bool) {
-        guard !locked, let draft = selected?.draft, value != bypasses(draft.id) else { return }
-        remember(draft.id, bypass: value)
+    /// Shows another list of the same connection. All are kept.
+    func choose(_ value: SplitRuleMode) {
+        guard !locked, value.managed, let draft = selected?.draft, value != mode(draft.id) else { return }
+        remember(draft.id, value)
         activate(draft)
     }
-    private func remember(_ id: UUID, bypass: Bool) {
-        var ids = (defaults.stringArray(forKey: directions) ?? []).filter { $0 != id.uuidString }
-        if bypass { ids.append(id.uuidString) }
-        defaults.set(ids, forKey: directions)
+    private func remember(_ id: UUID, _ value: SplitRuleMode) {
+        for (mode, key) in choices {
+            let others = (defaults.stringArray(forKey: key) ?? []).filter { $0 != id.uuidString }
+            defaults.set(mode == value ? others + [id.uuidString] : others, forKey: key)
+        }
     }
 
     private func activate(_ draft: ProfileDraft?) {
@@ -129,7 +130,7 @@ final class ConnectionSelection: ObservableObject {
             return
         }
         guard let directory = drafts.directory, draft.wireGuard != nil else { return }
-        let store = ExternalProfileStore(directory: directory, wireGuardDraftID: draft.id, bypass: bypasses(draft.id))
+        let store = ExternalProfileStore(directory: directory, wireGuardDraftID: draft.id, mode: mode(draft.id))
         let rules = ExternalProfilesModel(store: store)
         selected = Selection(draft: draft, rules: rules, store: store)
         observation = rules.objectWillChange.sink { [weak self] _ in
@@ -158,14 +159,14 @@ final class ConnectionSelection: ObservableObject {
         guard !locked, let directory = drafts.directory else { throw ExternalProfileError.busy }
         busy = true
         defer { busy = false }
-        for bypass in [false, true] {
-            let store = ExternalProfileStore(directory: directory, wireGuardDraftID: id, bypass: bypass)
+        for mode in SplitRuleMode.connection {
+            let store = ExternalProfileStore(directory: directory, wireGuardDraftID: id, mode: mode)
             guard try await store.load().profiles.isEmpty else { throw RemovalError.hasRules }
         }
         // The keys go first: a removed connection must not leave them behind.
         try await files?.remove(id)
         let values = try await drafts.update(removing: id)
-        remember(id, bypass: false)
+        remember(id, .wireGuard)
         if selected?.draft.id == id { activate(nil) }
         return values
     }
@@ -185,14 +186,17 @@ final class ConnectionSelection: ObservableObject {
                 guard try await drafts.update().contains(chosen.draft),
                       try await chosen.store.load() == before else { throw ExternalProfileError.staleRevision }
                 guard let targets = try chosen.targets() else { throw ExternalProfileError.staleRevision }
-                let bypass = chosen.bypass
+                let scope = chosen.mode.scope
                 let count = try await Task.detached {
-                    try ManagedWireGuardInput.reviewDraft(metadata, targets: targets, bypass: bypass)
+                    try ManagedWireGuardInput.reviewDraft(metadata, targets: targets, scope: scope)
                 }.value
                 guard selected?.rules === chosen.rules, chosen.rules.changeID == token,
                       !chosen.rules.hasUnsavedChanges else { return }
-                notice = bypass ? "范围检查通过，除选中的地址外都可以走 VPN。此次检查不会连接 VPN。" :
-                    "范围检查通过，共 \(count) 组 IPv4 地址。此次检查不会连接 VPN。"
+                notice = switch scope {
+                case .listed: "范围检查通过，共 \(count) 组 IPv4 地址。此次检查不会连接 VPN。"
+                case .unlisted: "范围检查通过，除选中的地址外都可以走 VPN。此次检查不会连接 VPN。"
+                case .applications: "配置检查通过，选中的应用可以走 VPN。应用的签名在连接时核对。此次检查不会连接 VPN。"
+                }
             } catch {
                 warning = true
                 notice = (error as? ManagedWireGuardInputError)?.consumerMessage ??
@@ -266,7 +270,7 @@ struct ExternalConnections: View {
                         Button("导入配置…", systemImage: "square.and.arrow.down") { choose() }
                             .disabled(busy || locked).buttonStyle(.bordered)
                     }
-                    Text(connects ? "可以只让选中的 IP 走 VPN，也可以反过来。密钥保存在这台 Mac 的钥匙串里。" : trial ? "仅选中的 IP 走 VPN。请保留原文件，首次连接时需要再次选择。" : "当前版本可保存规则和检查地址范围，暂时不能连接 WireGuard。请保留原始 .conf 文件。")
+                    Text(connects ? "可以只让选中的应用或 IP 走 VPN，也可以让选中的 IP 以外都走 VPN。密钥保存在这台 Mac 的钥匙串里。" : trial ? "仅选中的 IP 走 VPN。请保留原文件，首次连接时需要再次选择。" : "当前版本可保存规则和检查地址范围，暂时不能连接 WireGuard。请保留原始 .conf 文件。")
                         .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     if let error { SplitNotice(text: error, warning: true) }
                     ForEach(saved) { draft in
@@ -313,7 +317,7 @@ struct ExternalConnections: View {
                 }
                 if connects {
                     if let metadata = draft.wireGuard, let part = try? ManagedIPv4Part(metadata), part.ignoresDNS || part.ignoresIPv6 {
-                        SplitNotice(text: (part.ignoresDNS ? "文件里的 DNS 只在「除选中的都走 VPN」时使用。" : "") +
+                        SplitNotice(text: (part.ignoresDNS ? "「只有选中的 IP 走 VPN」不使用文件里的 DNS。" : "") +
                             (part.ignoresIPv6 ? "IPv6 地址不走 VPN。" : ""))
                     }
                     Text("密钥保存在这台 Mac 的钥匙串里，移除连接时一起删除。").font(.callout).foregroundStyle(.secondary)
@@ -398,7 +402,7 @@ extension ManagedWireGuardInputError {
         case .outsideAllowedIPs: "地址超出此配置允许的范围，请检查 IP 地址或网段。"
         case .infrastructureConflict: "规则中有地址属于 VPN 服务器或系统保留地址，不能走 VPN。请移除这条规则。"
         case .endpoint: "文件缺少服务器地址，或服务器只有 IPv6 地址。请向提供方确认。"
-        case .partialAllowedIPs: "这份配置只允许部分地址走 VPN。请改用「只有选中的走 VPN」。"
+        case .partialAllowedIPs: "这份配置只允许部分地址走 VPN。请改用「只有选中的 IP 走 VPN」。"
         case .configuration: "文件内容不完整或格式有误。请向提供方重新索取 .conf 文件。"
         case .file: "请选择 .conf 配置文件，大小不超过 64 KB。"
         case .ipv6: "此文件只含 IPv6 地址，暂不支持。请向提供方索取含 IPv4 的文件。"

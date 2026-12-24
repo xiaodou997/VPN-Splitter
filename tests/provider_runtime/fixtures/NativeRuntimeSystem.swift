@@ -43,7 +43,9 @@ public final class NEPacketTunnelNetworkSettings {
     public var ipv4Settings: NEIPv4Settings?, ipv6Settings: NEIPv6Settings?, dnsSettings: NEDNSSettings?, mtu: NSNumber?, tunnelOverheadBytes: NSNumber?
     public init(tunnelRemoteAddress: String) { self.tunnelRemoteAddress = tunnelRemoteAddress }
 }
+public enum NETunnelProviderRoutingMethod: Int, Sendable { case destinationIP = 1, sourceApplication }
 public final class NEPacketTunnelProvider: @unchecked Sendable {
+    public var routingMethod = NETunnelProviderRoutingMethod.destinationIP
     public var reasserting = false { didSet { Trace.shared.record("reasserting=\(reasserting)") } }
     public init() {}
     public func setTunnelNetworkSettings(_ value: NEPacketTunnelNetworkSettings?,

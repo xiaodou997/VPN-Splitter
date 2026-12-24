@@ -58,6 +58,7 @@ struct ExternalRootView: View {
             if (tunnel.trial || wireGuard.enabled) && connections.canReview {
                 return "连接 VPN"
             }
+            if connections.selected?.mode.listsApplications == true, !connections.canReview { return "选择应用" }
             return connections.canReview ? "检查分流范围" : rules.editor.draft?.rules.contains(where: { $0.kind == .ipCIDR }) == true ? "选择规则" : "添加规则"
         }
         if !profiles.batchText.isEmpty { return "完成添加" }
@@ -302,7 +303,7 @@ struct ExternalRootView: View {
                 Text(status).foregroundStyle(SplitStyle.muted)
             }.padding(.top, 7)
             if live && !parts.locked {
-                Text(wireGuard.running ? (connections.selected?.bypass == true ? "除选中的 IP 都走 VPN" : "选中的 IP 走 VPN") : "仅指定 IPv4 · 实际出口待核实").font(.caption).foregroundStyle(.secondary).padding(.top, 4)
+                Text(wireGuard.running ? connections.selected?.mode.choice ?? "" : "仅指定 IPv4 · 实际出口待核实").font(.caption).foregroundStyle(.secondary).padding(.top, 4)
             }
             if let reason = model.detectionError, !helper.active, connections.externalSelected {
                 Button(reason == .tunnelUnknown ? "请在原应用连接 VPN 后重新检查" : "检查原 VPN 后重试") {
@@ -391,7 +392,7 @@ struct ExternalRootView: View {
                 }
             }
             if wireGuard.unanswered {
-                SplitNotice(text: "服务器还没有回应，选中的 IP 暂时无法访问。请确认配置仍然有效，并且当前网络没有拦截 VPN。", warning: true)
+                SplitNotice(text: "服务器还没有回应，走 VPN 的流量暂时不通。请确认配置仍然有效，并且当前网络没有拦截 VPN。", warning: true)
             }
             if let notice = connections.notice, !tunnel.locked {
                 HStack {
@@ -410,8 +411,8 @@ struct ExternalRootView: View {
             }
             if let chosen = connections.selected {
                 ExternalProfilesPanel(profiles: chosen.rules, locked: parts.locked || tunnel.locked || wireGuard.locked || connections.busy || helper.locksRules, metadata: chosen.draft.wireGuard,
-                                      setBypass: wireGuard.enabled ? { connections.setBypass($0) } : nil)
-                    .id(chosen.draft.id.uuidString + (chosen.bypass ? "-bypass" : ""))
+                                      choose: wireGuard.enabled ? { connections.choose($0) } : nil)
+                    .id("\(chosen.draft.id) \(chosen.mode)")
             } else {
                 ExternalProfilesPanel(profiles: profiles, locked: helper.locksRules || parts.locked, applications: ApplicationSplit.available)
                     .disabled(tunnel.locked || connections.busy)

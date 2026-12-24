@@ -86,7 +86,7 @@ final class IncludeDraftTests: XCTestCase, @unchecked Sendable {
         defer { try? FileManager.default.removeItem(at: parent) }
         let root = parent.appendingPathComponent("rules", isDirectory: true), id = UUID()
         let include = ExternalProfileStore(directory: root, wireGuardDraftID: id)
-        let bypass = ExternalProfileStore(directory: root, wireGuardDraftID: id, bypass: true)
+        let bypass = ExternalProfileStore(directory: root, wireGuardDraftID: id, mode: .wireGuardBypass)
         XCTAssertEqual([include.mode, bypass.mode], [.wireGuard, .wireGuardBypass])
         let profile = try ExternalSavedProfile(name: "Direct", rules: [ExternalRuleTransfer.target("10.20.1.7")]).validated()
         let saved = try await bypass.save(ExternalProfileWorkspace(profiles: [profile], selectedID: profile.id), expectedRevision: nil)
@@ -103,8 +103,33 @@ final class IncludeDraftTests: XCTestCase, @unchecked Sendable {
                 guard case .wrongDirection? = $0 as? RuleInputError else { return XCTFail("\($0)") }
             }
         }
-        XCTAssertEqual(try ExternalSavedProfile(name: "Empty").wireGuardReviewTargets(bypass: true), "")
+        XCTAssertEqual(try ExternalSavedProfile(name: "Empty").wireGuardReviewTargets(.wireGuardBypass), "")
         XCTAssertThrowsError(try ExternalSavedProfile(name: "Empty").wireGuardReviewTargets())
         XCTAssertThrowsError(try SplitRuleMode.wireGuardBypass.validate([.init(kind: .domain, target: "example.org")]))
+    }
+
+    func testApplicationsAreAListOfTheirOwn() async throws {
+        let parent = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: parent) }
+        let root = parent.appendingPathComponent("rules", isDirectory: true), id = UUID()
+        let mode = SplitRuleMode.wireGuardApplications
+        let store = ExternalProfileStore(directory: root, wireGuardDraftID: id, mode: mode)
+        let app = ExternalSavedRule(kind: .application, target: "Mail", applicationIdentifier: "com.example.Mail")
+        let profile = ExternalSavedProfile(name: "Apps", rules: [app])
+        let saved = try await store.save(ExternalProfileWorkspace(profiles: [profile], selectedID: profile.id), expectedRevision: nil)
+        let same = try await store.load()
+        XCTAssertEqual(same, saved)
+        for other in SplitRuleMode.connection where other != mode {
+            let list = try await ExternalProfileStore(directory: root, wireGuardDraftID: id, mode: other).load()
+            XCTAssertTrue(list.profiles.isEmpty)
+            XCTAssertThrowsError(try other.validate([app])) // An address list never runs an application.
+            XCTAssertThrowsError(try ExternalRuleTransfer.decode(ExternalRuleTransfer.encode(profile, mode: mode), plainText: false, mode: other))
+        }
+        XCTAssertEqual(try ExternalRuleTransfer.decode(ExternalRuleTransfer.encode(profile, mode: mode), plainText: false, mode: mode).rules.map(\.target), ["Mail"])
+        XCTAssertEqual(try profile.wireGuardReviewTargets(mode), "")
+        XCTAssertThrowsError(try ExternalSavedProfile(name: "Empty").wireGuardReviewTargets(mode))
+        XCTAssertThrowsError(try mode.validate([ExternalRuleTransfer.target("10.20.1.7")]))
+        XCTAssertThrowsError(try mode.validate([.init(kind: .application, target: "Mail")]))
     }
 }

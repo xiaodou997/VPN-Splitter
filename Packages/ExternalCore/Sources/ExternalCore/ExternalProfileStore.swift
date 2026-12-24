@@ -14,7 +14,6 @@ public actor ExternalProfileStore {
     // Reuse the private directory, locking, bounds and atomic writer, never
     // the External document identity. The UUID is generated on .conf import.
     private struct IncludeDocument: Codable {
-        static let schema = "wireguard-include-drafts-v1", bypassSchema = "wireguard-bypass-drafts-v1"
         let format: String
         let connection: UUID
         let revision: UUID
@@ -22,19 +21,21 @@ public actor ExternalProfileStore {
         let selectedID: UUID?
     }
     public nonisolated let wireGuardDraftID: UUID?
-    /// Each direction has a list of its own, so switching never changes what a rule means.
+    /// Each choice has a list of its own, so switching never changes what a rule means.
     public nonisolated let mode: SplitRuleMode
-    private var schema: String { mode == .wireGuardBypass ? IncludeDocument.bypassSchema : IncludeDocument.schema }
+    private var schema: String { "wireguard-\(prefix)-drafts-v1" }
+    private let prefix: String
     private let fileName: String
-    public init(directory: URL, wireGuardDraftID: UUID? = nil, bypass: Bool = false) {
-        mode = wireGuardDraftID == nil ? .external : bypass ? .wireGuardBypass : .wireGuard
+    public init(directory: URL, wireGuardDraftID: UUID? = nil, mode: SplitRuleMode = .wireGuard) {
+        self.mode = wireGuardDraftID == nil ? .external : mode
+        prefix = switch mode { case .wireGuardBypass: "bypass"; case .wireGuardApplications: "applications"; default: "include" }
         self.directory = directory
         self.wireGuardDraftID = wireGuardDraftID
-        fileName = wireGuardDraftID.map { (bypass ? "bypass-" : "include-") + $0.uuidString + ".json" } ?? "profiles.json"
+        fileName = wireGuardDraftID.map { [prefix] in prefix + "-" + $0.uuidString + ".json" } ?? "profiles.json"
     }
     private func validateScope(_ workspace: ExternalProfileWorkspace) throws {
         if wireGuardDraftID != nil {
-            for profile in workspace.profiles { try SplitRuleMode.wireGuard.validate(profile.rules) }
+            for profile in workspace.profiles { try mode.validate(profile.rules) }
         }
     }
     public static func applicationStore() throws -> ExternalProfileStore {

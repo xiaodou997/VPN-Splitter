@@ -4,7 +4,7 @@ import Foundation
 /// Why the extension did not start, or ended, a WireGuard connection. Only this number
 /// crosses to the app: no addresses, names or framework text.
 public enum ManagedRunFailure: Int, Error, Sendable, CaseIterable {
-    case unavailable = 1, configuration, network, otherVPN, serverName, ruleConflict, engine, settings, cleanup
+    case unavailable = 1, configuration, network, otherVPN, serverName, ruleConflict, engine, settings, cleanup, routing
 
     public static let domain = "VPNSplitter.WireGuard"
     public var error: NSError { NSError(domain: Self.domain, code: rawValue) }

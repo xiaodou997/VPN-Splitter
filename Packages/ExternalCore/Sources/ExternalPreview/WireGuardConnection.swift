@@ -2,6 +2,8 @@
 #if os(macOS)
 import SwiftUI
 import AppCore
+import ExternalCore
+import SystemConfiguration
 import ProviderConfiguration
 
 /// What the product needs from the managed WireGuard layer.
@@ -11,6 +13,8 @@ protocol WireGuardPort: AnyObject {
     var state: ManagedTunnelState { get }
     var changed: (@MainActor () -> Void)? { get set }
     func refresh() async throws
+    func select(_ applications: [ManagedApplicationRule]) -> Bool
+    func releaseApplications() async throws
     func save(configuration: Data, policyArchive: Data, binding: ManagedDraftBinding?) async throws
     func deliver(_ purpose: ManagedDeliveryPurpose, binding: ManagedDraftBinding,
                  revalidate: @escaping @MainActor () async throws -> Void) async throws -> UUID
@@ -20,6 +24,25 @@ protocol WireGuardPort: AnyObject {
 }
 extension ManagedAppWorkflow: WireGuardPort {}
 
+/// What the system uses for every program that nothing else was decided for.
+struct NetworkDefaults: Equatable, Sendable {
+    var interface: String?
+    var resolvers: [String] = []
+
+    static func current() -> Self {
+        func value(_ key: String) -> [String: Any]? {
+            SCDynamicStoreCopyValue(nil, "State:/Network/Global/\(key)" as CFString) as? [String: Any]
+        }
+        return .init(interface: value("IPv4")?["PrimaryInterface"] as? String,
+                     resolvers: value("DNS")?["ServerAddresses"] as? [String] ?? [])
+    }
+    /// A tunnel for some programs must not become the way, or the name lookup, of all others.
+    func taken(from old: Self, resolvers tunnel: [String]) -> Bool {
+        interface != old.interface && interface?.hasPrefix("utun") == true ||
+            resolvers != old.resolvers && resolvers.contains(where: tunnel.contains)
+    }
+}
+
 /// The WireGuard connection of the product: one press connects, one disconnects. The
 /// extension owns the routes and removes them with the tunnel, also when this app is
 /// gone, so nothing here has to be recovered later. A changed network or a sleeping Mac
@@ -28,7 +51,7 @@ extension ManagedAppWorkflow: WireGuardPort {}
 final class WireGuardConnection: ObservableObject {
     enum Phase { case idle, preparing, authorizing, connecting, connected, waiting, stopping }
     enum Failure: Error {
-        case install, otherVPN, foreign, noFile, file, differentFile
+        case install, otherVPN, foreign, noFile, file, differentFile, applications, tooMany, everyone, held
 
         var message: String {
             switch self {
@@ -37,6 +60,10 @@ final class WireGuardConnection: ObservableObject {
             case .foreign: "系统里的 VPN 配置被改动过，或属于这台 Mac 的其他用户。请在「系统设置 → VPN」中移除 VPN Splitter 后重试。"
             case .noFile: "这个连接还缺少密钥。请选择原来的 .conf 文件，只需要一次。"
             case .file: "无法使用钥匙串中的配置。请解锁这台 Mac 后重试，或重新选择原来的 .conf 文件。"
+            case .applications: "有应用无法确认身份，或装了多个版本。请在规则里重新选择它，或先关闭它的开关。"
+            case .tooMany: "选中的应用包含的组件太多。请减少几个应用再连接。"
+            case .everyone: "这台 Mac 没有把选中的应用和其他应用分开，已断开 VPN，所有应用恢复直接连接。"
+            case .held: "VPN 已断开，但系统还没有确认放开选中的应用。如果它们不能上网，请在「系统设置 → VPN」中移除 VPN Splitter。"
             case .differentFile: "这个文件和添加连接时的内容不同。如果配置已更新，请在「连接方式」中重新导入。"
             }
         }
@@ -56,6 +83,14 @@ final class WireGuardConnection: ObservableObject {
     private let openPort: @MainActor () throws -> any WireGuardPort
     private let otherVPN: @MainActor () async throws -> Bool
     private let allowExtension: @MainActor (_ asking: @MainActor () -> Void) async throws -> Void
+    private let programs: @Sendable (ExternalProfileWorkspace) async throws -> [ManagedApplicationRule]
+    private let network: @MainActor () -> NetworkDefaults
+    private let defaults: UserDefaults
+    /// Set while the system holds a switched-on configuration for programs, also after a crash.
+    private let holding = "wireGuardHoldsApplications"
+    private var before: NetworkDefaults?
+    private var resolvers: [String] = []
+    private var whenIdle: (() -> Void)?
     private var port: (any WireGuardPort)?
     private var job: Task<Void, Never>?
     private var watch: Task<Void, Never>?
@@ -68,9 +103,30 @@ final class WireGuardConnection: ObservableObject {
     init(enabled: Bool, files: ManagedConfigurationFiles?,
          openPort: @escaping @MainActor () throws -> any WireGuardPort,
          otherVPN: @escaping @MainActor () async throws -> Bool,
-         allowExtension: @escaping @MainActor (_ asking: @MainActor () -> Void) async throws -> Void) {
+         allowExtension: @escaping @MainActor (_ asking: @MainActor () -> Void) async throws -> Void,
+         programs: @escaping @Sendable (ExternalProfileWorkspace) async throws -> [ManagedApplicationRule] = WireGuardConnection.installed,
+         network: @escaping @MainActor () -> NetworkDefaults = NetworkDefaults.current, defaults: UserDefaults = .standard) {
         self.enabled = enabled; self.files = files; self.openPort = openPort
         self.otherVPN = otherVPN; self.allowExtension = allowExtension
+        self.programs = programs; self.network = network; self.defaults = defaults
+        guard enabled, holdsApplications else { return }
+        // The last run ended without this app. Its programs may still wait for the tunnel.
+        phase = .stopping
+        job = Task { await settle(); job = nil }
+    }
+
+    /// Every signed part of the selected applications, checked where they are installed.
+    static let installed: @Sendable (ExternalProfileWorkspace) async throws -> [ManagedApplicationRule] = { workspace in
+        let review = try await ApplicationSelection(workspace).inventory()
+        let rules = try Set(review.groups.flatMap(\.candidates).map { part -> ManagedApplicationRule in
+            guard let identity = part.nativeIdentity,
+                  let rule = ManagedApplicationRule(identifier: part.identifier, requirement: identity.requirement) else {
+                throw Failure.applications
+            }
+            return rule
+        })
+        guard rules.count <= ManagedApplicationRule.maximumCount else { throw Failure.tooMany }
+        return rules.sorted { ($0.identifier, $0.requirement) < ($1.identifier, $1.requirement) }
     }
 
     convenience init(split: ApplicationSplit, files: ManagedConfigurationFiles?) {
@@ -92,6 +148,17 @@ final class WireGuardConnection: ObservableObject {
     }
 
     var locked: Bool { phase != .idle }
+    private var holdsApplications: Bool { defaults.bool(forKey: holding) }
+    private(set) var quitting = false
+    /// True when the app has to stay a moment: only it can release the programs. It calls
+    /// back when that is done. Asked a second time, it does not wait any longer.
+    func stop(beforeQuitting done: @escaping () -> Void) -> Bool {
+        let waits = holdsApplications && !quitting
+        stop()
+        guard waits, locked else { return false }
+        quitting = true; whenIdle = done
+        return true
+    }
     var unanswered: Bool { phase == .connected && !answered && silent }
     var running: Bool { phase == .connected || phase == .waiting }
     var title: String {
@@ -125,6 +192,7 @@ final class WireGuardConnection: ObservableObject {
             do {
                 let document = try TunnelDocument(source)
                 try await document.verify()
+                let applications = document.choice.mode.listsApplications ? try await applications(document.workspace) : []
                 guard let files else { throw Failure.install }
                 let file: Data
                 do {
@@ -138,10 +206,14 @@ final class WireGuardConnection: ObservableObject {
                 let port = try control()
                 do { try await port.refresh() }
                 catch ManagedTransferError.selectionChanged { throw Failure.foreign }
-                if saveAgain || !document.binding.matches(port.selectedProfile) {
+                let same = port.select(applications)
+                if !applications.isEmpty { defaults.set(true, forKey: holding) }
+                if saveAgain || !same || !document.binding.matches(port.selectedProfile) {
                     try await port.save(configuration: file, policyArchive: document.binding.archive, binding: document.binding)
                 }
                 saveAgain = true
+                before = applications.isEmpty ? nil : network()
+                resolvers = document.choice.draft.wireGuard?.dnsServers ?? []
                 _ = try await port.deliver(.run, binding: document.binding) { [self] in
                     // Starting ours would make the system end another VPN.
                     guard try await !otherVPN() else { throw Failure.otherVPN }
@@ -150,8 +222,8 @@ final class WireGuardConnection: ObservableObject {
                 if Task.isCancelled { stop() } else { update() }
             } catch {
                 guard phase != .stopping else { return }
-                phase = .idle
-                guard !Task.isCancelled, !(error is CancellationError) else { return }
+                await settle()
+                guard !failed, !Task.isCancelled, !(error is CancellationError) else { return }
                 needsFile = error as? Failure == .noFile || error as? Failure == .file
                 fail(Self.message(error))
             }
@@ -194,12 +266,42 @@ final class WireGuardConnection: ObservableObject {
         return value
     }
 
+    private func applications(_ workspace: ExternalProfileWorkspace) async throws -> [ManagedApplicationRule] {
+        do {
+            let rules = try await programs(workspace)
+            guard !rules.isEmpty else { throw Failure.applications }
+            return rules
+        } catch let error as Failure { throw error } catch is CancellationError { throw CancellationError() }
+        catch { throw Failure.applications }
+    }
+
+    /// The end of every run and every failed start. While a configuration for programs is
+    /// switched on, the system may keep those programs offline without their tunnel.
+    private func settle() async {
+        if holdsApplications {
+            phase = .stopping
+            do {
+                try await control().releaseApplications()
+                defaults.removeObject(forKey: holding)
+            } catch { fail(Failure.held.message) }
+        }
+        phase = .idle
+        let next = whenIdle
+        whenIdle = nil
+        next?()
+    }
+
     private func update() {
         guard let port, phase != .idle, phase != .preparing || port.state != .idle else { return }
         switch port.state {
         case .connecting: if !ending { phase = .connecting }
         case .connected:
             guard !ending else { return }
+            if let before, network().taken(from: before, resolvers: resolvers) {
+                stop(); fail(Failure.everyone.message)
+                return
+            }
+            before = nil
             phase = .connected; saveAgain = false; connected = true
             observeAnswer()
         case .waiting: if !ending { phase = .waiting }
@@ -207,11 +309,12 @@ final class WireGuardConnection: ObservableObject {
         case .idle:
             watch?.cancel(); watch = nil
             let asked = ending
-            phase = .idle; ending = false
-            guard !asked else { return }
+            phase = holdsApplications ? .stopping : .idle
+            ending = false
             Task {
-                let reason = await port.lastFailure()
-                guard phase == .idle else { return }
+                let reason = asked ? nil : await port.lastFailure()
+                if holdsApplications { await settle() }
+                guard phase == .idle, !asked, !failed else { return }
                 if let reason { fail(Self.message(reason)) }
                 else if connected { feedback = "VPN 已断开，网络恢复为直接连接。" }
                 else { fail("没有连接成功，网络设置没有改变。请重试。") }
@@ -246,6 +349,7 @@ final class WireGuardConnection: ObservableObject {
         case .engine: "WireGuard 意外停止，已恢复直接连接。请重新连接。"
         case .settings: "系统没有接受 VPN 设置。请重新连接；仍不行时重启这台 Mac。"
         case .cleanup: "VPN 已停止，但系统没有确认设置已撤销。如果上网异常，请重启这台 Mac。"
+        case .routing: "系统没有按所选的方式分流，VPN 没有启动。请重新连接。"
         case .unavailable: "连接没有建立。请重新连接。"
         }
     }

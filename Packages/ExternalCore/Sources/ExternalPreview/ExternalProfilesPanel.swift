@@ -24,13 +24,14 @@ private enum RuleSheet: Identifiable {
 struct ExternalProfilesPanel: View {
     @ObservedObject var profiles: ExternalProfilesModel
     var locked = false
-    @State var applications = false
+    @State var applications: Bool
     @State private var sheet: RuleSheet?
     private var managed: Bool { profiles.mode.managed }
     private var bypass: Bool { profiles.mode == .wireGuardBypass }
-    var metadata: WGMetadata?
-    /// Chooses which of the connection's two lists is used. Nil where only one is.
-    var setBypass: ((Bool) -> Void)?
+    private var byApplication: Bool { profiles.mode.listsApplications }
+    let metadata: WGMetadata?
+    /// Chooses which of the connection's lists is used. Nil where only one is.
+    let choose: ((SplitRuleMode) -> Void)?
     @State private var query = ""
     @State private var searching = false
     @State private var scope = false
@@ -41,6 +42,14 @@ struct ExternalProfilesPanel: View {
     @FocusState private var focused: Bool
     @Environment(\.splitCompact) private var compact
 
+    init(profiles: ExternalProfilesModel, locked: Bool = false, applications: Bool = false, metadata: WGMetadata? = nil,
+         choose: ((SplitRuleMode) -> Void)? = nil) {
+        self.profiles = profiles; self.locked = locked; self.metadata = metadata; self.choose = choose
+        _applications = State(initialValue: applications || profiles.mode.listsApplications)
+    }
+
+    /// Applications saved in a list of addresses did nothing there. They stay removable.
+    private var hasBoth: Bool { choose == nil || !byApplication && draft?.rules.contains { $0.kind == .application } == true }
     private var appTrial: Bool { !managed && ApplicationSplit.available }
     private var input: String { profiles.batchText }
     private var draft: ExternalSavedProfile? { profiles.editor.draft }
@@ -54,6 +63,8 @@ struct ExternalProfilesPanel: View {
         let key = query.trimmingCharacters(in: .whitespacesAndNewlines)
         return key.isEmpty ? all : all.filter { $0.target.localizedCaseInsensitiveContains(key) }
     }
+    /// Only a list that can use a new entry offers to add one.
+    private var accepts: Bool { choose == nil || applications == byApplication }
     private var profileName: String { draft?.name ?? "日常使用" }
     private var addTitle: String { applications ? "选择应用" : "添加规则" }
 
@@ -71,33 +82,37 @@ struct ExternalProfilesPanel: View {
                         Text("开启后，打开的应用、网站和 IP \(Text("不走 VPN").foregroundStyle(SplitStyle.tint).bold())，其他流量继续走原 VPN。")
                     } else if bypass {
                         Text("连接后，选中的 IP \(Text("直接连接").foregroundStyle(SplitStyle.tint).bold())，其他 IPv4 流量都走 VPN。")
+                    } else if byApplication {
+                        Text("连接后，选中的应用 \(Text("走 VPN").foregroundStyle(SplitStyle.tint).bold())，其他应用直接连接。")
                     } else if managed {
-                        Text("开启后，选中的 IP \(Text("走 VPN").foregroundStyle(SplitStyle.tint).bold())，其他地址直接连接。")
+                        Text("连接后，选中的 IP \(Text("走 VPN").foregroundStyle(SplitStyle.tint).bold())，其他地址直接连接。")
                     } else {
                         Text("开启后，选中的网站和 IP \(Text("直接连接").foregroundStyle(SplitStyle.tint).bold())，其他流量继续走原 VPN。")
                     }
                 }.font(.system(size: 14)).foregroundStyle(SplitStyle.muted)
-                if let setBypass {
-                    Picker("哪些流量走 VPN", selection: Binding(get: { bypass }, set: setBypass)) {
-                        Text("只有选中的走 VPN").tag(false)
-                        Text("除选中的都走 VPN").tag(true)
-                    }.pickerStyle(.segmented).labelsHidden().fixedSize()
+                if let choose {
+                    // Whole sentences: an address and an application are easy to mix up here.
+                    Picker("哪些流量走 VPN", selection: Binding(get: { profiles.mode }, set: choose)) {
+                        ForEach(SplitRuleMode.connection, id: \.self) { Text($0.choice).tag($0) }
+                    }.pickerStyle(.menu).labelsHidden().fixedSize()
                         .disabled(disabled || profiles.hasUnsavedChanges)
                 }
             }.padding(.bottom, compact ? 6 : 13)
             HStack(spacing: 18) {
-                HStack(spacing: 0) {
-                    tabButton(false, managed ? "IP 地址" : "网站与 IP", "globe")
-                    tabButton(true, "应用", "square.grid.2x2")
-                }.padding(3).background(SplitStyle.separator, in: .rect(cornerRadius: 11))
-                    .disabled(!input.isEmpty)
+                if hasBoth {
+                    HStack(spacing: 0) {
+                        tabButton(false, managed ? "IP 地址" : "网站与 IP", "globe")
+                        tabButton(true, "应用", "square.grid.2x2")
+                    }.padding(3).background(SplitStyle.separator, in: .rect(cornerRadius: 11))
+                        .disabled(!input.isEmpty)
+                }
                 Spacer()
                 Button {
                     searching.toggle(); query = ""; focused = searching
                 } label: { Image(systemName: "magnifyingglass").font(.system(size: 17)) }
                     .buttonStyle(.plain).foregroundStyle(SplitStyle.muted).accessibilityLabel("搜索列表")
                 Button(addTitle, systemImage: "plus") { startAdding() }
-                    .buttonStyle(SplitPrimaryStyle()).disabled(disabled || profiles.hasUnsavedChanges)
+                    .buttonStyle(SplitPrimaryStyle()).disabled(disabled || profiles.hasUnsavedChanges || !accepts)
             }
             if searching {
                 HStack {
@@ -126,10 +141,14 @@ struct ExternalProfilesPanel: View {
                     Button("反向分流检查…") { reviewingComponents = true }
                         .disabled(disabled || profiles.hasUnsavedChanges)
                 }
+            } else if byApplication {
+                if !locked && !all.isEmpty {
+                    Text("包括应用自带的组件和它启动的工具。改动在下次连接时生效。").foregroundStyle(SplitStyle.muted)
+                }
             } else if profiles.hasRouteUnsupportedRules {
                 SplitNotice(text: "这套方案含有不能执行的应用或关键字规则。请先停用这些规则。", warning: true)
             } else if applications {
-                SplitNotice(text: "可以先保存常用应用。按应用分流暂未开放。")
+                SplitNotice(text: choose != nil ? "这里的应用不起作用。要让应用走 VPN，请选择「\(SplitRuleMode.wireGuardApplications.choice)」。" : "可以先保存常用应用。按应用分流暂未开放。")
             }
             if let issue = error ?? profiles.failure {
                 SplitNotice(text: issue, warning: true)
@@ -164,7 +183,7 @@ struct ExternalProfilesPanel: View {
             }.font(.system(size: 13)).foregroundStyle(SplitStyle.muted)
         }
         .onReceive(NotificationCenter.default.publisher(for: .splitShowApplications)) { _ in
-            guard sheet == nil else { return }
+            guard sheet == nil, hasBoth else { return }
             applications = true
         }
         .onChange(of: applications) { clearSearch() }
@@ -174,7 +193,7 @@ struct ExternalProfilesPanel: View {
         .onChange(of: profiles.editor.draft?.id) { clearSearch(); error = nil }
         .onReceive(NotificationCenter.default.publisher(for: .splitFocusTarget)) { _ in
             guard !disabled, sheet == nil else { return }
-            if !appTrial { applications = false }
+            if !appTrial { applications = byApplication }
             clearSearch()
             if appTrial {
                 if draft?.rules.isEmpty != false && !profiles.hasUnsavedChanges { startAdding() }
@@ -182,7 +201,7 @@ struct ExternalProfilesPanel: View {
                 return
             }
             if !profiles.hasUnsavedChanges {
-                if all.isEmpty { sheet = .add }
+                if all.isEmpty { startAdding() }
                 else { error = "请打开至少一条规则的开关，再点击左侧主按钮。" }
             }
         }
@@ -190,7 +209,7 @@ struct ExternalProfilesPanel: View {
         .sheet(isPresented: $reviewingComponents) {
             ApplicationReviewPanel(workspace: profiles.editor.workspace, start: nil, inspectionOnly: !appTrial)
         }
-        .sheet(isPresented: $scope) { SplitScope(managed: managed, bypass: bypass) }
+        .sheet(isPresented: $scope) { SplitScope(mode: profiles.mode) }
         .alert("移除这条规则？", isPresented: Binding(get: { removing != nil },
             set: { if !$0 { removing = nil } }), presenting: removing) { item in
             Button("取消", role: .cancel) {}
@@ -224,8 +243,10 @@ struct ExternalProfilesPanel: View {
 
     private var options: some View {
         Menu {
-            Button("批量添加…", systemImage: "list.bullet.rectangle") { applications = false; sheet = .batch }
-                .disabled(disabled || profiles.hasUnsavedChanges)
+            if !byApplication {
+                Button("批量添加…", systemImage: "list.bullet.rectangle") { applications = false; sheet = .batch }
+                    .disabled(disabled || profiles.hasUnsavedChanges)
+            }
             Button("导入规则…", systemImage: "square.and.arrow.down") { transfer(importing: true) }
                 .disabled(disabled || profiles.hasUnsavedChanges)
             Button("导出方案…", systemImage: "square.and.arrow.up") { transfer(importing: false) }
@@ -289,10 +310,10 @@ struct ExternalProfilesPanel: View {
                 .font(.system(size: 17, weight: .semibold))
             if searching { Button("清除搜索") { clearSearch() } }
             else if !locked {
-                Text(applications ? "选择常用应用，稍后可在这里管理。" : bypass ? "不添加也可以连接，所有 IPv4 流量都走 VPN。" : managed ? "添加需要通过 VPN 访问的 IP 地址。" : "添加你想绕过 VPN 直接访问的网站或 IP。")
+                Text(byApplication ? "选择需要通过 VPN 上网的应用。" : applications ? "选择常用应用，稍后可在这里管理。" : bypass ? "不添加也可以连接，所有 IPv4 流量都走 VPN。" : managed ? "添加需要通过 VPN 访问的 IP 地址。" : "添加你想绕过 VPN 直接访问的网站或 IP。")
                     .foregroundStyle(SplitStyle.muted)
                 Button(applications ? "选择应用" : "添加第一条规则", systemImage: "plus") { startAdding() }
-                    .disabled(disabled || profiles.hasUnsavedChanges).controlSize(.large)
+                    .disabled(disabled || profiles.hasUnsavedChanges || !accepts).controlSize(.large)
             }
             Spacer()
         }.frame(maxWidth: .infinity, maxHeight: .infinity).multilineTextAlignment(.center)
@@ -300,7 +321,7 @@ struct ExternalProfilesPanel: View {
 
     private func row(_ rule: ExternalSavedRule) -> some View {
         let isApp = rule.kind == .application
-        let unsupported = !rule.kind.routeResolvable && !(appTrial && isApp && rule.applicationIdentifier != nil)
+        let unsupported = !rule.kind.routeResolvable && !((appTrial || byApplication) && isApp && rule.applicationIdentifier != nil)
         let type = switch rule.kind {
         case .ipCIDR: rule.target.hasSuffix("/32") ? "IP 地址" : "IP 网段"
         case .domain: "网站"
@@ -377,9 +398,9 @@ struct ExternalProfilesPanel: View {
             }
             return
         }
-        guard !targets.isEmpty else { return }
+        guard !targets.isEmpty, !byApplication else { return }
         guard let metadata else { throw ExternalProfileError.wireGuardRules }
-        _ = try ManagedWireGuardInput.reviewDraft(metadata, targets: targets.joined(separator: "\n"), bypass: bypass)
+        _ = try ManagedWireGuardInput.reviewDraft(metadata, targets: targets.joined(separator: "\n"), scope: profiles.mode.scope)
     }
     private func contains(_ rule: ExternalSavedRule, excluding: UUID? = nil) -> Bool {
         draft?.rules.contains { $0.id != excluding && $0.kind == rule.kind && $0.target == rule.target } ?? false
@@ -422,7 +443,7 @@ struct ExternalProfilesPanel: View {
                 if let id, let app = apps.first {
                     profiles.bindApplication(id, app: app); profiles.save()
                 } else {
-                    try profiles.insert(ApplicationChoices.additions(apps, existing: draft?.rules ?? []))
+                    try profiles.insert(ApplicationChoices.additions(apps, existing: draft?.rules ?? [], enabled: byApplication))
                 }
             }
         case .batch:

@@ -12,7 +12,9 @@ private final class Run {
     let session: ManagedPacketFlowSession
     var result: Result<Void, ProviderSessionFailure>?
 
-    init(server: String = "203.0.113.9:51820", rules: String = "10.77.0.0/24", bypass: Bool = false, dns: String = "1.1.1.1") throws {
+    init(server: String = "203.0.113.9:51820", rules: String = "10.77.0.0/24", scope: ManagedTrafficScope = .listed, dns: String = "1.1.1.1",
+         separates: NETunnelProviderRoutingMethod = .destinationIP) throws {
+        provider.routingMethod = separates
         let key = Data(repeating: 9, count: 32).base64EncodedString()
         let text = """
         [Interface]
@@ -24,7 +26,7 @@ private final class Run {
         Endpoint = \(server)
         AllowedIPs = 0.0.0.0/0, ::/0
         """
-        let material = try ManagedCredentialMaterial(configuration: Data(text.utf8), policyArchive: ManagedWireGuardInput.encodePolicy(rules, bypass: bypass))
+        let material = try ManagedCredentialMaterial(configuration: Data(text.utf8), policyArchive: ManagedWireGuardInput.encodePolicy(rules, scope: scope))
         let profile = try ManagedProfileDescriptor(profileID: UUID(), credentialID: UUID(), policyRevision: UUID(), generation: 1)
         let handle = try ManagedCredentialHandle(profile: profile, ownerUID: 501, persistentReference: Data([1]))
         let grant = ManagedDeliveryAuthorization(id: UUID(), handle: handle, request: .init(profile: profile))
@@ -105,16 +107,28 @@ private func applied() -> String { String(Trace.shared.read().last { $0.hasPrefi
 
         // Everything through the VPN except the rules: the file's resolvers, the local network,
         // the server and the rules stay direct and follow the network.
-        run = try Run(rules: "198.51.100.0/24", bypass: true); await run.connected()
+        run = try Run(rules: "198.51.100.0/24", scope: .unlisted); await run.connected()
         precondition(applied() == "0.0.0.0 - 192.168.1.0,198.51.100.0,203.0.113.9 dns 1.1.1.1", applied())
         ManagedUnderlayMonitor.latest!.become(.success(.init(gateway: "172.16.5.1", lan: "172.16.5.0/24")))
         await wait { count("network_followed") == 1 }
         precondition(applied() == "0.0.0.0 - 172.16.5.0,198.51.100.0,203.0.113.9 dns 1.1.1.1", applied())
         run.stop(); await wait { count("finishRun") > 0 }; Trace.shared.reset()
         // A resolver on the local network is reached directly, so the system's choice stays.
-        run = try Run(rules: "", bypass: true, dns: "192.168.1.1"); await run.connected()
+        run = try Run(rules: "", scope: .unlisted, dns: "192.168.1.1"); await run.connected()
         precondition(applied() == "0.0.0.0 - 192.168.1.0,203.0.113.9 dns", applied())
         run.stop(); await finished()
+
+        // Selected applications: everything they send may enter, and the system tells them apart.
+        run = try Run(rules: "", scope: .applications, separates: .sourceApplication); await run.connected()
+        precondition(applied() == "0.0.0.0 - 192.168.1.0,203.0.113.9 dns 1.1.1.1", applied())
+        run.stop(); await finished()
+        // A system configuration that works another way than the rules mean starts nothing.
+        for (scope, separates) in [(ManagedTrafficScope.applications, NETunnelProviderRoutingMethod.destinationIP),
+                                   (.unlisted, .sourceApplication)] {
+            do { _ = try Run(rules: "", scope: scope, separates: separates); fatalError("started") }
+            catch { precondition(error as? ManagedRunFailure == .routing) }
+            precondition(Trace.shared.read().isEmpty); scenarios += 1
+        }
 
         // Reasons found before anything is changed.
         for (first, server, rules, reason) in [

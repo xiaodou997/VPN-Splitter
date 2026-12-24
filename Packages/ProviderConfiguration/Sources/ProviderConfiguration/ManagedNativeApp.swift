@@ -19,6 +19,8 @@ private final class ManagedSystemPreferences: ManagedPreferenceStore {
     private var pendingWrite: UUID?
     private var submitted: NETunnelProviderManager?
     private var following: (any NSObjectProtocol)?
+    /// The programs of the next published configuration. Empty: addresses decide.
+    var applications: [ManagedApplicationRule] = []
     init(providerID: String, ownerUID: UInt32) { self.providerID = providerID; self.ownerUID = ownerUID }
 
     private func manager() async throws -> NETunnelProviderManager? {
@@ -68,10 +70,24 @@ private final class ManagedSystemPreferences: ManagedPreferenceStore {
         cached = manager; cachedHandle = handle
         return handle
     }
+    /// How the system chooses the traffic is fixed when a configuration is made.
+    private var routing: NETunnelProviderRoutingMethod { applications.isEmpty ? .destinationIP : .sourceApplication }
+    var routesLikeSelected: Bool {
+        guard let cached, cached.routingMethod == routing else { return false }
+        guard !applications.isEmpty else { return true }
+        let saved = cached.appRules.compactMap(ManagedApplicationRule.init)
+        return saved.count == cached.appRules.count && Set(saved) == Set(applications)
+    }
     func publish(_ new: ManagedCredentialHandle, replacing old: ManagedCredentialHandle?) async throws {
         guard new.ownerUID == ownerUID, try await read() == old else { throw ManagedTransferError.selectionChanged }
-        let manager = cached ?? NETunnelProviderManager()
-        guard terminal(manager) else { throw ManagedTransferError.busy }
+        if let other = cached, other.routingMethod != routing {
+            // One configuration at a time. A refused replacement leaves none, and the next save makes it.
+            guard terminal(other) else { throw ManagedTransferError.busy }
+            cached = nil; cachedHandle = nil
+            try await write { other.removeFromPreferences(completionHandler: $0) }
+        }
+        let manager = cached ?? (applications.isEmpty ? NETunnelProviderManager() : NETunnelProviderManager.forPerAppVPN())
+        guard terminal(manager), manager.routingMethod == routing else { throw ManagedTransferError.busy }
         let configuration = NETunnelProviderProtocol()
         configuration.providerBundleIdentifier = providerID
         configuration.username = String(ownerUID) // Public owner binding, NOT an authentication claim.
@@ -82,6 +98,7 @@ private final class ManagedSystemPreferences: ManagedPreferenceStore {
         manager.protocolConfiguration = configuration
         manager.localizedDescription = "VPN Splitter"
         manager.isEnabled = true; manager.isOnDemandEnabled = false; manager.onDemandRules = []
+        if !applications.isEmpty { manager.appRules = applications.map(\.native) }
         try await write(manager)
     }
     /// Nothing is written while the configuration is still switched on.
@@ -91,13 +108,23 @@ private final class ManagedSystemPreferences: ManagedPreferenceStore {
         manager.isEnabled = true
         try await write(manager)
     }
+    /// A configuration for programs may keep holding them back from the network while its
+    /// tunnel is down. Switched off, it cannot.
+    func releaseApplications() async throws {
+        guard let manager = try await manager(), manager.routingMethod == .sourceApplication, manager.isEnabled else { return }
+        manager.isEnabled = false
+        try await write(manager)
+    }
     private func write(_ manager: NETunnelProviderManager) async throws {
+        try await write { manager.saveToPreferences(completionHandler: $0) }
+    }
+    private func write(_ change: (@escaping @Sendable ((any Error)?) -> Void) -> Void) async throws {
         let write = UUID(); pendingWrite = write
         // A timeout leaves pendingWrite set until the real callback settles. No read,
         // retry, or deletion can race a known in-flight system preference write.
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             let reply = ManagedReply<Void>(continuation)
-            manager.saveToPreferences { @Sendable [weak self] error in
+            change { [weak self] error in
                 let failed = error != nil
                 Task { @MainActor in
                     if self?.pendingWrite == write { self?.pendingWrite = nil }
@@ -109,7 +136,9 @@ private final class ManagedSystemPreferences: ManagedPreferenceStore {
     func submit(_ grant: ManagedDeliveryAuthorization) throws {
         guard pendingWrite == nil, cachedHandle == grant.handle, let manager = cached,
               terminal(manager), !manager.isOnDemandEnabled, (manager.onDemandRules ?? []).isEmpty,
-              manager.isEnabled, let p = manager.protocolConfiguration as? NETunnelProviderProtocol,
+              manager.isEnabled, manager.routingMethod == routing,
+              applications.isEmpty || Set(manager.appRules.map(\.matchSigningIdentifier)) == Set(applications.map(\.identifier)),
+              let p = manager.protocolConfiguration as? NETunnelProviderProtocol,
               p.username == String(ownerUID), !p.includeAllNetworks, !p.enforceRoutes,
               let session = manager.connection as? NETunnelProviderSession else { throw ManagedTransferError.selectionChanged }
         let launch = try ManagedLaunchContract.check(providerBundleIdentifier: p.providerBundleIdentifier,
@@ -195,6 +224,12 @@ public final class ManagedAppWorkflow {
     public var selectedGeneration: UInt64? { transaction.selected?.profile.generation }
     public var publicationUnconfirmed: Bool { transaction.publicationUnconfirmed }
     public func refresh() async throws { _ = try await transaction.refresh() }
+    /// The programs that use the tunnel, empty when addresses decide. False when the saved
+    /// configuration does not have exactly these.
+    public func select(_ applications: [ManagedApplicationRule]) -> Bool {
+        store.applications = applications
+        return store.routesLikeSelected
+    }
     public func save(configuration: Data, policyArchive: Data, binding: ManagedDraftBinding? = nil) async throws {
         // Reject before Keychain preparation or preference publication, not just in UI.
         let checked = try ManagedWireGuardInput.prepare(configuration: configuration, policyArchive: policyArchive)
@@ -202,6 +237,8 @@ public final class ManagedAppWorkflow {
             try ManagedCredentialMaterial(configuration: $0, policyArchive: $1)
         }
         try binding?.check(checked)
+        guard (checked.scope == .applications) == !store.applications.isEmpty,
+              store.applications.count <= ManagedApplicationRule.maximumCount else { throw ManagedTransferError.capacity }
         _ = try await transaction.save(material, binding: binding.map { ($0.draft, $0.revision) })
     }
     public var runtimeAvailable: Bool { Bundle.main.object(forInfoDictionaryKey: "VPNPacketFlowRuntime") as? Bool == true }
@@ -299,6 +336,8 @@ public final class ManagedAppWorkflow {
         update()
     }
     public func lastFailure() async -> ManagedRunFailure? { await store.lastFailure() }
+    /// After a run for programs, and after one that this app did not see the end of.
+    public func releaseApplications() async throws { try await store.releaseApplications() }
     public func cancel() { transaction.cancel(); store.stopSubmitted() }
 }
 #endif

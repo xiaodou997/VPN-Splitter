@@ -133,11 +133,12 @@ struct ExternalPreviewApp: App {
                 }
                 if parts.stopping { return false }
             }
-            if let connection, connection.locked {
-                guard prefs?.confirmQuit(wireGuard: true, endsConnection: true) != false else { return false }
+            if let connection, connection.locked || connection.quitting {
+                guard connection.quitting || prefs?.confirmQuit(wireGuard: true, endsConnection: true) != false else { return false }
                 // The extension also removes the tunnel by itself once this app is gone.
-                connection.stop()
-                network?.cancel(); return true
+                // Selected programs are different: this app has to release them first.
+                let waits = connection.stop { NSApplication.shared.terminate(nil) }
+                network?.cancel(); return !waits
             }
             if managed?.submitted == true || managed?.working == true {
                 guard prefs?.confirmQuit(wireGuard: true) != false else { return false }
