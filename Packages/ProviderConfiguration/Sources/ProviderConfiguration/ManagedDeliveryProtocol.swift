@@ -228,7 +228,7 @@ struct ManagedPeerRequirement: Sendable {
         self.unifiedTrial = unifiedTrial
         let allowed = Set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-".utf8)
         guard [appID, providerID].allSatisfy({ !$0.isEmpty && $0.utf8.count <= 200 && $0.utf8.allSatisfy(allowed.contains) }),
-              providerID == appID + ".PacketTunnel", teamID.utf8.count == 10,
+              [".PacketTunnel", "Extension"].contains(where: { providerID == appID + $0 }), teamID.utf8.count == 10,
               teamID.utf8.allSatisfy({ (65...90).contains($0) || (48...57).contains($0) }) else {
             throw ManagedTransferError.invalidIdentity
         }

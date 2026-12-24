@@ -239,6 +239,66 @@ class ExternalFlowContracts(unittest.TestCase):
                     self.assertEqual(daemon['BundleProgram'], 'Contents/Library/LaunchServices/VPNRouteService')
                 self.assertNotIn('VPN_UNIFIED_HOST', graph)
 
+    def test_wireguard_is_an_explicit_second_provider_of_the_same_extension(self):
+        import importlib.util, json, tempfile, plistlib
+        spec = importlib.util.spec_from_file_location('flow_project', ROOT / 'tools/external/flow_project.py')
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        rights_key = 'com.apple.developer.networking.networkextension'
+        group_key = 'com.apple.security.application-groups'
+        for wireguard in [False, True]:
+            with self.subTest(wireguard=wireguard), tempfile.TemporaryDirectory(prefix='with space ') as directory:
+                run = Path(directory)
+                generator = module.load_generator(ROOT)
+                project = module.generate(ROOT, run, generator, applications=True, signed=True, wireguard=wireguard, team='ABCDE12345')
+                folder = project.parent
+                app, extension = [plistlib.loads((folder / (n + '-Info.plist')).read_bytes()) for n in ['app', 'extension']]
+                app_rights, extension_rights = [plistlib.loads((folder / (n + '.entitlements')).read_bytes()) for n in ['app', 'extension']]
+                objects = json.loads((folder / 'project-objects.json').read_text())['objects']
+                get = lambda label: objects[generator.ident(label)]
+                sources = {Path(objects[objects[key]['fileRef']]['path']).name for key in get('tunnel.sources')['files']}
+                products = [objects[key]['productName'] for key in get('tunnel.target')['packageProductDependencies']]
+                settings = get('tunnel.DeveloperID')['buildSettings']
+                classes = extension['NetworkExtension']['NEProviderClasses']
+                self.assertEqual(len(products), len(set(products)))
+                self.assertIn('com.apple.networkextension.app-proxy', classes)
+                if not wireguard:
+                    self.assertEqual(sources, {'main.swift'})
+                    self.assertEqual(list(classes), ['com.apple.networkextension.app-proxy'])
+                    self.assertNotIn('NEMachServiceName', extension['NetworkExtension'])
+                    self.assertNotIn('OTHER_LDFLAGS', settings)
+                    for info, rights in [(app, app_rights), (extension, extension_rights)]:
+                        self.assertNotIn('VPNPacketFlowRuntime', info)
+                        self.assertEqual(rights[rights_key], ['app-proxy-provider-systemextension'])
+                        self.assertNotIn(group_key, rights)
+                        self.assertNotIn('com.apple.security.network.server', rights)
+                    continue
+                group = 'ABCDE12345.' + module.APP_ID + '.managed'
+                self.assertEqual(classes['com.apple.networkextension.packet-tunnel'], 'ExternalFlowProbe.PacketTunnelProvider')
+                self.assertEqual(settings['PRODUCT_MODULE_NAME'], 'ExternalFlowProbe')
+                self.assertEqual(extension['NetworkExtension']['NEMachServiceName'], group + '.credentials')
+                self.assertTrue({'main.swift', 'PacketTunnelProvider.swift', 'ManagedPacketFlowSession.swift'} <= sources)
+                self.assertTrue({'ExternalFlowProvider', 'ProviderConfiguration', 'WireGuardKit', 'ManagedSettingsApple'} <= set(products))
+                self.assertIn(str(run.resolve() / 'lib/libwg-go.a'), settings['OTHER_LDFLAGS'])
+                self.assertIn('VPNSPLITTER_PACKET_FLOW_RUNTIME', settings['SWIFT_ACTIVE_COMPILATION_CONDITIONS'])
+                for info, rights in [(app, app_rights), (extension, extension_rights)]:
+                    self.assertTrue(info['VPNPacketFlowRuntime'])
+                    self.assertEqual(info['VPNManagedAppIdentifier'], module.APP_ID)
+                    self.assertEqual(info['VPNManagedProviderIdentifier'], module.EXTENSION_ID)
+                    self.assertEqual(info['VPNManagedMachService'], group + '.credentials')
+                    self.assertEqual(rights[rights_key], ['app-proxy-provider-systemextension', 'packet-tunnel-provider-systemextension'])
+                    self.assertEqual(rights[group_key], [group])
+                # Binding the local UDP port needs this in the sandbox; the app is not sandboxed.
+                self.assertIs(extension_rights['com.apple.security.network.server'], True)
+                self.assertNotIn('com.apple.security.network.server', app_rights)
+        with tempfile.TemporaryDirectory() as directory, self.assertRaises(ValueError):
+            module.generate(ROOT, Path(directory), wireguard=True)
+        spec = importlib.util.spec_from_file_location('flow_build', ROOT / 'tools/external/flow-build.py')
+        build = importlib.util.module_from_spec(spec); spec.loader.exec_module(build)
+        self.assertTrue(build.parse_args(['--applications', '--wireguard', '--fetch']).wireguard)
+        for wrong in [['--wireguard'], ['--applications', '--fetch']]:
+            with self.assertRaises(SystemExit): build.parse_args(wrong)
+
     def test_an_updated_app_replaces_the_running_service_before_a_session(self):
         ui = ROOT / 'Packages/ExternalCore/Sources/ExternalPreview'
         session = (ui / 'RouteSession.swift').read_text()

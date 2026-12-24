@@ -11,15 +11,34 @@ def load_generator(root: Path):
     module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
     return module
 
+APP_ID = "io.github.xiaodou997.VPNSplitter.FlowProbe"
+EXTENSION_ID = APP_ID + "Extension"
+PROXY = "app-proxy-provider-systemextension"
+TUNNEL = "packet-tunnel-provider-systemextension"
+TUNNEL_SOURCES = ("apps/macos/PacketTunnel/PacketTunnelProvider.swift",
+                  "integrations/wireguard/ManagedWireGuardNativeInput.swift",
+                  "integrations/wireguard/ManagedUnderlayMonitor.swift",
+                  "integrations/wireguard/ManagedPacketFlowSession.swift")
+
+def network_extensions(wireguard):
+    return [PROXY, TUNNEL] if wireguard else [PROXY]
+
+def tunnel_group(team):
+    """macOS groups with the team prefix need no entry in the provisioning profile."""
+    return (team or "UNSIGNED") + "." + APP_ID + ".managed"
+
 ROUTE_SERVICE = "io.github.xiaodou997.VPNSplitter.RouteService"
 
 def service_plist():
     return {"Label": ROUTE_SERVICE, "BundleProgram": "Contents/Library/LaunchServices/VPNRouteService",
             "MachServices": {ROUTE_SERVICE: True}, "RunAtLoad": False, "KeepAlive": False,
             "ProcessType": "Interactive", "ExitTimeOut": 180, "AssociatedBundleIdentifiers":
-                ["io.github.xiaodou997.VPNSplitter.FlowProbe"]}
+                [APP_ID]}
 
-def generate(root: Path, run: Path, generator=None, *, applications=False, signed=False) -> Path:
+def generate(root: Path, run: Path, generator=None, *, applications=False, signed=False,
+             wireguard=False, team=None) -> Path:
+    if wireguard and not applications:
+        raise ValueError("E_FLOW_WIREGUARD_NEEDS_APPLICATIONS")
     root = root.resolve(); run = run.resolve(); gen = generator or load_generator(root)
     project = copy.deepcopy(gen.build_project()); objects = project["objects"]
     folder = run / "flow-project"; folder.mkdir(mode=0o700)
@@ -66,17 +85,30 @@ def generate(root: Path, run: Path, generator=None, *, applications=False, signe
         app_info["CFBundleShortVersionString"] = "1.0.0"
         ext_info["CFBundleShortVersionString"] = "1.0.0"
         ext_info["CFBundleDisplayName"] = "VPN Splitter · 应用代理"
+    if wireguard:
+        group = tunnel_group(team)
+        for info in (app_info, ext_info):
+            info.update(VPNPacketFlowRuntime=True, VPNManagedAppIdentifier=APP_ID,
+                        VPNManagedProviderIdentifier=EXTENSION_ID, VPNManagedTeamIdentifier=team or "",
+                        VPNManagedAppGroup=group, VPNManagedMachService=group + ".credentials")
+            info["NSSystemExtensionUsageDescription"] = "识别所选应用的新连接，并建立你导入的 WireGuard 连接。"
+        # One system extension holds both providers; the system runs them in one process.
+        ext_info["NetworkExtension"]["NEProviderClasses"]["com.apple.networkextension.packet-tunnel"] = \
+            "ExternalFlowProbe.PacketTunnelProvider"
+        ext_info["NetworkExtension"]["NEMachServiceName"] = group + ".credentials"
     app_plist = folder / "app-Info.plist"; app_plist.write_bytes(plistlib.dumps(app_info))
     ext_plist = folder / "extension-Info.plist"; ext_plist.write_bytes(plistlib.dumps(ext_info))
-    app_ent = folder / "app.entitlements"; app_ent.write_bytes(plistlib.dumps({
-        "com.apple.developer.networking.networkextension": ["app-proxy-provider-systemextension"],
-        "com.apple.developer.system-extension.install": True
-    }))
-    ext_ent = folder / "extension.entitlements"; ext_ent.write_bytes(plistlib.dumps({
-        "com.apple.developer.networking.networkextension": ["app-proxy-provider-systemextension"],
-        "com.apple.security.app-sandbox": True,
-        "com.apple.security.network.client": True
-    }))
+    app_rights = {"com.apple.developer.networking.networkextension": network_extensions(wireguard),
+                  "com.apple.developer.system-extension.install": True}
+    ext_rights = {"com.apple.developer.networking.networkextension": network_extensions(wireguard),
+                  "com.apple.security.app-sandbox": True, "com.apple.security.network.client": True}
+    if wireguard:
+        for rights in (app_rights, ext_rights):
+            rights["com.apple.security.application-groups"] = [group]
+        # WireGuard binds a local UDP port, which the sandbox counts as a server.
+        ext_rights["com.apple.security.network.server"] = True
+    app_ent = folder / "app.entitlements"; app_ent.write_bytes(plistlib.dumps(app_rights))
+    ext_ent = folder / "extension.entitlements"; ext_ent.write_bytes(plistlib.dumps(ext_rights))
 
     # Remove original WG/ProviderConfiguration package graph and source files.
     objects[gen.ident("project")]["packageReferences"] = []
@@ -109,8 +141,11 @@ def generate(root: Path, run: Path, generator=None, *, applications=False, signe
                     path=str(root / "assets/branding/mascot-owl.webp"), sourceTree="<absolute>")
         objects[gen.ident("root")]["children"].append(brand)
         objects[gen.ident("app.resources")]["files"].append(add("owl.build", isa="PBXBuildFile", fileRef=brand))
-    for role, sources in (("app", app_sources), ("tunnel", [base / "main.swift"])):
+    tunnel_sources = [base / "main.swift"]
+    if wireguard: tunnel_sources += [root / name for name in TUNNEL_SOURCES]
+    for role, sources in (("app", app_sources), ("tunnel", tunnel_sources)):
         for source in sources:
+            if source.is_symlink() or not source.is_file(): raise ValueError("E_FLOW_SOURCE")
             source_name = source.name
             ref = add(role + "." + source_name + ".source", isa="PBXFileReference",
                       lastKnownFileType="sourcecode.swift", path=str(source), sourceTree="<absolute>")
@@ -155,15 +190,31 @@ def generate(root: Path, run: Path, generator=None, *, applications=False, signe
         objects[gen.ident("app.target")]["packageProductDependencies"].append(package_dep)
         objects[gen.ident("app.frameworks")]["files"].append(package_link)
 
+    if wireguard:
+        for name, path, products in [
+                ("PolicyCore", None, ["PolicyCore"]), ("ProviderConfiguration", None, ["ProviderConfiguration"]),
+                ("ProviderSession", root / "Packages/ProviderSession", ["ProviderSession"]),
+                ("ManagedSettings", root / "Packages/ManagedSettings", ["ManagedSettings", "ManagedSettingsApple"]),
+                ("WireGuardKit", run / "wireguard-apple", ["WireGuardKit"])]:
+            package_ref = ident(name + ".package")
+            if path is not None:
+                package_ref = add(name + ".package", isa="XCLocalSwiftPackageReference", relativePath=os.path.relpath(path, folder))
+                objects[gen.ident("project")]["packageReferences"].append(package_ref)
+            for product in products:
+                dep = add("tunnel." + product + ".dep", isa="XCSwiftPackageProductDependency", package=package_ref, productName=product)
+                objects[gen.ident("tunnel.target")]["packageProductDependencies"].append(dep)
+                objects[gen.ident("tunnel.frameworks")]["files"].append(
+                    add("tunnel." + product + ".link", isa="PBXBuildFile", productRef=dep))
+
     app_product = objects[gen.ident("app.product")]
     app_product["path"] = "VPN-Splitter-FlowProbe.app"
     ext_product = objects[gen.ident("tunnel.product")]
-    ext_product["path"] = "io.github.xiaodou997.VPNSplitter.FlowProbeExtension.systemextension"
+    ext_product["path"] = EXTENSION_ID + ".systemextension"
 
     for name in ("Debug", "Release", "DeveloperID"):
         app = objects[gen.ident("app." + name)]["buildSettings"]
         app.update({
-            "PRODUCT_BUNDLE_IDENTIFIER": "io.github.xiaodou997.VPNSplitter.FlowProbe",
+            "PRODUCT_BUNDLE_IDENTIFIER": APP_ID,
             "PRODUCT_NAME": "VPN-Splitter-FlowProbe", "PRODUCT_MODULE_NAME": "ExternalFlowProbeApp",
             "EXECUTABLE_NAME": "VPN-Splitter-FlowProbe", "INFOPLIST_FILE": str(app_plist),
             "CODE_SIGN_ENTITLEMENTS": str(app_ent), "CODE_SIGN_INJECT_BASE_ENTITLEMENTS": "NO",
@@ -182,13 +233,18 @@ def generate(root: Path, run: Path, generator=None, *, applications=False, signe
             })
         ext = objects[gen.ident("tunnel." + name)]["buildSettings"]
         ext.update({
-            "PRODUCT_BUNDLE_IDENTIFIER": "io.github.xiaodou997.VPNSplitter.FlowProbeExtension",
-            "PRODUCT_NAME": "io.github.xiaodou997.VPNSplitter.FlowProbeExtension",
+            "PRODUCT_BUNDLE_IDENTIFIER": EXTENSION_ID,
+            "PRODUCT_NAME": EXTENSION_ID,
             "PRODUCT_MODULE_NAME": "ExternalFlowProbe", "EXECUTABLE_NAME": "ExternalFlowProbe",
             "INFOPLIST_FILE": str(ext_plist), "CODE_SIGN_ENTITLEMENTS": str(ext_ent),
             "CODE_SIGN_INJECT_BASE_ENTITLEMENTS": "NO", "ENABLE_APP_SANDBOX": "YES",
             "WRAPPER_EXTENSION": "systemextension", "SKIP_INSTALL": "YES"
         })
+        if wireguard:
+            ext["SWIFT_ACTIVE_COMPILATION_CONDITIONS"] = ["$(inherited)", "VPNSPLITTER_PACKET_FLOW_RUNTIME"]
+            ext["OTHER_LDFLAGS"] = ["$(inherited)", "-L" + str(run / "lib"), "-force_load", str(run / "lib/libwg-go.a"),
+                                    "-lresolv", "-framework", "Security", "-framework", "CoreFoundation",
+                                    "-framework", "SystemConfiguration"]
         if name == "DeveloperID":
             ext.update({
                 "CODE_SIGN_STYLE": "Manual",

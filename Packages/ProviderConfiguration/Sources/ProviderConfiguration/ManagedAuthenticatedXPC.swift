@@ -193,13 +193,7 @@ public final class ManagedExtensionRuntime {
         let listener = ManagedXPCListener(identity: identity, broker: runtime.broker)
         runtime.listener = listener
         shared = runtime
-        listener.start()
-        Task { @MainActor [weak runtime] in
-            while let runtime {
-                runtime.broker.purge()
-                try? await Task.sleep(nanoseconds: 1_000_000_000)
-            }
-        }
+        listener.start() // Every accepted connection ends its own unused material after 15 seconds.
     }
     public func consume(_ launch: CheckedManagedLaunch, ownerUID: UInt32) throws -> ManagedReceivedConfiguration {
         let received = try broker.consume(launch, ownerUID: ownerUID)

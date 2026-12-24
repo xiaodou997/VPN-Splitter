@@ -339,6 +339,10 @@ final class ManagedSelectionDeliveryTests: XCTestCase {
         for team in ["", "ABCDEFGHI\" or true", "$(TEAM_ID)", "abcdefghij"] {
             rejects(.invalidIdentity) { _ = try ManagedPeerRequirement(appID: "test.app", providerID: "test.app.PacketTunnel", teamID: team) }
         }
-        rejects(.invalidIdentity) { _ = try ManagedPeerRequirement(appID: "test.app", providerID: "other.app", teamID: "ABCDEFGHIJ") }
+        for provider in ["other.app", "test.app", "test.app2Extension", "test.app.Extension.PacketTunnel"] {
+            rejects(.invalidIdentity) { _ = try ManagedPeerRequirement(appID: "test.app", providerID: provider, teamID: "ABCDEFGHIJ") }
+        }
+        // The shipped app keeps its one extension, whose name predates WireGuard.
+        XCTAssertNoThrow(try ManagedPeerRequirement(appID: "test.app", providerID: "test.appExtension", teamID: "ABCDEFGHIJ"))
     }
 }
