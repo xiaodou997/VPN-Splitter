@@ -24,9 +24,9 @@ private func snapshot(rows: Set<ExternalRoute>? = nil, dns: String = "10.8.0.53"
         physicalPaths: [.init(service: "service-a", interface: "en7", gateway: IPv4Address(gateway), networks: [IPv4CIDR("192.0.2.0/24")])],
         routes: routes, observedDNSServers: [IPv4Address(dns)])
 }
-private func row(_ route: ExternalLeaseRoute, scoped: Bool = false) -> ExternalRoute {
+private func row(_ route: ExternalLeaseRoute, scoped: Bool? = nil) -> ExternalRoute {
     .init(destination: route.destination, gateway: route.gateway.description, interface: route.interface,
-          flags: scoped ? "UGHS2I" : (route.destination.prefixLength == 32 ? "UGHS2" : "UGS2"))
+          flags: scoped ?? route.scoped ? "UGHS2I" : (route.destination.prefixLength == 32 ? "UGHS2" : "UGS2"))
 }
 private func plan(_ rules: String = "198.51.100.4", baseline: ExternalObservation? = nil) throws -> ExternalLeasePlan {
     try .prepare(rules: rules, observation: baseline ?? snapshot(), uptime: 101, clock: 10)
@@ -60,13 +60,13 @@ private final class Driver: ExternalRouteOperating {
     func owns(_ token: UInt64) -> Bool { live.contains(token) }
     func add(_ route: ExternalLeaseRoute) -> ExternalAddResult {
         adds.append(route)
-        if rejectAt == adds.count { rows.insert(row(route)); return .rejected } // Foreign EEXIST, never owned.
+        if rejectAt == adds.count { rows.insert(row(route, scoped: false)); return .rejected } // Foreign EEXIST, never owned.
         if unknownAt == adds.count {
             if unknownCreates { rows.insert(row(route)) }
             return .uncertain
         }
         let token = next; next += 1; receipts[token] = route; live.insert(token)
-        if !omitAddRow { rows.insert(row(route, scoped: scopedTrial)) }
+        if !omitAddRow { rows.insert(row(route)) }
         afterAdd?()
         return .acknowledged(token)
     }
@@ -74,7 +74,7 @@ private final class Driver: ExternalRouteOperating {
         removes.append(token)
         guard !removeRefused, live.contains(token), let route = receipts[token] else { return .refused }
         live.remove(token)
-        if !removeRetainsRow { rows.remove(row(route, scoped: scopedTrial)) }
+        if !removeRetainsRow { rows.remove(row(route)) }
         afterRemove?()
         return .acknowledged
     }
@@ -220,8 +220,8 @@ final class ExternalLeaseTests: XCTestCase {
         t.start(consent: true)
         let route = try XCTUnwrap(d.adds.first)
         XCTAssertThrowsError(try ExternalLeasePlan.interfaceTrial(observation: d.observe(), uptime: 101, clock: 10))
-        d.rows.remove(row(route, scoped: true))
-        d.rows.insert(row(route))
+        d.rows.remove(row(route))
+        d.rows.insert(row(route, scoped: false))
         t.stop()
         XCTAssertTrue(d.removes.isEmpty)
         XCTAssertEqual(t.state, .recoveryRequired)
@@ -656,7 +656,7 @@ final class ExternalLeaseBatchTests: XCTestCase {
 
     func testMissingReadbackOfOneMemberUndoesTheOthers() throws {
         let d = try Driver(), j = Journal(), t = try application(d, j)
-        d.afterAdd = { if d.adds.count == 9 { d.rows.remove(row(d.adds[5], scoped: true)) } }
+        d.afterAdd = { if d.adds.count == 9 { d.rows.remove(row(d.adds[5])) } }
         XCTAssertThrowsError(try t.requireHosts(hosts(0..<8)))
         XCTAssertEqual(t.failure, .readbackFailed)
         XCTAssertEqual(d.removes.count, 8)
@@ -729,16 +729,218 @@ final class ExternalLeaseBatchTests: XCTestCase {
     }
 }
 
-final class ExternalLeaseRefreshTests: XCTestCase {
-    private func segmentedSnapshot() throws -> ExternalObservation {
-        var rows = try snapshot().routes.filter { $0.destination.prefixLength != 1 }
-        for length in 1...8 {
-            let cidr = try IPv4CIDR(address: IPv4Address(rawValue: 1 << (32 - length)), prefixLength: length)
-            rows.insert(.init(destination: cidr, gateway: "10.8.0.2", interface: "utun42", flags: "UGSc"))
-        }
-        return try snapshot(rows: rows)
+private func segmentedSnapshot() throws -> ExternalObservation {
+    var rows = try snapshot().routes.filter { $0.destination.prefixLength != 1 }
+    for length in 1...8 {
+        let cidr = try IPv4CIDR(address: IPv4Address(rawValue: 1 << (32 - length)), prefixLength: length)
+        rows.insert(.init(destination: cidr, gateway: "10.8.0.2", interface: "utun42", flags: "UGSc"))
+    }
+    return try snapshot(rows: rows)
+}
+/// ADR-EX-RULE-03: applications and sites in one session, each kind with its own room.
+final class ExternalLeaseSessionTests: XCTestCase {
+    private let anchor = ExternalLeaseTransaction.anchor
+    private func host(_ text: String) throws -> UInt32 { try IPv4Address(text).rawValue }
+    private func list(_ texts: String...) throws -> Set<IPv4CIDR> { try Set(texts.map { try IPv4CIDR($0) }) }
+    private func open(_ d: Driver, _ j: Journal, _ clock: Clock = Clock(),
+                      on baseline: ExternalObservation? = nil) throws -> ExternalLeaseTransaction {
+        d.applicationScope = true
+        d.scopedTrial = true
+        let p = try ExternalLeasePlan.session(observation: baseline ?? snapshot(), uptime: 101, clock: 10)
+        let t = session(p, d, j, clock)
+        t.start(consent: true)
+        XCTAssertEqual(t.state, .active)
+        XCTAssertEqual(j.began, 0) // Nothing to recover, so no marker yet.
+        XCTAssertTrue(d.adds.isEmpty)
+        return t
+    }
+    private func held(_ t: ExternalLeaseTransaction, _ d: Driver) throws -> [String: Bool] {
+        let added = d.rows.subtracting(try snapshot().routes)
+        XCTAssertEqual(added.count, t.ownedCount)
+        return Dictionary(uniqueKeysWithValues: added.map { ($0.destination.description, $0.scoped) })
     }
 
+    func testSitesAloneUseOrdinaryRowsAndTheMarkerFollowsThem() throws {
+        let d = try Driver(), j = Journal(), clock = Clock(), t = try open(d, j, clock)
+        try t.hold(hosts: [], sites: list("8.8.8.0/24", "9.9.9.9/32"))
+        XCTAssertEqual(try held(t, d), ["8.8.8.0/24": false, "9.9.9.9/32": false])
+        XCTAssertEqual(j.began, 1)
+        clock.now += 7200 // No timer ends a session that is still wanted.
+        t.poll()
+        XCTAssertEqual(t.state, .active)
+        try t.hold(hosts: [], sites: [])
+        XCTAssertEqual(t.state, .active)
+        XCTAssertEqual(try held(t, d), [:])
+        XCTAssertEqual(j.finished, 1)
+        try t.hold(hosts: [], sites: list("9.9.9.9/32"))
+        XCTAssertEqual(j.began, 2)
+        t.stop()
+        XCTAssertEqual(t.state, .closed)
+        XCTAssertEqual(j.finished, 2)
+        XCTAssertEqual(t.postObservation, .unchanged)
+        XCTAssertEqual(d.rows, try snapshot().routes)
+    }
+
+    func testEitherPartLeavesWhileTheOtherStays() throws {
+        let d = try Driver(), j = Journal(), t = try open(d, j), flow = try host("8.8.4.4"), sites = try list("9.9.9.9/32")
+        try t.hold(hosts: [anchor], sites: [])
+        try t.hold(hosts: [anchor, flow], sites: sites)
+        XCTAssertEqual(try held(t, d), ["223.5.5.5/32": true, "8.8.4.4/32": true, "9.9.9.9/32": false])
+        let marker = try XCTUnwrap(j.amends.last)
+        XCTAssertEqual(Set(marker.filter(\.scoped).map(\.destination.description)), ["223.5.5.5/32", "8.8.4.4/32"])
+        try t.hold(hosts: [], sites: sites)
+        XCTAssertEqual(try held(t, d), ["9.9.9.9/32": false])
+        XCTAssertEqual(j.finished, 0)
+        try t.hold(hosts: [anchor], sites: sites)
+        try t.hold(hosts: [anchor], sites: [])
+        XCTAssertEqual(try held(t, d), ["223.5.5.5/32": true])
+        XCTAssertEqual(j.began, 1)
+        XCTAssertEqual(j.finished, 0)
+        try t.hold(hosts: [], sites: [])
+        XCTAssertEqual(j.finished, 1)
+        XCTAssertEqual(t.state, .active)
+    }
+
+    /// One key never has two rows: a site that covers a host takes its place.
+    func testASiteReplacesTheScopedRowsItCovers() throws {
+        let d = try Driver(), j = Journal(), t = try open(d, j), flow = try host("8.8.8.8")
+        try t.hold(hosts: [anchor], sites: [])
+        try t.hold(hosts: [anchor, flow], sites: [])
+        try t.hold(hosts: [anchor, flow], sites: list("8.8.8.8/32"))
+        XCTAssertEqual(try held(t, d), ["223.5.5.5/32": true, "8.8.8.8/32": false])
+        try t.hold(hosts: [anchor, flow], sites: list("8.8.8.0/24", "223.5.5.0/24"))
+        XCTAssertEqual(try held(t, d), ["223.5.5.0/24": false, "8.8.8.0/24": false])
+        XCTAssertEqual(t.hosts, [anchor, flow])
+        // A covered host needs no row of its own, so nothing is written for it.
+        let writes = d.adds.count
+        try t.hold(hosts: [anchor, flow, host("8.8.8.9")], sites: t.sites)
+        XCTAssertEqual(d.adds.count, writes)
+        try t.hold(hosts: t.hosts, sites: [])
+        XCTAssertEqual(try held(t, d), ["223.5.5.5/32": true, "8.8.8.8/32": true, "8.8.8.9/32": true])
+        XCTAssertEqual(t.state, .active)
+    }
+
+    func testChangedAnswersOnlyTouchTheAddressesThatChanged() throws {
+        let d = try Driver(), j = Journal(), t = try open(d, j)
+        try t.hold(hosts: [], sites: list("8.8.8.1/32", "8.8.8.2/32"))
+        try t.hold(hosts: [], sites: list("8.8.8.2/32", "8.8.8.3/32"))
+        XCTAssertEqual(d.adds.map(\.destination.description), ["8.8.8.1/32", "8.8.8.2/32", "8.8.8.3/32"])
+        XCTAssertEqual(d.removes, [1])
+        XCTAssertEqual(j.amends.last?.map(\.destination.description), ["8.8.8.2/32", "8.8.8.3/32"])
+        let reads = d.observeCount
+        try t.hold(hosts: [], sites: t.sites)
+        XCTAssertEqual(d.observeCount, reads)
+    }
+
+    func testARefusedSiteListChangesNothing() throws {
+        let vpn = ExternalRoute(destination: try IPv4CIDR("8.8.8.0/24"), gateway: "10.8.0.1", interface: "utun42", flags: "UGSc")
+        let direct = ExternalRoute(destination: try IPv4CIDR("7.7.7.0/24"), gateway: "192.0.2.1", interface: "en7", flags: "UGSc")
+        let baseline = try snapshot(rows: snapshot().routes.union([vpn, direct]))
+        let d = try Driver(baseline), j = Journal(), t = try open(d, j, on: baseline)
+        try t.hold(hosts: [anchor], sites: [])
+        try t.hold(hosts: [anchor], sites: list("9.9.9.9/32"))
+        let before = (rows: d.rows, adds: d.adds.count, amends: j.amends.count, sites: t.sites)
+        let many = try Set((UInt32(0)..<65).map { try IPv4CIDR(address: IPv4Address(rawValue: 0x05050500 + $0), prefixLength: 32) })
+        let refused = try [
+            many, list("5.5.4.0/23"), list("5.5.5.0/24", "5.5.5.5/32"), // too many, too wide, nested
+            list("192.0.2.77/32"), list("10.8.0.53/32"), list("198.18.0.9/32"), list("127.0.0.1/32"), // protected
+            list("8.8.8.0/24"), list("7.7.7.0/24"), list("9.9.9.9/32", "7.7.7.7/32") // somebody else's rows
+        ]
+        for sites in refused {
+            XCTAssertThrowsError(try t.hold(hosts: [anchor, host("6.6.6.6")], sites: sites)) {
+                XCTAssertEqual($0 as? ExternalLeaseFailure, .siteRejected)
+            }
+            XCTAssertEqual(t.state, .active)
+            XCTAssertNil(t.failure)
+            XCTAssertEqual(d.rows, before.rows)
+            XCTAssertEqual(d.adds.count, before.adds)
+            XCTAssertEqual(j.amends.count, before.amends)
+            XCTAssertEqual(t.sites, before.sites)
+            XCTAssertEqual(t.hosts, [anchor])
+        }
+        // A more specific target than the VPN's own network is fine.
+        try t.hold(hosts: [anchor], sites: list("8.8.8.8/32", "9.9.9.9/32"))
+        XCTAssertEqual(t.ownedCount, 3)
+        t.stop()
+        XCTAssertEqual(d.rows, baseline.routes)
+    }
+
+    func testEachKindHasItsOwnRoom() throws {
+        let d = try Driver(), j = Journal(), t = try open(d, j)
+        let hosts = Set((0..<47).map { 0x08080800 + UInt32($0) }).union([anchor])
+        let sites = try Set((UInt32(0)..<64).map { try IPv4CIDR(address: IPv4Address(rawValue: 0x09090900 + $0), prefixLength: 32) })
+        try t.hold(hosts: [anchor], sites: sites)
+        try t.hold(hosts: hosts, sites: sites)
+        XCTAssertEqual(t.ownedCount, 112)
+        XCTAssertEqual(j.amends.last?.count, 112)
+        XCTAssertThrowsError(try t.hold(hosts: hosts, sites: sites.union(list("9.9.10.1/32")))) {
+            XCTAssertEqual($0 as? ExternalLeaseFailure, .siteRejected)
+        }
+        XCTAssertEqual(t.state, .active)
+        XCTAssertThrowsError(try t.requireHosts([0x08080900]))
+        XCTAssertEqual(t.failure, .limit)
+        XCTAssertEqual(t.state, .closed)
+        XCTAssertEqual(d.rows, try snapshot().routes)
+        XCTAssertEqual(j.finished, 1)
+    }
+
+    func testAnyOtherFailureUndoesBothKinds() throws {
+        let changes: [(Driver, Journal, Clock) -> Void] = [
+            { d, _, _ in d.dns = "10.8.0.54" }, { d, _, _ in d.gateway = "192.0.2.2" }, { _, _, c in c.cancelled = true },
+            { d, _, _ in d.rejectAt = d.adds.count + 2 }, { d, _, _ in d.omitAddRow = true },
+            { _, j, _ in j.amendFails = true }, { d, _, _ in d.live.remove(1) }
+        ]
+        for (index, change) in changes.enumerated() {
+            let d = try Driver(), j = Journal(), clock = Clock(), t = try open(d, j, clock)
+            try t.hold(hosts: [anchor], sites: [])
+            try t.hold(hosts: [anchor], sites: list("9.9.9.9/32"))
+            change(d, j, clock)
+            XCTAssertThrowsError(try t.hold(hosts: [anchor, host("8.8.8.8")], sites: list("9.9.9.9/32", "9.9.9.10/32", "9.9.9.11/32"))) {
+                XCTAssertNotEqual($0 as? ExternalLeaseFailure, .siteRejected)
+            }
+            XCTAssertNotNil(t.failure, "change \(index)")
+            // An unprovable end keeps the marker; every other one leaves nothing.
+            let unproven = index >= 5
+            XCTAssertEqual(t.state, unproven ? .recoveryRequired : .closed, "change \(index)")
+            XCTAssertEqual(j.finished, unproven ? 0 : 1, "change \(index)")
+            XCTAssertThrowsError(try t.hold(hosts: [], sites: []))
+        }
+        let d = try Driver(), j = Journal(), t = try open(d, j)
+        j.beginFails = true
+        XCTAssertThrowsError(try t.hold(hosts: [], sites: list("9.9.9.9/32")))
+        XCTAssertTrue(d.adds.isEmpty)
+        XCTAssertEqual(t.state, .recoveryRequired)
+    }
+
+    func testSourceSelectionTellsBothKindsApart() throws {
+        let d = try Driver(), j = Journal(), t = try open(d, j)
+        let lan = try host("192.0.2.5"), vpn = try host("10.8.0.2"), site = try IPv4CIDR("9.9.9.0/24")
+        try t.confirmPaths { _, _ in nil } // Nothing held, nothing to ask.
+        try t.hold(hosts: [anchor], sites: [])
+        try t.hold(hosts: [anchor], sites: [site])
+        try t.confirmPaths { address, index in
+            if let index { XCTAssertEqual(index, 2) }
+            return index != nil || site.contains(address) ? lan : vpn
+        }
+        for wrong in [lan, vpn] {
+            XCTAssertThrowsError(try t.confirmPaths { _, _ in wrong })
+        }
+        XCTAssertThrowsError(try t.confirmPaths { _, _ in nil })
+    }
+
+    /// Many separate VPN routes: ordinary rows still work, bound connections do not.
+    func testSegmentedVPNTakesSitesButNoApplicationHosts() throws {
+        let baseline = try segmentedSnapshot()
+        let d = try Driver(baseline), j = Journal(), t = try open(d, j, on: baseline)
+        try t.hold(hosts: [], sites: list("8.8.8.0/24"))
+        XCTAssertEqual(t.ownedCount, 1)
+        XCTAssertThrowsError(try t.hold(hosts: [anchor], sites: t.sites))
+        XCTAssertEqual(t.state, .closed)
+        XCTAssertEqual(d.rows, baseline.routes)
+    }
+}
+
+final class ExternalLeaseRefreshTests: XCTestCase {
     func testSegmentedLeasePreservesStaticRouteRefreshesDNSAndRestoresBaseline() throws {
         let baseline = try segmentedSnapshot()
         let d = try Driver(baseline), j = Journal()
@@ -1152,6 +1354,33 @@ final class ExternalLeaseJournalTests: XCTestCase {
             try next.clearAuditedAbsence(routes: second, observation: snapshot(), uptime: 101)
         }
     }
+    /// ADR-EX-RULE-03: 48 hosts and 64 sites, with the longest texts they can have.
+    func testFullSessionMarkerFitsAndRecoveryKeepsTheScope() throws {
+        let routes = try (0..<112).map {
+            ExternalLeaseRoute(destination: try IPv4CIDR(address: IPv4Address(rawValue: 0xcbcbcb80 + UInt32($0)), prefixLength: 32),
+                               gateway: try IPv4Address("203.203.203.203"), interface: "interface-15ch", scoped: $0 < 48)
+        }
+        try temporary { dir in
+            do {
+                let j = try ExternalLeaseFileJournal(directory: dir, owner: getuid(), trial: true)
+                try j.begin(session: UUID(), routes: Array(routes.prefix(1)))
+                XCTAssertThrowsError(try j.amend(routes: routes + [try plan().additions[0]]))
+                try j.amend(routes: routes)
+                for event in ["willAdd", "addAcknowledged", "addReadback", "willRemove", "removeReadback"] {
+                    for index in routes.indices { try j.record(event, index: index) }
+                }
+            }
+            let next = try ExternalLeaseFileJournal(directory: dir, owner: getuid(), trial: true)
+            XCTAssertEqual(try next.auditCandidates(), routes)
+            let left = try snapshot(rows: snapshot().routes.union([row(routes[0])]))
+            XCTAssertThrowsError(try next.clearAuditedAbsence(routes: routes, observation: left, uptime: 101))
+            try next.clearAuditedAbsence(routes: routes, observation: snapshot(), uptime: 101)
+        }
+        // Ordinary rows read the same as before this field existed.
+        let old = try JSONEncoder().encode(routes[100])
+        XCTAssertFalse(String(decoding: old, as: UTF8.self).contains("scoped"))
+        XCTAssertEqual(try JSONDecoder().decode(ExternalLeaseRoute.self, from: old), routes[100])
+    }
     func testAmendWithoutSessionIsRejected() throws {
         try temporary { dir in
             let j = try ExternalLeaseFileJournal(directory: dir, owner: getuid())
@@ -1228,7 +1457,7 @@ final class ExternalLeaseJournalTests: XCTestCase {
         }
     }
     func testMalformedOrOversizedMarkerIsNotAdopted() throws {
-        for contents in [Data("{}\n".utf8), Data(repeating: 65, count: 16385)] {
+        for contents in [Data("{}\n".utf8), Data(repeating: 65, count: 32769)] {
             try temporary { dir in
                 do { let j = try ExternalLeaseFileJournal(directory: dir, owner: getuid()); try j.begin(session: UUID(), routes: plan().additions) }
                 let file = dir.appendingPathComponent("active"); try contents.write(to: file)

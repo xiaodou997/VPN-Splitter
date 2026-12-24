@@ -24,6 +24,9 @@ public final class ExternalLeaseFileJournal: ExternalLeaseJournaling {
     private var count = 0
     private var sessionID: UUID?
     private var auditedRoutes: [ExternalLeaseRoute]?
+    /// Room for a full session of 112 rows, and for its records after the last amend.
+    private static let headerLimit = 16_384
+    private static let fileLimit = 32_768
     private static let schema = "external-lease-intent-v1"
     private static let events: Set<String> = ["willAdd", "addAcknowledged", "addReadback", "willRemove", "removeReadback", "alreadyAbsent"]
     // Separate metadata-only trial namespace. The GUI can stat the known
@@ -59,7 +62,7 @@ public final class ExternalLeaseFileJournal: ExternalLeaseJournaling {
     }
     // Internal injection for temporary-file tests. Production paths are fixed above.
     init(directory: URL, owner: uid_t, trial: Bool = false) throws {
-        maximum = trial ? 48 : 8
+        maximum = trial ? ExternalLeaseTransaction.hostLimit + ExternalLeaseTransaction.siteLimit : 8
         let mode: mode_t = trial ? 0o711 : 0o700
         let made = directory.path.withCString { mkdir($0, mode) }
         guard made == 0 || errno == EEXIST else { throw ExternalLeaseFailure.journalFailed }
@@ -95,7 +98,7 @@ public final class ExternalLeaseFileJournal: ExternalLeaseJournaling {
             let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
             data = try encoder.encode(Header(schema: Self.schema, session: session, routes: routes)) + Data([10])
         } catch { throw ExternalLeaseFailure.journalFailed }
-        guard data.count <= 8192 else { throw ExternalLeaseFailure.journalFailed }
+        guard data.count <= Self.headerLimit else { throw ExternalLeaseFailure.journalFailed }
         let fd = openat(directoryFD, "active", O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
         guard fd >= 0 else { throw ExternalLeaseFailure.recoveryRequired }
         activeFD = fd; count = routes.count; sessionID = session
@@ -124,7 +127,7 @@ public final class ExternalLeaseFileJournal: ExternalLeaseJournaling {
             let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
             data = try encoder.encode(Header(schema: Self.schema, session: session, routes: routes)) + Data([10])
         } catch { throw ExternalLeaseFailure.journalFailed }
-        guard data.count <= 8192 else { throw ExternalLeaseFailure.journalFailed }
+        guard data.count <= Self.headerLimit else { throw ExternalLeaseFailure.journalFailed }
         _ = unlinkat(directoryFD, "active.amend", 0) // Stale temp from a crashed amend is ours.
         let fd = openat(directoryFD, "active.amend", O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
         guard fd >= 0 else { throw ExternalLeaseFailure.journalFailed }
@@ -169,8 +172,8 @@ public final class ExternalLeaseFileJournal: ExternalLeaseJournaling {
         }
         activeFD = fd
         var info = stat()
-        guard fstat(fd, &info) == 0, info.st_size > 0, info.st_size <= 16_384 else { throw ExternalLeaseFailure.journalFailed }
-        var bytes = [UInt8](repeating: 0, count: 16_385); var used = 0
+        guard fstat(fd, &info) == 0, info.st_size > 0, info.st_size <= Self.fileLimit else { throw ExternalLeaseFailure.journalFailed }
+        var bytes = [UInt8](repeating: 0, count: Self.fileLimit + 1); var used = 0
         while used < bytes.count {
             let n = bytes.withUnsafeMutableBytes { read(fd, $0.baseAddress!.advanced(by: used), $0.count - used) }
             if n == 0 { break }
@@ -178,7 +181,7 @@ public final class ExternalLeaseFileJournal: ExternalLeaseJournaling {
             guard n > 0 else { throw ExternalLeaseFailure.journalFailed }
             used += n
         }
-        guard used <= 16_384, let newline = bytes.prefix(used).firstIndex(of: 10), newline <= 8192 else {
+        guard used <= Self.fileLimit, let newline = bytes.prefix(used).firstIndex(of: 10), newline <= Self.headerLimit else {
             throw ExternalLeaseFailure.journalFailed
         }
         do {

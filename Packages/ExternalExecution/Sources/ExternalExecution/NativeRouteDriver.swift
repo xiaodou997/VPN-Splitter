@@ -60,7 +60,8 @@ public final class NativeExternalRouteDriver: ExternalRouteOperating {
         let vpn = tunnel.withCString { if_nametoindex($0) }
         guard physical > 0, physical <= UInt16.max, vpn > 0, vpn <= UInt16.max else { return nil }
         return er_spec(destination: route.destination.networkAddress.rawValue, gateway: route.gateway.rawValue,
-                           interface_index: UInt16(physical), tunnel_index: UInt16(vpn), prefix: UInt8(route.destination.prefixLength))
+                           interface_index: UInt16(physical), tunnel_index: UInt16(vpn), prefix: UInt8(route.destination.prefixLength),
+                           scoped: route.scoped ? 1 : 0)
     }
     public func add(_ route: ExternalLeaseRoute) -> ExternalAddResult {
         guard let spec = makeSpec(route) else { return .rejected }

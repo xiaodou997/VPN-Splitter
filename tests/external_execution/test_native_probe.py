@@ -62,6 +62,7 @@ public struct ExternalLeaseRoute {
     public let destination = IPv4CIDR()
     public let gateway = IPv4Address(rawValue: 0xc0000201)
     public let interface = "physical"
+    public let scoped = false
 }
 public enum ExternalAddResult { case acknowledged(UInt64), rejected, uncertain }
 public enum ExternalRemoveResult { case acknowledged, refused, uncertain }

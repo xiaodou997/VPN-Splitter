@@ -26,6 +26,8 @@
 #include <mach/mach_time.h>
 
 #define ER_LIMIT 8
+#define ER_SCOPED_LIMIT 48
+#define ER_SESSION_LIMIT 112 /* ER_SCOPED_LIMIT plus 64 ordinary routes */
 #define ER_BYTES 65536
 #define ER_EVENTS 1024
 struct er_owned { er_spec spec; int receipt; };
@@ -35,7 +37,7 @@ struct er_context {
     int writable, failed, scoped_trial;
     uint32_t mutation_attempts;
     er_diagnostic diagnostic, first_failure;
-    struct er_owned owned[48];
+    struct er_owned owned[ER_SESSION_LIMIT];
 };
 struct er_message {
     struct rt_msghdr header;
@@ -145,10 +147,10 @@ static int decode(const unsigned char *bytes, size_t length, struct er_message *
 static int same_key(const struct er_message *m, er_spec s) {
     return m->has_destination && m->destination == s.destination && m->prefix == s.prefix;
 }
-static int matches(const struct er_message *m, er_spec s, int scoped) {
+static int matches(const struct er_message *m, er_spec s) {
     const int required = RTF_UP | RTF_GATEWAY | RTF_STATIC | RTF_PROTO2;
     const int forbidden = RTF_REJECT | RTF_BLACKHOLE | RTF_LLINFO | RTF_WASCLONED | RTF_DYNAMIC | RTF_MODIFIED;
-    return !!(m->header.rtm_flags & RTF_IFSCOPE) == !!scoped &&
+    return !!(m->header.rtm_flags & RTF_IFSCOPE) == !!s.scoped &&
         same_key(m, s) && m->has_gateway && m->gateway == s.gateway && m->index == s.interface_index &&
         (m->header.rtm_flags & required) == required && !(m->header.rtm_flags & forbidden);
 }
@@ -267,10 +269,10 @@ static int request(er_context *c, int type, er_spec s, unsigned char *bytes, siz
         sa.sin_addr.s_addr = htonl(s.gateway); if (!append(bytes, length, &sa, sizeof(sa))) return 0;
         sa.sin_addr.s_addr = htonl(prefix_mask(s.prefix)); if (!append(bytes, length, &sa, sizeof(sa))) return 0;
     }
-    // Target/gateway preflight must use ordinary lookup. Only the dedicated
-    // trial socket can encode scoped mutations and its deletion readback.
-    if (c->scoped_trial && (type != RTM_GET || c->diagnostic.stage == ER_STAGE_REMOVE_GET)) {
-        if (!(c->scoped_trial == 2 ? application_target(s) : trial_target(s)) || !s.interface_index) return 0;
+    // Target/gateway preflight must use ordinary lookup. Only a socket opened for
+    // scoped keys can encode scoped mutations and their deletion readback.
+    if (s.scoped && (type != RTM_GET || c->diagnostic.stage == ER_STAGE_REMOVE_GET)) {
+        if (!c->scoped_trial || !(c->scoped_trial == 2 ? application_target(s) : trial_target(s)) || !s.interface_index) return 0;
         h.rtm_flags |= RTF_IFSCOPE;
         h.rtm_index = s.interface_index;
     }
@@ -409,15 +411,21 @@ er_result er_add(er_context *c, er_spec s) {
     if (!c) return result(1, 0);
     if (!c->writable) { diagnose(c, ER_REASON_READ_ONLY, 0, 0); return result(3, 0); }
     if (!spec_valid(s) || c->poisoned) return result(1, 0);
-    if (c->scoped_trial == 2 && !application_target(s)) return result(1, 0);
-    if (c->scoped_trial == 1 && (!trial_target(s) || c->used)) return result(1, 0);
-    int slot = c->used;
+    if (s.scoped > 1 || (s.scoped && !c->scoped_trial)) return result(1, 0);
+    if (c->scoped_trial == 2 && s.scoped && !application_target(s)) return result(1, 0);
+    if (c->scoped_trial == 1 && (!s.scoped || !trial_target(s) || c->used)) return result(1, 0);
+    int slot = c->used, same = 0;
     for (int i = 0; i < c->used; ++i) {
         const er_spec old = c->owned[i].spec;
+        /* Notifications of one key revoke the receipt of the other scope too, so
+         * this context never holds both. */
         if (old.destination == s.destination && old.prefix == s.prefix) return result(1, 0);
         if (!old.prefix) slot = i;
+        else if (old.scoped == s.scoped) ++same;
     }
-    if (slot >= (c->scoped_trial == 2 ? 48 : ER_LIMIT)) return result(1, 0);
+    if (c->scoped_trial == 2) {
+        if (slot >= ER_SESSION_LIMIT || same >= (s.scoped ? ER_SCOPED_LIMIT : ER_SESSION_LIMIT - ER_SCOPED_LIMIT)) return result(1, 0);
+    } else if (slot >= ER_LIMIT) return result(1, 0);
     // A failed GET is uncertain observation, NOT an uncertain ADD.
     if (preflight(c, s)) return result(3, 0);
     struct er_message m;
@@ -428,7 +436,7 @@ er_result er_add(er_context *c, er_spec s) {
     if (slot == c->used) ++c->used;
     c->owned[slot] = (struct er_owned){s, c->sequence + 1};
     int r = exchange(c, RTM_ADD, s, &m);
-    if (r || !c->owned[slot].receipt || !matches(&m, s, c->scoped_trial)) {
+    if (r || !c->owned[slot].receipt || !matches(&m, s)) {
         if (!r) diagnose(c, ER_REASON_OWNERSHIP, 0, 0);
         c->owned[slot].receipt = 0;
         if (c->mutation_attempts == before) return result(3, 0);
@@ -445,13 +453,13 @@ er_result er_remove(er_context *c, uint64_t token) {
     if (slot < 0) return result(1, 0);
     er_spec s = c->owned[slot].spec; struct er_message m;
     int r = exchange(c, RTM_GET, s, &m);
-    if (r || !matches(&m, s, c->scoped_trial) || !er_drain(c) || !er_owns(c, token)) return result(r == 2 ? 2 : 1, 0);
+    if (r || !matches(&m, s) || !er_drain(c) || !er_owns(c, token)) return result(r == 2 ? 2 : 1, 0);
     /* No BSD CAS is available: the foreground trial requires a cooperative,
        controlled environment. A concurrent privileged replacement can still race. */
     begin_stage(c, ER_STAGE_DELETE);
     r = exchange(c, RTM_DELETE, s, &m);
     if (r == 0 && (!er_owns(c, token) ||
-                   (c->scoped_trial && !(m.header.rtm_flags & RTF_IFSCOPE)))) r = 2;
+                   (s.scoped && !(m.header.rtm_flags & RTF_IFSCOPE)))) r = 2;
     if (r == 0) c->owned[slot].spec = (er_spec){0};
     c->owned[slot].receipt = 0; /* No retry or second delete with this receipt. */
     return result(r, 0);

@@ -42,7 +42,7 @@ enum ApplicationScopeHost {
                 print("state=\(session.state.rawValue) snapshot=\(session.postObservation.rawValue)")
                 if let failure = session.failure { print("failure=\(failure.rawValue)") }
             }
-            try session.confirmApplicationPaths()
+            try session.confirmPaths()
             try channel.acknowledge(first)
             var sequence: UInt64 = 1
             var lastPoll = ContinuousClock.now
@@ -68,7 +68,7 @@ enum ApplicationScopeHost {
                 }
                 if !request.addresses.isEmpty {
                     try session.requireHosts(request.addresses)
-                    try session.confirmApplicationPaths()
+                    try session.confirmPaths()
                 }
                 try channel.acknowledge(request)
             }

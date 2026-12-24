@@ -17,8 +17,8 @@ static int radix_replies, scope_mode, drop_scope;
 static int socket_protocol, filtered_messages;
 static void (*notification_hook)(int type, int sequence, pid_t pid);
 static uint64_t clock_ns;
-static er_spec table[8]; static int table_count;
-static er_spec specimen(void) { return (er_spec){0xc6336404u, 0xc0000201u, 2, 9, 32}; }
+static er_spec table[ER_SESSION_LIMIT]; static int table_count;
+static er_spec specimen(void) { return (er_spec){0xc6336404u, 0xc0000201u, 2, 9, 32, 0}; }
 static void reset(void) {
     head = tail = add_calls = delete_calls = fail_add = suppress_reply = wrong_seq = wrong_type = wrong_index = 0;
     inject_after_get = table_count = sockets = closes = 0; root = 1; clock_ns = 1000000000ull;
@@ -85,6 +85,7 @@ static void enqueue(er_spec spec, int type, int sequence, pid_t pid, int error, 
     if (socket_protocol && socket_protocol != dispatch) { filtered_messages++; return; }
     assert(tail < 32);
     er_context dummy; memset(&dummy, 0, sizeof(dummy)); dummy.pid = pid;
+    const int scoped = spec.scoped; spec.scoped = 0; // The builder only frames this synthetic reply.
     size_t length;
     if (radix_replies) {
         length = mask_wire(messages[tail].bytes, spec, type, sequence, pid, error, flags, 0xff, 1);
@@ -92,7 +93,8 @@ static void enqueue(er_spec spec, int type, int sequence, pid_t pid, int error, 
     struct rt_msghdr h; memcpy(&h, messages[tail].bytes, sizeof(h));
     h.rtm_type = (uint8_t)type; h.rtm_seq = sequence; h.rtm_pid = pid; h.rtm_errno = error;
     if (flags >= 0) h.rtm_flags = flags;
-    if (scope_mode && spec.prefix == 32 && (spec.destination == 0x01010101u || spec.destination == 0xdf050505u || spec.destination == 0x08080808u) && type != drop_scope)
+    if (scope_mode == 2 && scoped && flags < 0) h.rtm_flags |= RTF_IFSCOPE;
+    if (scope_mode == 1 && spec.prefix == 32 && (spec.destination == 0x01010101u || spec.destination == 0xdf050505u || spec.destination == 0x08080808u) && type != drop_scope)
         h.rtm_flags |= RTF_IFSCOPE;
     memcpy(messages[tail].bytes, &h, sizeof(h)); messages[tail].length = length; messages[tail].truncated = 0; tail++;
 }
@@ -105,7 +107,7 @@ ssize_t fake_write(int fd, const void *bytes, size_t n) {
         struct sockaddr_in dst; memcpy(&dst, (const unsigned char *)bytes + sizeof(h), sizeof(dst));
         req.destination = ntohl(dst.sin_addr.s_addr);
     } else { assert(decode(bytes, n, &req)); }
-    if (scope_mode) {
+    if (scope_mode == 1) {
         int readback = 0;
         for (int i = 0; i < table_count; ++i) readback |= table[i].destination == req.destination;
         if (h.rtm_type != RTM_GET || readback) {
@@ -122,6 +124,8 @@ ssize_t fake_write(int fd, const void *bytes, size_t n) {
         }
         er_spec s = specimen(); int found = 0;
         for (int i = 0; i < table_count; ++i) {
+            // Two scopes are two keys. An ordinary lookup never returns a scoped row.
+            if (scope_mode == 2 && table[i].scoped != !!(h.rtm_flags & RTF_IFSCOPE)) continue;
             if ((req.destination & prefix_mask(table[i].prefix)) == table[i].destination) { s = table[i]; found = 1; break; }
         }
         int flags = -1;
@@ -149,7 +153,8 @@ ssize_t fake_write(int fd, const void *bytes, size_t n) {
         }
         return (ssize_t)n;
     }
-    er_spec s = {req.destination, req.gateway, (uint16_t)req.index, 9, (uint8_t)req.prefix};
+    er_spec s = {req.destination, req.gateway, (uint16_t)req.index, 9, (uint8_t)req.prefix,
+                 !!(h.rtm_flags & RTF_IFSCOPE)};
     if (h.rtm_type == RTM_ADD) {
         add_calls++;
         if (!fail_add) table[table_count++] = s;
@@ -161,7 +166,8 @@ ssize_t fake_write(int fd, const void *bytes, size_t n) {
         return (ssize_t)n;
     }
     assert(h.rtm_type == RTM_DELETE); delete_calls++;
-    for (int i = 0; i < table_count; ++i) if (table[i].destination == s.destination && table[i].prefix == s.prefix) {
+    for (int i = 0; i < table_count; ++i) if (table[i].destination == s.destination && table[i].prefix == s.prefix &&
+            (scope_mode != 2 || table[i].scoped == s.scoped)) {
         table[i] = table[--table_count]; break;
     }
     if (!suppress_delete) enqueue(s, RTM_DELETE, h.rtm_seq, h.rtm_pid, 0, -1);
@@ -333,6 +339,57 @@ static void refresh_cycles(void) {
     assert(er_add(c, specimen()).status != 0 && !add_calls);
     er_close(c);
 }
+/* ADR-EX-RULE-03: one session holds scoped hosts for applications and ordinary
+ * rows for websites, with separate limits and never two scopes of one key. */
+static er_spec wanted(uint32_t destination, int prefix, int scoped) {
+    er_spec s = specimen(); s.destination = destination; s.prefix = (uint8_t)prefix; s.scoped = (uint8_t)scoped;
+    return s;
+}
+static int mixed_session(void) {
+    int scenarios = 0;
+    // Neither of the older contexts gains a scope it was not opened for.
+    reset(); er_context *c = er_open();
+    assert(er_add(c, wanted(0x08080808u, 32, 1)).status == 1 && !get_calls && !add_calls); er_close(c); scenarios++;
+
+    reset(); scope_mode = 2; c = er_open_application();
+    er_result anchor = er_add(c, wanted(0xdf050505u, 32, 1));
+    er_result site = er_add(c, wanted(0x08080400u, 24, 0));
+    er_result host = er_add(c, wanted(0x09090909u, 32, 0));
+    assert(anchor.token && site.token && host.token && table_count == 3);
+    assert(table[0].scoped && !table[1].scoped && !table[2].scoped);
+    // The same address in the other scope is refused before any kernel call.
+    int calls = get_calls;
+    assert(er_add(c, wanted(0x09090909u, 32, 1)).status == 1 && er_add(c, wanted(0xdf050505u, 32, 0)).status == 1);
+    assert(er_add(c, wanted(0x08080800u, 23, 0)).status == 1 && er_add(c, wanted(0x7f000001u, 32, 0)).status == 1);
+    assert(er_add(c, wanted(0x08080801u, 32, 2)).status == 1 && get_calls == calls && add_calls == 3);
+    // Removing an ordinary row leaves the scoped receipt alone, and the reverse.
+    assert(er_remove(c, host.token).status == 0 && er_owns(c, anchor.token) && er_owns(c, site.token));
+    host = er_add(c, wanted(0x09090909u, 32, 1)); assert(host.token && table[2].scoped);
+    assert(er_remove(c, anchor.token).status == 0 && er_remove(c, host.token).status == 0);
+    // Anyone else touching the ordinary row revokes it; it is then never deleted.
+    enqueue(wanted(0x08080400u, 24, 0), RTM_CHANGE, 0, 777, 0, -1);
+    int deletes = delete_calls;
+    assert(er_drain(c) && !er_owns(c, site.token) && er_remove(c, site.token).status == 1 && delete_calls == deletes);
+    er_close(c); scenarios++;
+
+    // A reply that gains the scope bit is not the ordinary row that was asked for.
+    reset(); scope_mode = 2; c = er_open_application();
+    site = er_add(c, wanted(0x08080404u, 32, 0)); assert(site.token);
+    table[0].scoped = 1;
+    assert(er_remove(c, site.token).status == 1 && !delete_calls); er_close(c); scenarios++;
+
+    // Each kind has its own limit. Neither can take the other's room.
+    reset(); scope_mode = 2; c = er_open_application();
+    for (uint32_t i = 0; i < 64; ++i) assert(er_add(c, wanted(0x08080000u + i, 32, 0)).status == 0);
+    assert(er_add(c, wanted(0x08090000u, 32, 0)).status == 1);
+    er_result last = {0, 0};
+    for (uint32_t i = 0; i < 48; ++i) { last = er_add(c, wanted(0x09090000u + i, 32, 1)); assert(last.status == 0); }
+    assert(er_add(c, wanted(0x090a0000u, 32, 1)).status == 1 && table_count == 112 && add_calls == 112);
+    assert(er_remove(c, last.token).status == 0 && er_add(c, wanted(0x08090000u, 32, 0)).status == 1);
+    assert(er_add(c, wanted(0x090a0000u, 32, 1)).status == 0 && table_count == 112);
+    er_close(c); scenarios++;
+    return scenarios;
+}
 int main(void) {
     refresh_cycles();
     int scenarios = 0;
@@ -440,6 +497,8 @@ int main(void) {
         c = er_open_scoped_trial(); assert(c);
         assert(er_add(c, specimen()).status == 1 && !add_calls);
         s = specimen(); s.destination = 0x01010101u;
+        assert(er_add(c, s).status == 1 && !add_calls); // This context has no ordinary key.
+        s.scoped = 1;
         added = er_add(c, s);
         assert(add_calls == 1);
         if (drop_scope == RTM_ADD) {
@@ -458,24 +517,24 @@ int main(void) {
         er_close(c); scenarios++;
     }
     reset(); scope_mode = 1;
-    c = er_open_scoped_trial(); s = specimen(); s.destination = 0x01010101u;
+    c = er_open_scoped_trial(); s = specimen(); s.destination = 0x01010101u; s.scoped = 1;
     added = er_add(c, s); assert(added.token);
     enqueue(s, RTM_CHANGE, 0, 777, 0, RTF_HOST | RTF_WASCLONED | RTF_IFSCOPE);
     assert(er_drain(c) && !er_owns(c, added.token));
     assert(er_remove(c, added.token).status == 1 && delete_calls == 0);
     er_close(c); scenarios++;
     reset(); scope_mode = 1; c = er_open_scoped_trial();
-    s = specimen(); s.destination = 0xdf050505u;
+    s = specimen(); s.destination = 0xdf050505u; s.scoped = 1;
     added = er_add(c, s); assert(added.token);
     assert(er_remove(c, added.token).status == 0 && delete_calls == 1 && !table_count);
     er_close(c); scenarios++;
     reset(); scope_mode = 1; c = er_open_application(); assert(c);
     uint32_t rejected[] = {0, 0x0a000001u, 0xac100001u, 0xc0a80101u, 0xc6120001u, 0x64400001u, 0x7f000001u};
     for (size_t i = 0; i < sizeof(rejected)/sizeof(*rejected); ++i) {
-        s = specimen(); s.destination = rejected[i];
+        s = specimen(); s.destination = rejected[i]; s.scoped = 1;
         assert(er_add(c, s).status == 1 && !add_calls);
     }
-    s = specimen(); s.prefix = 24; s.destination = 0x08080800u;
+    s = specimen(); s.prefix = 24; s.destination = 0x08080800u; s.scoped = 1;
     assert(er_add(c, s).status == 1 && !add_calls);
     s.prefix = 32; s.destination = 0xdf050505u;
     added = er_add(c, s); assert(added.token);
@@ -485,6 +544,7 @@ int main(void) {
     assert(er_remove(c, another.token).status == 0 && er_owns(c, added.token));
     assert(er_remove(c, added.token).status == 0 && delete_calls == 2 && !table_count);
     er_close(c); scenarios++;
+    scenarios += mixed_session();
     printf("routing-socket-adapter=PASS scenarios=%d source=ACTUAL darwin_kernel_io=TEST_DOUBLES network=NOT_APPLIED\n", scenarios);
     return 0;
 }

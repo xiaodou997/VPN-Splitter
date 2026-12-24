@@ -6,6 +6,8 @@ import PolicyCore
 public enum ExternalLeaseFailure: String, Error, Sendable {
     case invalidState, consentRequired, limit, expired, cancelled, networkChanged
     case observationFailed, routeRejected, routeUncertain, readbackFailed, journalFailed, recoveryRequired
+    /// A website or address list that cannot be used now. Nothing was changed.
+    case siteRejected
 }
 public enum ExternalLeaseState: String, Sendable { case idle, applying, active, stopping, closed, recoveryRequired }
 public enum ExternalPostObservation: String, Sendable { case notObserved, unchanged, changed }
@@ -14,13 +16,31 @@ public struct ExternalLeaseRoute: Hashable, Codable, Sendable {
     public let destination: IPv4CIDR
     public let gateway: IPv4Address
     public let interface: String
-    public init(destination: IPv4CIDR, gateway: IPv4Address, interface: String) {
-        self.destination = destination; self.gateway = gateway; self.interface = interface
+    /// Used only by connections bound to the interface; otherwise by everything.
+    public let scoped: Bool
+    public init(destination: IPv4CIDR, gateway: IPv4Address, interface: String, scoped: Bool = false) {
+        self.destination = destination; self.gateway = gateway; self.interface = interface; self.scoped = scoped
     }
-    init(_ proposal: ExternalRouteProposal) {
-        destination = proposal.destination; gateway = proposal.gateway; interface = proposal.interface
+    init(_ proposal: ExternalRouteProposal, scoped: Bool = false) {
+        self.init(destination: proposal.destination, gateway: proposal.gateway, interface: proposal.interface, scoped: scoped)
     }
-    func matches(_ route: ExternalRoute, scoped: Bool = false) -> Bool {
+    // Written only when set, so a marker of ordinary rows reads the same in both directions.
+    private enum CodingKeys: String, CodingKey { case destination, gateway, interface, scoped }
+    public init(from decoder: any Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(destination: try fields.decode(IPv4CIDR.self, forKey: .destination),
+                  gateway: try fields.decode(IPv4Address.self, forKey: .gateway),
+                  interface: try fields.decode(String.self, forKey: .interface),
+                  scoped: try fields.decodeIfPresent(Bool.self, forKey: .scoped) ?? false)
+    }
+    public func encode(to encoder: any Encoder) throws {
+        var fields = encoder.container(keyedBy: CodingKeys.self)
+        try fields.encode(destination, forKey: .destination)
+        try fields.encode(gateway, forKey: .gateway)
+        try fields.encode(interface, forKey: .interface)
+        if scoped { try fields.encode(true, forKey: .scoped) }
+    }
+    func matches(_ route: ExternalRoute) -> Bool {
         route.destination == destination && route.gateway == gateway.description && route.interface == interface &&
         route.scoped == scoped && (!scoped || route.flags.contains("H")) && route.usable && route.flags.contains("G") && route.flags.contains("S") &&
         route.flags.contains("2") && !route.flags.contains("W") && !route.flags.contains("L") &&
@@ -39,12 +59,22 @@ public struct ExternalLeasePlan: Sendable, CustomStringConvertible, CustomDebugS
     public let controlledLifetime: Bool
     public let scopedTrial: Bool
     public let applicationScope: Bool
+    /// Rows may be added and removed until the lease ends, see `hold`.
+    public let session: Bool
+
+    /// One session for selected applications and for websites and addresses. It
+    /// starts without rows; nothing is written before the first `hold`.
+    public static func session(observation: ExternalObservation, uptime: TimeInterval, clock: TimeInterval) throws -> Self {
+        guard clock.isFinite, clock >= 0 else { throw ExternalLeaseFailure.limit }
+        return .init(preview: try ExternalPlanner.baseline(observation, now: uptime), additions: [], baseline: observation,
+                     reviewedAt: clock, lifetime: 120, controlledLifetime: true, scopedTrial: true, applicationScope: true, session: true)
+    }
 
     public static func applicationSession(observation: ExternalObservation, uptime: TimeInterval,
                                           clock: TimeInterval, managed: Bool = false) throws -> Self {
         let single = try interfaceTrial(observation: observation, uptime: uptime, clock: clock, sample: .upper)
         return .init(preview: single.preview, additions: single.additions, baseline: observation, reviewedAt: clock,
-                     lifetime: 120, controlledLifetime: managed, scopedTrial: true, applicationScope: true)
+                     lifetime: 120, controlledLifetime: managed, scopedTrial: true, applicationScope: true, session: true)
     }
 
     /// A separate, fixed reviewed target. No generic scoped CIDR/renewal API.
@@ -57,8 +87,9 @@ public struct ExternalLeasePlan: Sendable, CustomStringConvertible, CustomDebugS
                   row.destination.contains(route.destination.networkAddress) &&
                   (row.destination.prefixLength > 1 || (row.scoped && row.interface == route.interface))
               }) else { throw ExternalLeaseFailure.routeRejected }
-        return .init(preview: reviewed.preview, additions: reviewed.additions, baseline: observation,
-                     reviewedAt: clock, lifetime: 15, controlledLifetime: false, scopedTrial: true, applicationScope: false)
+        let scoped = ExternalLeaseRoute(destination: route.destination, gateway: route.gateway, interface: route.interface, scoped: true)
+        return .init(preview: reviewed.preview, additions: [scoped], baseline: observation,
+                     reviewedAt: clock, lifetime: 15, controlledLifetime: false, scopedTrial: true, applicationScope: false, session: false)
     }
     public static func prepare(rules: String, observation: ExternalObservation, uptime: TimeInterval,
                                clock: TimeInterval, lifetime: TimeInterval = 60, controlledLifetime: Bool = false) throws -> Self {
@@ -71,8 +102,8 @@ public struct ExternalLeasePlan: Sendable, CustomStringConvertible, CustomDebugS
               preview.proposals.reduce(UInt64(0), { $0 + $1.destination.addressCount }) <= 2048 else {
             throw ExternalLeaseFailure.limit
         }
-        return Self(preview: preview, additions: preview.proposals.filter { $0.disposition == .wouldAdd }.map(ExternalLeaseRoute.init),
-                    baseline: observation, reviewedAt: clock, lifetime: lifetime, controlledLifetime: controlledLifetime, scopedTrial: false, applicationScope: false)
+        return Self(preview: preview, additions: preview.proposals.filter { $0.disposition == .wouldAdd }.map { ExternalLeaseRoute($0) },
+                    baseline: observation, reviewedAt: clock, lifetime: lifetime, controlledLifetime: controlledLifetime, scopedTrial: false, applicationScope: false, session: false)
     }
     public var description: String { "ExternalLeasePlan(<redacted>; not-authorized)" }
     public var debugDescription: String { description }
@@ -142,6 +173,16 @@ public final class ExternalLeaseTransaction {
     private var verifiedAt: TimeInterval?
     private let refreshableDestinations: Set<IPv4CIDR>
 
+    // One session (ADR-EX-RULE-03)
+    /// Addresses of selected applications, the fixed preflight address included.
+    public static let hostLimit = 48
+    /// Rows for websites and addresses. Neither kind can take the other's room.
+    public static let siteLimit = 64
+    /// 223.5.5.5: the first host of an application session and its last to go.
+    public static let anchor: UInt32 = 0xdf050505
+    public private(set) var hosts: Set<UInt32> = []
+    public private(set) var sites: Set<IPv4CIDR> = []
+
     public init(plan: ExternalLeasePlan, driver: any ExternalRouteOperating, journal: any ExternalLeaseJournaling,
                 now: @escaping () -> TimeInterval, uptime: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
                 cancelled: @escaping () -> Bool = { false }, refreshableDestinations: Set<IPv4CIDR> = []) {
@@ -159,12 +200,17 @@ public final class ExternalLeaseTransaction {
             guard driver.drainEvents() else { throw ExternalLeaseFailure.observationFailed }
             let before = try driver.observe()
             try checkSnapshot(before)
-            if plan.additions.isEmpty { state = .closed; return }
+            if plan.additions.isEmpty {
+                verifiedAt = before.capturedAtUptime
+                state = plan.session ? .active : .closed
+                return
+            }
             do { try journal.begin(session: UUID(), routes: plan.additions); journalStarted = true }
             catch { journalHealthy = false; throw ExternalLeaseFailure.journalFailed }
             try checkLive()
             deadline = plan.controlledLifetime ? nil : lastClock + plan.lifetime
             try install(plan.additions, before: before) { self.refreshableDestinations.contains($0.destination) }
+            if plan.session { hosts = Set(plan.additions.map { $0.destination.networkAddress.rawValue }) }
             state = .active
         } catch {
             recordObservationError(error)
@@ -213,8 +259,8 @@ public final class ExternalLeaseTransaction {
                          refreshable: (ExternalLeaseRoute) -> Bool) throws {
         guard !routes.isEmpty else { return }
         let first = owned.count
-        let hosts = routes.filter { refreshable($0) && $0.destination.prefixLength == 32 }
-        guard try reviewed(hosts, observation: before) == hosts else { throw ExternalLeaseFailure.networkChanged }
+        let dynamic = routes.filter { refreshable($0) && (plan.session || $0.destination.prefixLength == 32) }
+        guard try reviewed(dynamic, observation: before) == dynamic else { throw ExternalLeaseFailure.networkChanged }
         for (offset, route) in routes.enumerated() {
             try add(route, index: first + offset, refreshable: refreshable(route))
         }
@@ -227,7 +273,7 @@ public final class ExternalLeaseTransaction {
         for position in first..<owned.count {
             let route = owned[position].route
             let rows = after.routes.filter { $0.destination == route.destination }
-            guard rows.count == 1, let row = rows.first, route.matches(row, scoped: plan.scopedTrial) else {
+            guard rows.count == 1, let row = rows.first, route.matches(row) else {
                 throw ExternalLeaseFailure.readbackFailed
             }
             owned[position].row = row
@@ -259,89 +305,137 @@ public final class ExternalLeaseTransaction {
         }
     }
 
-    #if os(macOS)
-    public func confirmApplicationPaths() throws {
+    /// Ask the system which source address it now selects. An application host must
+    /// still leave through the VPN unless the connection is bound to the interface;
+    /// a website or address must leave through the interface without any binding.
+    public func confirmPaths(_ select: (IPv4Address, UInt32?) -> UInt32?) throws {
         // The update that just finished ended with a full verified table. Repeat it
         // only when that is no longer the case, not for every confirmation.
         if let verifiedAt, (0..<0.25).contains(uptime() - verifiedAt), driver.drainEvents(),
            owned.allSatisfy({ driver.owns($0.token) }), (try? checkLive()) != nil {} else { poll() }
-        guard state == .active, plan.applicationScope, !owned.isEmpty,
+        guard state == .active, plan.session,
               let link = plan.baseline.interfaces.first(where: { $0.name == plan.preview.topology.physical.interface }),
               let vpn = plan.baseline.interfaces.first(where: { $0.name == plan.preview.topology.tunnelInterface }),
               let index = link.linkIndex, index > 0 else { throw ExternalLeaseFailure.invalidState }
         for item in owned {
             let address = item.route.destination.networkAddress
-            guard let normal = ExternalIPv4PathProbe.selection(address, boundTo: nil).address,
-                  let direct = ExternalIPv4PathProbe.selection(address, boundTo: index).address,
-                  vpn.addresses.contains(IPv4Address(rawValue: normal)),
-                  link.addresses.contains(IPv4Address(rawValue: direct)), normal != direct else {
-                throw ExternalLeaseFailure.readbackFailed
+            guard let normal = select(address, nil).map(IPv4Address.init(rawValue:)) else { throw ExternalLeaseFailure.readbackFailed }
+            if item.route.scoped {
+                guard let direct = select(address, index).map(IPv4Address.init(rawValue:)),
+                      vpn.addresses.contains(normal), link.addresses.contains(direct), normal != direct else {
+                    throw ExternalLeaseFailure.readbackFailed
+                }
+            } else {
+                guard link.addresses.contains(normal), !vpn.addresses.contains(normal) else {
+                    throw ExternalLeaseFailure.readbackFailed
+                }
             }
         }
     }
+    #if os(macOS)
+    public func confirmPaths() throws {
+        try confirmPaths { ExternalIPv4PathProbe.selection($0, boundTo: $1).address }
+    }
     #endif
 
-    /// Releases come from a validated application session, never from a
-    /// route-table hint. The fixed handshake address is not refreshable.
-    public func releaseHosts(_ addresses: [UInt32]) throws {
-        _ = try release(addresses)
-    }
-    /// Only an authorized application transaction can request exact host routes.
-    public func requireHosts(_ addresses: [UInt32]) throws {
-        try require(addresses, verified: nil)
-    }
-    /// One request that releases and adds: the table read after the deletions is
-    /// also the table before the additions.
-    public func updateHosts(release released: [UInt32], add added: [UInt32]) throws {
-        let after = released.isEmpty ? nil : try release(released)
-        if !added.isEmpty { try require(added, verified: after) }
-    }
-
-    private func release(_ addresses: [UInt32]) throws -> ExternalObservation? {
-        guard state == .active, plan.applicationScope, plan.controlledLifetime,
-              (1...8).contains(addresses.count), Set(addresses).count == addresses.count else {
-            throw ExternalLeaseFailure.invalidState
+    /// Make the session own exactly the rows for these hosts and sites: an ordinary
+    /// row for every site, and an interface-scoped /32 for every host that no site
+    /// already covers. Both kinds share one table read before, one after, one marker.
+    ///
+    /// A site list that is invalid, or that meets a protected range or somebody
+    /// else's route, throws `siteRejected` before the first change and leaves the
+    /// session as it was. Every other failure ends the session and undoes its rows.
+    public func hold(hosts wanted: Set<UInt32>, sites next: Set<IPv4CIDR>) throws {
+        guard state == .active, plan.session else { throw failure ?? ExternalLeaseFailure.invalidState }
+        guard wanted != hosts || next != sites else { return }
+        let targets = next.sorted()
+        guard targets.count <= Self.siteLimit, targets.allSatisfy({ (24...32).contains($0.prefixLength) }),
+              zip(targets, targets.dropFirst()).allSatisfy({ !$0.contains($1.networkAddress) }) else {
+            throw ExternalLeaseFailure.siteRejected
         }
-        let keys = try Set(addresses.map { try IPv4CIDR(address: IPv4Address(rawValue: $0), prefixLength: 32) })
-        let after = refreshRoutes(add: [], remove: keys)
-        guard state == .active else { throw failure ?? ExternalLeaseFailure.recoveryRequired }
-        return after
-    }
-
-    private func require(_ addresses: [UInt32], verified: ExternalObservation?) throws {
-        guard state == .active, plan.applicationScope, (1...8).contains(addresses.count),
-              Set(addresses).count == addresses.count else { throw ExternalLeaseFailure.invalidState }
         do {
+            let topology = plan.preview.topology
+            // Bound connections of applications need a table that only a pair of /1
+            // routes describes. The first and last host is the fixed preflight one.
+            guard wanted.count <= Self.hostLimit else { throw ExternalLeaseFailure.limit }
+            guard wanted.isEmpty || (wanted.contains(Self.anchor) && topology.pattern == .splitDefault &&
+                                     (!hosts.isEmpty || wanted.count == 1)) else { throw ExternalLeaseFailure.invalidState }
+            func route(_ cidr: IPv4CIDR, scoped: Bool) -> ExternalLeaseRoute {
+                .init(destination: cidr, gateway: topology.physical.gateway, interface: topology.physical.interface, scoped: scoped)
+            }
+            let uncovered = try wanted.sorted().map(IPv4Address.init(rawValue:))
+                .filter { host in !targets.contains { $0.contains(host) } }
+                .map { route(try IPv4CIDR(address: $0, prefixLength: 32), scoped: true) }
+            let plannedSites = targets.map { route($0, scoped: false) }
+            let held = Set(owned.map(\.route)), planned = Set(plannedSites + uncovered)
+            let removals = owned.filter { !planned.contains($0.route) }
+            let newSites = plannedSites.filter { !held.contains($0) }, newHosts = uncovered.filter { !held.contains($0) }
             try checkLive()
             guard driver.drainEvents(), owned.allSatisfy({ driver.owns($0.token) }) else {
                 throw ExternalLeaseFailure.networkChanged
             }
-            let before = try verified ?? driver.observe()
-            try checkSnapshot(before)
-            let existing = Set(owned.map { $0.route.destination.networkAddress.rawValue })
-            let wants = addresses.filter { !existing.contains($0) }
-            guard !wants.isEmpty else { verifiedAt = before.capturedAtUptime; return }
-            guard owned.count + wants.count <= 48 else { throw ExternalLeaseFailure.limit }
-            let physical = plan.preview.topology.physical
-            let routes = try wants.map { address -> ExternalLeaseRoute in
-                let host = IPv4Address(rawValue: address)
-                guard ExternalPlanner.publicApplicationHost(host),
-                      !before.routes.contains(where: {
-                          $0.destination.contains(host) && $0.destination.prefixLength > 1
-                      }) else { throw ExternalLeaseFailure.routeRejected }
-                return .init(destination: try IPv4CIDR(address: host, prefixLength: 32),
-                             gateway: physical.gateway, interface: physical.interface)
+            guard !removals.isEmpty || !newSites.isEmpty || !newHosts.isEmpty else { hosts = wanted; sites = next; return }
+            var snapshot = try driver.observe()
+            try checkSnapshot(snapshot)
+            // Judge every new row against the table as it will be after the removals.
+            let clear = snapshot.removing(Set(removals.compactMap(\.row)))
+            guard try reviewed(newSites, observation: clear, else: .siteRejected) == newSites else {
+                throw ExternalLeaseFailure.siteRejected
             }
-            guard try reviewed(routes, observation: before) == routes else { throw ExternalLeaseFailure.routeRejected }
-            try amend(owned.map(\.route) + routes)
+            guard newHosts.allSatisfy({ item in
+                let host = item.destination.networkAddress
+                return ExternalPlanner.publicApplicationHost(host) &&
+                    !clear.routes.contains { $0.destination.prefixLength > 1 && $0.destination.contains(host) }
+            }), try reviewed(newHosts, observation: clear) == newHosts else { throw ExternalLeaseFailure.routeRejected }
+            if !removals.isEmpty {
+                snapshot = try remove(Set(removals.map(\.route.destination)))
+                try checkSnapshot(snapshot)
+            }
+            // Write-ahead: the marker names the new owned set before any ADD.
+            let additions = newSites + newHosts
+            try mark(owned.map(\.route) + additions)
             for position in owned.indices { owned[position].index = position }
-            try install(routes, before: before) { _ in true }
+            if additions.isEmpty {
+                try checkLive()
+                verifiedAt = snapshot.capturedAtUptime
+            } else {
+                try install(additions, before: snapshot) { _ in true }
+            }
+            hosts = wanted; sites = next
+        } catch ExternalLeaseFailure.siteRejected {
+            throw ExternalLeaseFailure.siteRejected
         } catch {
             recordObservationError(error)
             failure = error as? ExternalLeaseFailure ?? .observationFailed
             stop()
             throw error
         }
+    }
+
+    /// Without rows there is nothing to recover, so there is no marker either.
+    private func mark(_ routes: [ExternalLeaseRoute]) throws {
+        if journalStarted, !routes.isEmpty { try amend(routes); return }
+        do {
+            if journalStarted { try journal.finish(); journalStarted = false }
+            else if !routes.isEmpty { try journal.begin(session: UUID(), routes: routes); journalStarted = true }
+        } catch { journalHealthy = false; throw ExternalLeaseFailure.journalFailed }
+    }
+
+    /// Releases come from a validated application session, never from a
+    /// route-table hint. The fixed preflight address goes last, with `hold`.
+    public func releaseHosts(_ addresses: [UInt32]) throws { try updateHosts(release: addresses, add: []) }
+    /// Only an authorized application transaction can request exact host routes.
+    public func requireHosts(_ addresses: [UInt32]) throws { try updateHosts(release: [], add: addresses) }
+    public func updateHosts(release released: [UInt32], add added: [UInt32]) throws {
+        guard state == .active, released.count <= 8, added.count <= 8, !released.isEmpty || !added.isEmpty,
+              Set(released).count == released.count, Set(added).count == added.count,
+              hosts.isSuperset(of: released) else { throw ExternalLeaseFailure.invalidState }
+        guard !released.contains(Self.anchor) else {
+            failure = .invalidState
+            stop()
+            throw ExternalLeaseFailure.invalidState
+        }
+        try hold(hosts: hosts.subtracting(released).union(added), sites: sites)
     }
 
     /// Static and borrowed coverage must never turn into a new refreshable receipt.
@@ -372,20 +466,30 @@ public final class ExternalLeaseTransaction {
         refreshRoutes(add: candidates, remove: removals, allowTruncation: true)
     }
 
-    private func reviewed(_ routes: [ExternalLeaseRoute], observation: ExternalObservation) throws -> [ExternalLeaseRoute] {
+    private func reviewed(_ routes: [ExternalLeaseRoute], observation: ExternalObservation,
+                          else refusal: ExternalLeaseFailure? = nil) throws -> [ExternalLeaseRoute] {
         guard !routes.isEmpty else { return [] }
-        let proposals = try ExternalPlanner.reviewDomainHosts(routes.map(\.destination),
-                                                              observation: observation, now: uptime())
-        guard proposals.map(ExternalLeaseRoute.init) == routes else { throw ExternalLeaseFailure.networkChanged }
-        return proposals.filter { $0.disposition == .wouldAdd }.map(ExternalLeaseRoute.init)
+        let targets = routes.map(\.destination)
+        let proposals: [ExternalRouteProposal]
+        if plan.session {
+            proposals = try ExternalPlanner.reviewEach(targets, observation: observation, now: uptime()).map { verdict -> ExternalRouteProposal in
+                do { return try verdict.get() } catch {
+                    if let refusal { throw refusal }
+                    throw error
+                }
+            }
+        } else {
+            proposals = try ExternalPlanner.reviewDomainHosts(targets, observation: observation, now: uptime())
+        }
+        guard zip(proposals, routes).allSatisfy({ ExternalLeaseRoute($0, scoped: $1.scoped) == $1 }) else {
+            throw ExternalLeaseFailure.networkChanged
+        }
+        return zip(proposals, routes).filter { $0.0.disposition == .wouldAdd }.map { $0.1 }
     }
 
     /// Validate all candidates before the first change, including over-budget answers.
-    /// Returns the last verified table while the lease stays active.
-    @discardableResult
-    func refreshRoutes(add routes: [ExternalLeaseRoute], remove destinations: Set<IPv4CIDR>,
-                       allowTruncation: Bool = false) -> ExternalObservation? {
-        guard state == .active, plan.controlledLifetime, !routes.isEmpty || !destinations.isEmpty else { return nil }
+    func refreshRoutes(add routes: [ExternalLeaseRoute], remove destinations: Set<IPv4CIDR>, allowTruncation: Bool = false) {
+        guard state == .active, plan.controlledLifetime, !plan.session, !routes.isEmpty || !destinations.isEmpty else { return }
         do {
             try checkLive()
             guard driver.drainEvents(), owned.allSatisfy({ driver.owns($0.token) }) else {
@@ -396,7 +500,7 @@ public final class ExternalLeaseTransaction {
             let permitted = Set(owned.filter(\.refreshable).map(\.route.destination))
             guard destinations.isSubset(of: permitted) else { throw ExternalLeaseFailure.invalidState }
             let eligible = try reviewed(routes, observation: snapshot)
-            let maximum = plan.applicationScope ? 48 : 8
+            let maximum = 8
             let available = maximum - owned.count + destinations.count
             if eligible.count > available {
                 guard allowTruncation else { throw ExternalLeaseFailure.limit }
@@ -421,12 +525,10 @@ public final class ExternalLeaseTransaction {
             } else {
                 try install(additions, before: snapshot) { _ in true }
             }
-            return snapshot
         } catch {
             recordObservationError(error)
             failure = error as? ExternalLeaseFailure ?? .observationFailed
             stop()
-            return nil
         }
     }
 
@@ -510,7 +612,7 @@ public final class ExternalLeaseTransaction {
                 // All-scope absence is sufficient to refrain from deletion, regardless
                 // of which actor removed it. It does not recreate deletion authority.
                 if rows.isEmpty { try note("alreadyAbsent", item.index); continue }
-                guard rows.count == 1, let row = rows.first, item.route.matches(row, scoped: plan.scopedTrial),
+                guard rows.count == 1, let row = rows.first, item.route.matches(row),
                       item.row == nil || row == item.row, driver.drainEvents(), driver.owns(item.token) else {
                     recordCleanupFailure("ownershipCheck", "unconfirmed")
                     kept.insert(item.token); continue
