@@ -49,7 +49,7 @@ class ExternalContracts(unittest.TestCase):
             self.assertNotIn(token, native)
         # The log says which reader is in use and nothing about the network.
         self.assertEqual(source.count('Logger('), 1)
-        self.assertIn('native_route_table=\\(event.rawValue', source)
+        self.assertIn('native_route_table=\\(event.word', source)
 
     def test_change_subscription_only_listens_and_keeps_a_timer_behind_it(self):
         source = (PACKAGE / 'Sources/ExternalCore/ExternalNetworkChanges.swift').read_text()

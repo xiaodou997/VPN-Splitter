@@ -114,12 +114,19 @@ final class ExternalRouteSourceTests: XCTestCase {
         XCTAssertEqual(script.log, ["system", "system"])
         try window(source, at: 301)
         XCTAssertEqual(script.log, both)
-        // A failure of the second read means that the table has changed.
+        // A second read that fails is replaced by netstat and does not end the session.
         let open = try source.open(now: 302)
         script.fail("native", true)
-        XCTAssertThrowsError(try source.confirm(open, now: 302)) { XCTAssertEqual($0 as? ExternalError, .changedDuringRead) }
+        try source.confirm(open, now: 302)
+        XCTAssertEqual(script.log, ["native", "native", "system"])
         XCTAssertEqual(try window(source, at: 303), rows)
-        XCTAssertEqual(script.seen, [.unreadable, .verified, .unreadable])
+        XCTAssertEqual(script.seen, [.unreadable("readFailed"), .verified, .unreadable("readFailed")])
+        XCTAssertEqual(script.seen.map(\.word), ["unreadable reason=readFailed", "verified", "unreadable reason=readFailed"])
+        // A real change is still found, whichever reader finds it.
+        script.fail("native", false); script.set(rows); try window(source, at: 700)
+        let changed = try source.open(now: 701)
+        script.fail("native", true); script.set(rows.union([try row(2)]))
+        XCTAssertThrowsError(try source.confirm(changed, now: 701)) { XCTAssertEqual($0 as? ExternalError, .changedDuringRead) }
     }
 
     func testChangesInsideAWindowAreReportedAndNeverCountAsAgreement() throws {

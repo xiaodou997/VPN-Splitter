@@ -19,6 +19,12 @@ import PolicyCore
         try await client.send(.stop)
     }
 
+    /// Before a session: after an app update the previous service still runs.
+    static func useInstalledService() async throws {
+        guard markerAbsent else { throw ApplicationSplitFailure.scopeRecovery }
+        try await RouteServiceClient.registerAgainIfUpdated()
+    }
+
     static func audit() async throws {
         let client = RouteServiceClient(session: UUID(), index: 0)
         defer { client.close() }

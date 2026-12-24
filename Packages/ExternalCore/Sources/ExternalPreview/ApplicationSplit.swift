@@ -185,6 +185,8 @@ final class ApplicationSplit: ObservableObject {
         Task {
             defer { changingService = false }
             do {
+                defer { serviceStatus = RouteServiceClient.status }
+                if ApplicationScopeClient.markerAbsent { try await ApplicationScopeClient.useInstalledService() }
                 try await RouteServiceClient.checkConnection()
                 feedback = "路由服务已连接，签名和系统权限已核对。"
                 failed = false
@@ -433,6 +435,8 @@ final class ApplicationSplit: ObservableObject {
                 let id = UUID()
                 var granted: Set<UInt32> = []
                 if plan.scoped {
+                    try await ApplicationScopeClient.useInstalledService()
+                    try Task.checkCancellation()
                     let client = ApplicationScopeClient(id: id, index: index)
                     try await client.begin()
                     scope = client
@@ -496,7 +500,10 @@ final class ApplicationSplit: ObservableObject {
                     }
                 }
             } catch {
-                if error as? RouteServiceError == .permission { authorized = false }
+                if error is RouteServiceError {
+                    serviceStatus = RouteServiceClient.status
+                    if error as? RouteServiceError == .permission || serviceStatus != .enabled { authorized = false }
+                }
                 if !Task.isCancelled { failure = Self.message(error) }
             }
             // Cleanup starts in an uncancelled task even on quit / sleep.

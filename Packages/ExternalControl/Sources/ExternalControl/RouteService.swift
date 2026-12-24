@@ -112,13 +112,55 @@ public enum RouteServiceIdentity {
             do { try daemon.register() }
             catch {
                 switch daemon.status {
-                case .enabled: return
+                case .enabled: break
                 case .requiresApproval: throw RouteServiceError.permission
                 default: throw RouteServiceError.registration
                 }
             }
+            registeredCode = try bundledCode()
         }
         guard daemon.status == .enabled else { throw RouteServiceError.permission }
+    }
+
+    /// Identifies the executable that was last registered. It is not a secret.
+    private static let codeKey = "routeServiceRegisteredCode"
+    private static var registeredCode: String? {
+        get { UserDefaults.standard.string(forKey: codeKey) }
+        set { UserDefaults.standard.set(newValue, forKey: codeKey) }
+    }
+
+    private static func bundledCode() throws -> String {
+        let file = Bundle.main.bundleURL.appendingPathComponent("Contents/Library/LaunchServices/VPNRouteService")
+        var code: SecStaticCode?
+        var info: CFDictionary?
+        guard SecStaticCodeCreateWithPath(file as CFURL, [], &code) == errSecSuccess, let code,
+              SecCodeCopySigningInformation(code, [], &info) == errSecSuccess,
+              let hash = (info as? [String: Any])?[kSecCodeInfoUnique as String] as? Data, !hash.isEmpty else {
+            throw RouteServiceError.identity
+        }
+        return hash.map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// Replacing the app leaves the old service process running, and macOS asks
+    /// for a new registration when the executable has changed (ADR-EX-INT-18).
+    /// The caller has checked that no session or recovery record exists.
+    public static func registerAgainIfUpdated() async throws {
+        guard status == .enabled, try registeredCode != bundledCode() else { return }
+        // Not cancelled with the caller: never stop between the two steps.
+        try await Task { @MainActor in
+            do { try await unregister() }
+            catch let error as RouteServiceError where [.identity, .unavailable, .timedOut].contains(error) {
+                // The replaced service may be unable to answer. It restores its
+                // own routes when macOS ends it.
+                try await service.unregister()
+            }
+            // macOS can refuse a registration for a moment after the removal.
+            for delay in [0, 500, 1000, 2000] {
+                try await Task.sleep(for: .milliseconds(delay))
+                do { return try register() }
+                catch RouteServiceError.registration where delay < 2000 { continue }
+            }
+        }.value
     }
 
     public static func checkConnection() async throws {
@@ -134,6 +176,7 @@ public enum RouteServiceIdentity {
             try await client.send(.quiesce)
         }
         try await service.unregister()
+        registeredCode = nil
     }
 
     private let session: UUID

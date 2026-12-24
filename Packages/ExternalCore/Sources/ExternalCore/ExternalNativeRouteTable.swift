@@ -9,7 +9,7 @@ import PolicyCore
 /// cached. `ExternalRouteSource` decides when its result may be used.
 public struct ExternalNativeRouteTable: Sendable {
     public enum Failure: String, Error, Sendable {
-        case limits, read, frame, address, gateway, mask, flags, interface, duplicate, empty
+        case limits, read, frame, address, gateway, mask, flags, interface, empty
     }
     public private(set) var rows: Set<ExternalRoute>
     /// Protocol clones that netstat omits without -a, and shortened masks.
@@ -51,8 +51,16 @@ public struct ExternalNativeRouteTable: Sendable {
                 let end = cursor + Int(h.rtm_msglen)
                 guard h.rtm_version == RTM_VERSION, h.rtm_type == RTM_GET2,
                       h.rtm_msglen >= size, end <= bytes.count, h.rtm_index != 0,
-                      h.rtm_addrs & ~(RTA_DST | RTA_GATEWAY | RTA_NETMASK | RTA_IFA) == 0 else {
+                      h.rtm_addrs & ~(RTA_DST | RTA_GATEWAY | RTA_NETMASK | RTA_GENMASK | RTA_IFA) == 0 else {
                     throw Failure.frame
+                }
+                // The fixed netstat command does not request -a, so it never shows
+                // these. Their other fields cannot matter and are not judged. Keep
+                // this presentation filter distinct from the epoch comparator.
+                if h.rtm_flags & RTF_WASCLONED != 0 && h.rtm_parentflags & RTF_PRCLONING != 0 {
+                    result.hidden += 1
+                    cursor = end
+                    continue
                 }
                 cursor += size
                 var destination: UInt32?
@@ -71,6 +79,7 @@ public struct ExternalNativeRouteTable: Sendable {
                         mask = try netmask(field)
                         if length < MemoryLayout<sockaddr_in>.size { result.compactMasks += 1 }
                     case RTAX_IFA: _ = try ipv4(field)
+                    case RTAX_GENMASK: break // Not shown by netstat.
                     default: throw Failure.frame
                     }
                     cursor += stride
@@ -89,12 +98,6 @@ public struct ExternalNativeRouteTable: Sendable {
                    flags != "UHLWI" && flags != "UHLWIi" && flags != "UHLWbI" {
                     throw Failure.gateway
                 }
-                // The existing fixed netstat command does not request -a. Keep
-                // this presentation filter distinct from the epoch comparator.
-                if h.rtm_flags & RTF_WASCLONED != 0 && h.rtm_parentflags & RTF_PRCLONING != 0 {
-                    result.hidden += 1
-                    continue
-                }
                 guard let name = names[h.rtm_index] ?? interfaceName(h.rtm_index),
                       (1...Int(IF_NAMESIZE)-1).contains(name.utf8.count),
                       name.utf8.allSatisfy({ (48...57).contains($0) || (65...90).contains($0) ||
@@ -106,7 +109,8 @@ public struct ExternalNativeRouteTable: Sendable {
                 let cidr = try IPv4CIDR(address: IPv4Address(rawValue: destination), prefixLength: bits)
                 let row = ExternalRoute(destination: cidr, gateway: gateway, interface: name, flags: flags,
                                         isExpired: expiry != 0 && time_t(expiry) <= now)
-                guard result.rows.insert(row).inserted else { throw Failure.duplicate }
+                // Rows that differ only in what netstat omits show as one.
+                result.rows.insert(row)
             }
             guard !result.rows.isEmpty else { throw Failure.empty }
             return result
@@ -154,8 +158,9 @@ public struct ExternalNativeRouteTable: Sendable {
     }
 
     // Render the established ExternalRouteTable alphabet in numeric-table order.
-    // RTF_LOCAL is implicit in this presentation. Never truncate flags or
-    // silently accept unknown bits, even when a failed sample would be cheaper.
+    // Never truncate flags or silently accept unknown bits, even when a failed
+    // sample would be cheaper. These known bits have no letter in netstat.
+    private static let unprinted = RTF_LOCAL | RTF_DELCLONE | RTF_NOIFREF | RTF_PINNED | RTF_CONDEMNED | RTF_DEAD
     private static let symbols: [(Int32, Character)] = [
         (RTF_UP,"U"), (RTF_GATEWAY,"G"), (RTF_HOST,"H"), (RTF_REJECT,"R"),
         (RTF_DYNAMIC,"D"), (RTF_MODIFIED,"M"), (RTF_MULTICAST,"m"), (RTF_DONE,"d"),
@@ -165,7 +170,7 @@ public struct ExternalNativeRouteTable: Sendable {
         (RTF_IFREF,"i"), (RTF_PROXY,"Y"), (RTF_ROUTER,"r"), (RTF_GLOBAL,"g")
     ]
     private static func displayFlags(_ flags: Int32) throws -> String {
-        var remaining = flags & ~RTF_LOCAL
+        var remaining = flags & ~unprinted
         var text = ""
         for (bit, symbol) in symbols where remaining & bit != 0 {
             text.append(symbol)

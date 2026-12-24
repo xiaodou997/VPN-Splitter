@@ -9,7 +9,17 @@ import Foundation
 /// reading until the process restarts.
 public final class ExternalRouteSource: @unchecked Sendable {
     public typealias Read = @Sendable () throws -> Set<ExternalRoute>
-    public enum Event: String, Sendable { case verified, mismatch, unreadable }
+    /// Fixed words for the log. `unreadable` carries the reader's own reason word.
+    public enum Event: Equatable, Sendable {
+        case verified, mismatch, unreadable(String)
+        public var word: String {
+            switch self {
+            case .verified: "verified"
+            case .mismatch: "mismatch"
+            case .unreadable(let reason): "unreadable reason=\(reason)"
+            }
+        }
+    }
 
     static let recheck: TimeInterval = 300
 
@@ -61,7 +71,7 @@ public final class ExternalRouteSource: @unchecked Sendable {
         let current = lock.withLock { state }
         var first: Set<ExternalRoute>?
         if let native, !current.rejected, now >= current.resumeAt {
-            do { first = try native() } catch { pause(now) }
+            do { first = try native() } catch { pause(now, error) }
         }
         if let first, let checked = current.checkedAt, now >= checked, now - checked < Self.recheck,
            first.allSatisfy({ current.verified.contains(Shape($0)) }) {
@@ -75,16 +85,17 @@ public final class ExternalRouteSource: @unchecked Sendable {
     public func confirm(_ window: Window, now: TimeInterval) throws {
         guard window.usesSystem else {
             guard let native else { throw ExternalError.readFailed }
-            let last: Set<ExternalRoute>
-            // The table was readable a moment ago, so it has changed.
-            do { last = try native() } catch { pause(now); throw ExternalError.changedDuringRead }
-            return try Self.compare(window.routes, last)
+            var last: Set<ExternalRoute>?
+            do { last = try native() } catch { pause(now, error) }
+            // A row that only this reader cannot read must not end a session. Every
+            // kind in the first read has agreed with netstat, so netstat can confirm it.
+            return try Self.compare(window.routes, last ?? system())
         }
         let second = try system()
         try Self.compare(window.routes, second)
         guard let native, let first = window.native else { return }
         let last: Set<ExternalRoute>
-        do { last = try native() } catch { return pause(now) }
+        do { last = try native() } catch { return pause(now, error) }
         // Any change inside the bracket leaves the comparison undecided.
         guard window.routes == second, first == last else { return }
         let agreed = first == second
@@ -101,8 +112,8 @@ public final class ExternalRouteSource: @unchecked Sendable {
         guard ExternalRouteEpoch.rows(first) == ExternalRouteEpoch.rows(second) else { throw ExternalError.changedDuringRead }
     }
 
-    private func pause(_ now: TimeInterval) {
+    private func pause(_ now: TimeInterval, _ error: any Error) {
         lock.withLock { state.resumeAt = now + Self.recheck }
-        report(.unreadable)
+        report(.unreadable((error as? any RawRepresentable)?.rawValue as? String ?? "other"))
     }
 }

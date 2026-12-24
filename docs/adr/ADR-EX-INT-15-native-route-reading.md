@@ -8,8 +8,14 @@
 2. **定期复核。** 最近一次一致超过 5 分钟后，再完整对照一次。
 3. **不一致就停用。** 稳定窗口内只要有一行不同，本进程之后只用 `netstat`，直到重启。原生读取失败或遇到未知字段时，本窗口改用 `netstat`，5 分钟后再试。窗口内表有变化时不下结论。
 4. **判定不变。** 每个窗口仍读两次并按 ADR-EX-INT-11 比较，变化仍报 `changedDuringRead`。归属、回执和冲突检查使用的行内容与以前相同。
-5. **可见与回退。** 日志只写 `native_route_table=verified|mismatch|unreadable`，不含地址、网卡或计数。回退只需把 `ExternalSystemSnapshotReader` 的默认来源改为 `.netstat`。
+5. **可见与回退。** 日志只写 `native_route_table=verified|mismatch|unreadable reason=<固定词>`，不含地址、网卡或计数。回退只需把 `ExternalSystemSnapshotReader` 的默认来源改为 `.netstat`。
 
 解码代码从 `tools/external/RouteAudit` 移入 ExternalCore，开发工具改为引用同一份，避免两份实现。工具的基准始终是 `netstat`。
+
+## 修订（2026-12-24，真机出现 `unreadable` 之后）
+
+- 原生读取只判断 `netstat` 会显示的内容。`netstat` 省略的克隆行整行跳过，不再检查其标志、下一跳和网卡；`netstat` 没有字母的已知标志位和克隆掩码忽略；显示相同的行合并。未知标志位、帧或地址错误仍使整张表作废。
+- 只有窗口内第二次原生读取失败时，改由一次 `netstat` 读取确认，不再当作网络变化。首次读取的每类行都已与 `netstat` 核对一致，变化仍会被发现。
+- `unreadable` 后附一个固定的原因词。
 
 代价：每类行第一次出现时，该窗口多约 3 ms。

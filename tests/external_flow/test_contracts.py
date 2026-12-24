@@ -239,6 +239,18 @@ class ExternalFlowContracts(unittest.TestCase):
                     self.assertEqual(daemon['BundleProgram'], 'Contents/Library/LaunchServices/VPNRouteService')
                 self.assertNotIn('VPN_UNIFIED_HOST', graph)
 
+    def test_an_updated_app_replaces_the_running_service_before_a_session(self):
+        ui = ROOT / 'Packages/ExternalCore/Sources/ExternalPreview'
+        split = (ui / 'ApplicationSplit.swift').read_text()
+        self.assertLess(split.index('useInstalledService()\n                    try Task.checkCancellation()'),
+                        split.index('try await client.begin()'))
+        scope = (ui / 'ApplicationScopeClient.swift').read_text().split('func useInstalledService()')[1].split('static func audit')[0]
+        self.assertLess(scope.index('guard markerAbsent'), scope.index('registerAgainIfUpdated()'))
+        client = (ROOT / 'Packages/ExternalControl/Sources/ExternalControl/RouteService.swift').read_text()
+        update = client.split('func registerAgainIfUpdated()')[1].split('public static func checkConnection')[0]
+        self.assertLess(update.index('unregister()'), update.index('return try register()'))
+        self.assertIn('kSecCodeInfoUnique', client)
+
     def test_native_app_rule_comparison_is_in_memory_only(self):
         ui = ROOT / 'Packages/ExternalCore/Sources/ExternalPreview'
         sources = [(ui / file).read_text() for file in ['ApplicationRouteInspection.swift', 'ApplicationInspectionModel.swift']]

@@ -29,7 +29,7 @@
 1. 先在应用里关闭分流，再做第 4 项的检查。
 2. 仍有残留或显示“上次关闭待核对”时，用应用的「帮助与恢复」。不删除标记和锁文件，不清空路由表，不强制结束进程；处理不了就停下，告诉用户。
 3. 保存界面提示的原文，以及
-   `log show --last 10m --predicate 'subsystem == "io.github.xiaodou997.VPNSplitter"'` 的输出。日志只含固定的状态词，不含地址。
+   `log show --last 10m --predicate 'subsystem == "io.github.xiaodou997.VPNSplitter"'` 的输出。日志只含固定的状态词和计数，不含地址。会话由服务停止时，`session_ended` 一行写明原因。
 4. 要回到旧版时，确认第 4 项通过后，用备份整体替换应用。
 
 ## 回报格式

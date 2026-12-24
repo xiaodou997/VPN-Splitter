@@ -2,6 +2,7 @@
 #if os(macOS)
 import Foundation
 import Darwin
+import OSLog
 import SystemConfiguration
 import ExternalControl
 import ExternalCore
@@ -84,6 +85,7 @@ private actor RouteOwner {
             deadline = .now + .seconds(10)
             return .init(message.id)
         } catch {
+            report(message.action.rawValue, error)
             let reason: RouteServiceError
             if !stop() { reason = .cleanup }
             else if let code = error as? RouteServiceError { reason = code }
@@ -108,8 +110,22 @@ private actor RouteOwner {
             lease?.poll()
             reviews.reviewed(at: now, count: count)
         } else { lease?.watch() }
-        if let lease, lease.state != .active { stop(); return false }
+        if let lease, lease.state != .active {
+            report("review", lease.failure)
+            stop()
+            return false
+        }
         return true
+    }
+
+    /// The app only learns that something changed. The log also says which check
+    /// failed, in fixed words, counts and row shapes. No address or interface name.
+    private func report(_ step: String, _ error: (any Error)?) {
+        let word = (error as? any RawRepresentable)?.rawValue as? String ?? "other"
+        let detail = [lease?.observationErrorCode, lease?.snapshotChangeSummary, lease?.snapshotRouteChangeShapes]
+            .compactMap { $0 }.joined(separator: " ")
+        Logger(subsystem: "io.github.xiaodou997.VPNSplitter", category: "service")
+            .notice("session_ended step=\(step, privacy: .public) reason=\(word, privacy: .public) \(detail, privacy: .public)")
     }
 
     @discardableResult func stop() -> Bool {

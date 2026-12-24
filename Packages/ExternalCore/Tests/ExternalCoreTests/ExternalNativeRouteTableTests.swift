@@ -85,6 +85,28 @@ final class ExternalNativeRouteTableTests: XCTestCase {
         XCTAssertNotEqual(ExternalRouteEpoch.rows(router.rows), reference)
     }
 
+    /// Clones that netstat leaves out can hold anything. Known bits without a
+    /// letter and a cloning mask do not show in netstat either.
+    func testWhatNetstatDoesNotShowNeverRejectsTheTable() throws {
+        let clone = RTF_UP | RTF_HOST | RTF_GATEWAY | RTF_WASCLONED
+        let reference = try read(frame()).rows
+        for hidden in [
+            frame(ip: 0xc6336409, gateway: [4, 30, 0, 0], flags: clone, parent: RTF_PRCLONING),
+            frame(ip: 0xc6336409, flags: clone | Int32.min, parent: RTF_PRCLONING),
+            frame(ip: 0xc6336409, flags: clone, parent: RTF_PRCLONING) { $0.rtm_index = 8 }
+        ] {
+            let table = try read(hidden + frame())
+            XCTAssertEqual(table.rows, reference)
+            XCTAssertEqual(table.hidden, 1)
+        }
+        for bit in [RTF_LOCAL, RTF_DELCLONE, RTF_NOIFREF, RTF_PINNED, RTF_CONDEMNED, RTF_DEAD] {
+            XCTAssertEqual(try read(frame(flags: host | bit)).rows, reference)
+        }
+        XCTAssertEqual(try read(frame() + frame()).rows, reference)
+        // The same clone is judged once its parent makes it visible.
+        XCTAssertThrowsError(try read(frame(gateway: [4, 30, 0, 0], flags: clone)))
+    }
+
     func testBridgeRenderingMatchesOnlyAuditedPatterns() throws {
         var bridge: [UInt8] = [14, 18, 7, 0, UInt8(IFT_BRIDGE), 0, 6, 0, 10, 0, 255, 1, 2, 3, 0, 0]
         let table = try read(frame(gateway: bridge, flags: neighbor))
@@ -120,7 +142,7 @@ final class ExternalNativeRouteTableTests: XCTestCase {
             frame(gateway: [255, 2, 0, 0]), frame(gateway: [4, 30, 0, 0]),
             frame(mask: [6,0,0,0,255,32], flags: RTF_UP),
             frame(mask: [5,0,0,0,255]), frame(mask: [7,0,0,0,255,255,255], flags: RTF_UP),
-            frame(flags: RTF_UP), good
+            frame(flags: RTF_UP)
         ] { XCTAssertThrowsError(try read(good + bad)) }
         XCTAssertThrowsError(try read(Data(count: ExternalRouteTable.maximumBytes + 1)))
     }

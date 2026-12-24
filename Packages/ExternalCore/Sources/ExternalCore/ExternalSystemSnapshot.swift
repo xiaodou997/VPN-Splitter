@@ -16,7 +16,7 @@ public struct ExternalSystemSnapshotReader: Sendable {
         report: { event in
             // A fixed word only. Shows which reader a signed build ended up with.
             Logger(subsystem: "io.github.xiaodou997.VPNSplitter", category: "routes")
-                .notice("native_route_table=\(event.rawValue, privacy: .public)")
+                .notice("native_route_table=\(event.word, privacy: .public)")
         })
     /// The behavior before ADR-EX-INT-15. Also the way back: make it the default.
     public static let netstat = ExternalRouteSource(native: nil, system: systemRoutes)

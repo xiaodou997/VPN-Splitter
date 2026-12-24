@@ -2,6 +2,8 @@
 
 ## 当前交付与下一步
 
+2026-12-24 · S4-04 P3 [EX-INT-18 更新应用后换用新的后台服务](adr/ADR-EX-INT-18-service-after-update.md)，并修正原生路由读取过严和停止原因不可见。在独立分支上，尚未合入 main，未在 macOS 编译。
+
 2026-12-24 · S4-04 P3 [EX-FLOW-15 停止前先确认直连路径](evidence/ex-flow-15-idle-path-check.md)。安静时段的连续失败先经同一地址确认直连，不通才停止分流。已合入 main，真机功能待验。源码和 Linux 离线测试完成，macOS 编译与真机未执行。
 
 2026-12-24 · S4-04 P3 [EX-INT-15/16/17、EX-FLOW-14 降低采集与授权开销](evidence/ex-int-15-observation-cost.md)。原生读取路由表，一批地址共用一次前后核对，需要地址时立即通知，网络有变化才重新采集。按应用分流的提速批次，已合入 main，真机功能待验。源码和 Linux 离线测试完成，macOS 编译与真机未执行。
