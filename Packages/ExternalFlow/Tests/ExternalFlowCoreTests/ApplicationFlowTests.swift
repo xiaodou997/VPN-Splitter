@@ -137,6 +137,83 @@ final class ApplicationFlowTests: XCTestCase {
     }
 
     #if os(macOS)
+    func testApplicationScopeBatchesAreOrderedDeduplicatedAndBounded() throws {
+        let queue = ApplicationRouteQueue()
+        for i in 1...10 { XCTAssertFalse(try queue.submit(UInt32(i))) }
+        XCTAssertFalse(try queue.submit(2))
+        let first = try queue.advance(granted: [])
+        XCTAssertEqual(first, Array(1...8))
+        XCTAssertThrowsError(try queue.advance(granted: first.reversed()))
+        XCTAssertFalse(try queue.submit(3))
+        XCTAssertEqual(try queue.advance(granted: first), [9, 10])
+        XCTAssertTrue(try queue.submit(3))
+        XCTAssertThrowsError(try queue.advance(granted: first))
+        queue.stop()
+        XCTAssertThrowsError(try queue.submit(3))
+        let overflow = ApplicationRouteQueue()
+        for i in 1...48 { XCTAssertFalse(try overflow.submit(UInt32(i))) }
+        XCTAssertThrowsError(try overflow.submit(49))
+        XCTAssertThrowsError(try overflow.advance(granted: []))
+    }
+
+    func testNoImplicitScopedGrantsAndNoBatchInReport() throws {
+        var lease = ApplicationFlowLease(session: id, now: .now)
+        try lease.accept(.init(session: id, sequence: 0, plan: plan), now: .now)
+        XCTAssertThrowsError(try lease.accept(.init(session: id, sequence: 1, granted: [1]), now: .now))
+        let request = ApplicationFlowRequest(session: id, sequence: 1)
+        var report = ExternalFlowProbeReport()
+        report.rulesLoaded = 2
+        let reply = ApplicationFlowReply(request: request, report: report, sourceHits: [0, 0],
+                                         respondingFlows: [0, 0], requested: [123456789])
+        XCTAssertThrowsError(try reply.verified(for: request, plan: plan))
+        XCTAssertFalse(String(decoding: try JSONEncoder().encode(reply.report), as: UTF8.self).contains("123456789"))
+    }
+
+    func testApplicationFailuresLatchAcrossProtocolsAndResetOnlyInANewSession() throws {
+        let c = ProbeCounters()
+        let legacy = ProbeCounters()
+        c.recordRulesLoaded(2, sources: 2)
+        let policy = try ExternalFlowPolicy(rulesWire: plan.rules)
+        let evaluation = policy.evaluateWithDiagnostics(
+            .init(sourceAppSigningIdentifier: a.identifier, remoteHostname: nil, destinationIPv4: nil))
+        func finish(_ outcome: ExternalFlowRelayOutcome, udp: Bool = false, delivered: Bool = false) {
+            let flow = UUID()
+            c.record(udp ? .udp : .tcp, source: a.identifier, hasHostname: false, evaluation: evaluation, slot: 0)
+            if udp { c.recordRelayUDPStarted(id: flow) } else { c.recordRelayStarted(id: flow) }
+            if delivered { c.responseHandler(slot: 0, id: flow)?() }
+            if udp { c.recordRelayUDPEnded(outcome, id: flow) } else { c.recordRelayEnded(outcome, id: flow) }
+        }
+        for _ in 0..<4 { finish(.failed) }
+        finish(.failed, delivered: true)
+        for _ in 0..<4 { finish(.failed, udp: true) }
+        XCTAssertFalse(c.stoppedForFailures)
+        finish(.completed)
+        let closedID = UUID()
+        c.record(.udp, source: a.identifier, hasHostname: false, evaluation: evaluation, slot: 0)
+        c.recordRelayUDPStarted(id: closedID)
+        let late = c.responseHandler(slot: 0, id: closedID)
+        c.recordRelayUDPEnded(.cancelled, id: closedID)
+        for _ in 0..<4 { finish(.failed) }
+        late?()
+        finish(.cancelled)
+        XCTAssertFalse(c.stoppedForFailures)
+        finish(.failed, udp: true)
+        XCTAssertTrue(c.stoppedForFailures)
+        finish(.completed, delivered: true)
+        XCTAssertTrue(c.stoppedForFailures)
+        let request = ApplicationFlowRequest(session: id, sequence: 1)
+        let reply = c.reply(request)
+        XCTAssertTrue(reply.stoppedForFailures)
+        XCTAssertNoThrow(try reply.verified(for: request, plan: plan))
+        for _ in 0..<10 {
+            let flow = UUID()
+            legacy.recordRelayStarted(id: flow)
+            legacy.recordRelayEnded(.failed, id: flow)
+        }
+        XCTAssertFalse(legacy.stoppedForFailures)
+        XCTAssertFalse(ProbeCounters().stoppedForFailures)
+    }
+
     func testProviderCountersSeparateObservedAndDirectSlotsAcrossSessions() throws {
         let control = ApplicationFlowPlan.Identity(identifier: b.identifier, sources: b.sources, delivery: .system)
         let plan = ApplicationFlowPlan(applications: [control, a], interfaceIndex: 7)

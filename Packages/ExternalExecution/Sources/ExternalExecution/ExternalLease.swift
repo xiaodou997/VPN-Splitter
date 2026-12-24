@@ -20,9 +20,9 @@ public struct ExternalLeaseRoute: Hashable, Codable, Sendable {
     init(_ proposal: ExternalRouteProposal) {
         destination = proposal.destination; gateway = proposal.gateway; interface = proposal.interface
     }
-    func matches(_ route: ExternalRoute) -> Bool {
+    func matches(_ route: ExternalRoute, scoped: Bool = false) -> Bool {
         route.destination == destination && route.gateway == gateway.description && route.interface == interface &&
-        !route.scoped && route.usable && route.flags.contains("G") && route.flags.contains("S") &&
+        route.scoped == scoped && (!scoped || route.flags.contains("H")) && route.usable && route.flags.contains("G") && route.flags.contains("S") &&
         route.flags.contains("2") && !route.flags.contains("W") && !route.flags.contains("L") &&
         !route.flags.contains("D") && !route.flags.contains("M")
     }
@@ -37,6 +37,29 @@ public struct ExternalLeasePlan: Sendable, CustomStringConvertible, CustomDebugS
     public let reviewedAt: TimeInterval
     public let lifetime: TimeInterval
     public let controlledLifetime: Bool
+    public let scopedTrial: Bool
+    public let applicationScope: Bool
+
+    public static func applicationSession(observation: ExternalObservation, uptime: TimeInterval,
+                                          clock: TimeInterval) throws -> Self {
+        let single = try interfaceTrial(observation: observation, uptime: uptime, clock: clock, sample: .upper)
+        return .init(preview: single.preview, additions: single.additions, baseline: observation, reviewedAt: clock,
+                     lifetime: 120, controlledLifetime: false, scopedTrial: true, applicationScope: true)
+    }
+
+    /// A separate, fixed reviewed target. No generic scoped CIDR/renewal API.
+    public static func interfaceTrial(observation: ExternalObservation, uptime: TimeInterval,
+                                      clock: TimeInterval, sample: ExternalIPv4PathProbe.Sample = .lower) throws -> Self {
+        let reviewed = try prepare(rules: sample.rawValue + "/32", observation: observation, uptime: uptime, clock: clock)
+        guard reviewed.preview.topology.pattern == .splitDefault, reviewed.additions.count == 1,
+              let route = reviewed.additions.first,
+              !observation.routes.contains(where: { row in
+                  row.destination.contains(route.destination.networkAddress) &&
+                  (row.destination.prefixLength > 1 || (row.scoped && row.interface == route.interface))
+              }) else { throw ExternalLeaseFailure.routeRejected }
+        return .init(preview: reviewed.preview, additions: reviewed.additions, baseline: observation,
+                     reviewedAt: clock, lifetime: 15, controlledLifetime: false, scopedTrial: true, applicationScope: false)
+    }
     public static func prepare(rules: String, observation: ExternalObservation, uptime: TimeInterval,
                                clock: TimeInterval, lifetime: TimeInterval = 60, controlledLifetime: Bool = false) throws -> Self {
         guard clock.isFinite, clock >= 0, lifetime > 0, lifetime <= 60 else { throw ExternalLeaseFailure.limit }
@@ -49,7 +72,7 @@ public struct ExternalLeasePlan: Sendable, CustomStringConvertible, CustomDebugS
             throw ExternalLeaseFailure.limit
         }
         return Self(preview: preview, additions: preview.proposals.filter { $0.disposition == .wouldAdd }.map(ExternalLeaseRoute.init),
-                    baseline: observation, reviewedAt: clock, lifetime: lifetime, controlledLifetime: controlledLifetime)
+                    baseline: observation, reviewedAt: clock, lifetime: lifetime, controlledLifetime: controlledLifetime, scopedTrial: false, applicationScope: false)
     }
     public var description: String { "ExternalLeasePlan(<redacted>; not-authorized)" }
     public var debugDescription: String { description }
@@ -64,11 +87,17 @@ public enum ExternalRemoveResult { case acknowledged, refused, uncertain }
 /// Single-owner, synchronous calls. Implementations MUST NOT retry writes or equate
 /// an identical existing route with ownership. No generic command/path interface.
 public protocol ExternalRouteOperating: AnyObject {
+    var applicationScope: Bool { get }
+    var scopedTrial: Bool { get }
     func observe() throws -> ExternalObservation
     func drainEvents() -> Bool
     func add(_ route: ExternalLeaseRoute) -> ExternalAddResult
     func owns(_ token: UInt64) -> Bool
     func remove(_ token: UInt64) -> ExternalRemoveResult
+}
+public extension ExternalRouteOperating {
+    var applicationScope: Bool { false }
+    var scopedTrial: Bool { false }
 }
 public protocol ExternalLeaseJournaling: AnyObject {
     func begin(session: UUID, routes: [ExternalLeaseRoute]) throws
@@ -123,6 +152,7 @@ public final class ExternalLeaseTransaction {
         guard consent else { failure = .consentRequired; state = .closed; return }
         state = .applying
         do {
+            guard driver.scopedTrial == plan.scopedTrial, driver.applicationScope == plan.applicationScope else { throw ExternalLeaseFailure.invalidState }
             try checkLive(review: true)
             guard driver.drainEvents() else { throw ExternalLeaseFailure.observationFailed }
             try checkSnapshot(try driver.observe())
@@ -185,10 +215,63 @@ public final class ExternalLeaseTransaction {
             guard driver.drainEvents(), driver.owns(token) else { throw ExternalLeaseFailure.readbackFailed }
             let observation = try driver.observe()
             let rows = observation.routes.filter { $0.destination == route.destination }
-            guard rows.count == 1, let row = rows.first, route.matches(row) else { throw ExternalLeaseFailure.readbackFailed }
+            guard rows.count == 1, let row = rows.first, route.matches(row, scoped: plan.scopedTrial) else { throw ExternalLeaseFailure.readbackFailed }
             owned[owned.count - 1].row = row
             try checkSnapshot(observation)
             try note("addReadback", index)
+        }
+    }
+
+    #if os(macOS)
+    public func confirmApplicationPaths() throws {
+        poll()
+        guard state == .active, plan.applicationScope, !owned.isEmpty,
+              let link = plan.baseline.interfaces.first(where: { $0.name == plan.preview.topology.physical.interface }),
+              let vpn = plan.baseline.interfaces.first(where: { $0.name == plan.preview.topology.tunnelInterface }),
+              let index = link.linkIndex, index > 0 else { throw ExternalLeaseFailure.invalidState }
+        for item in owned {
+            let address = item.route.destination.networkAddress
+            guard let normal = ExternalIPv4PathProbe.selection(address, boundTo: nil).address,
+                  let direct = ExternalIPv4PathProbe.selection(address, boundTo: index).address,
+                  vpn.addresses.contains(IPv4Address(rawValue: normal)),
+                  link.addresses.contains(IPv4Address(rawValue: direct)), normal != direct else {
+                throw ExternalLeaseFailure.readbackFailed
+            }
+        }
+    }
+    #endif
+
+    /// Only the bound, independently approved foreground session may grow.
+    /// No removal/reuse during its lifetime, no combining adjacent hosts.
+    public func requireHosts(_ addresses: [UInt32]) throws {
+        guard state == .active, plan.applicationScope, (1...8).contains(addresses.count),
+              Set(addresses).count == addresses.count else { throw ExternalLeaseFailure.invalidState }
+        do {
+            try checkLive()
+            let snapshot = try driver.observe()
+            try checkSnapshot(snapshot)
+            let existing = Set(owned.map { $0.route.destination.networkAddress.rawValue })
+            let wants = addresses.filter { !existing.contains($0) }
+            guard !wants.isEmpty else { poll(); return }
+            guard owned.count + wants.count <= 48 else { throw ExternalLeaseFailure.limit }
+            let physical = plan.preview.topology.physical
+            let routes = try wants.map { address -> ExternalLeaseRoute in
+                let host = IPv4Address(rawValue: address)
+                guard ExternalPlanner.publicApplicationHost(host),
+                      !snapshot.routes.contains(where: {
+                          $0.destination.contains(host) && $0.destination.prefixLength > 1
+                      }) else { throw ExternalLeaseFailure.routeRejected }
+                return .init(destination: try IPv4CIDR(address: host, prefixLength: 32),
+                             gateway: physical.gateway, interface: physical.interface)
+            }
+            guard try reviewed(routes, observation: snapshot) == routes else { throw ExternalLeaseFailure.routeRejected }
+            try amend(owned.map(\.route) + routes)
+            for route in routes { try install(route, index: owned.count, refreshable: true) }
+            try checkLive()
+        } catch {
+            failure = error as? ExternalLeaseFailure ?? .observationFailed
+            stop()
+            throw error
         }
     }
 
@@ -263,7 +346,7 @@ public final class ExternalLeaseTransaction {
                     owned.remove(at: position)
                     continue
                 }
-                guard rows.count == 1, let row = rows.first, item.route.matches(row),
+                guard rows.count == 1, let row = rows.first, item.route.matches(row, scoped: plan.scopedTrial),
                       item.row == nil || row == item.row, driver.drainEvents(), driver.owns(item.token) else {
                     throw ExternalLeaseFailure.networkChanged
                 }
@@ -315,7 +398,7 @@ public final class ExternalLeaseTransaction {
                     stage = "alreadyAbsentJournal"
                     try note("alreadyAbsent", item.index); continue
                 }
-                guard rows.count == 1, let row = rows.first, item.route.matches(row),
+                guard rows.count == 1, let row = rows.first, item.route.matches(row, scoped: plan.scopedTrial),
                       item.row == nil || row == item.row, driver.drainEvents(), driver.owns(item.token) else {
                     recordCleanupFailure("ownershipCheck", "unconfirmed")
                     remaining.append(item); continue

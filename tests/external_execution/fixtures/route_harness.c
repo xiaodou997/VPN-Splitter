@@ -11,7 +11,7 @@ static struct { unsigned char bytes[512]; size_t length; int truncated; } messag
 static int head, tail, add_calls, delete_calls, fail_add, suppress_reply, wrong_seq, wrong_type, wrong_index;
 static int inject_after_get, root = 1, sockets, closes;
 static int get_calls, fault_get_index, get_fault, inject_before_add, suppress_delete;
-static int radix_replies;
+static int radix_replies, scope_mode, drop_scope;
 /* Independent dispatch metadata: not encoded in rt_msghdr or the IP payload.
  * A protocol-0 ADD echo must be filtered from an AF_INET-only subscriber. */
 static int socket_protocol, filtered_messages;
@@ -23,6 +23,7 @@ static void reset(void) {
     head = tail = add_calls = delete_calls = fail_add = suppress_reply = wrong_seq = wrong_type = wrong_index = 0;
     inject_after_get = table_count = sockets = closes = 0; root = 1; clock_ns = 1000000000ull;
     get_calls = fault_get_index = get_fault = inject_before_add = suppress_delete = radix_replies = 0;
+    scope_mode = drop_scope = 0;
     socket_protocol = -1; filtered_messages = 0; notification_hook = NULL;
 }
 int mach_timebase_info(mach_timebase_info_data_t *info) { info->numer = info->denom = 1; return 0; }
@@ -91,6 +92,8 @@ static void enqueue(er_spec spec, int type, int sequence, pid_t pid, int error, 
     struct rt_msghdr h; memcpy(&h, messages[tail].bytes, sizeof(h));
     h.rtm_type = (uint8_t)type; h.rtm_seq = sequence; h.rtm_pid = pid; h.rtm_errno = error;
     if (flags >= 0) h.rtm_flags = flags;
+    if (scope_mode && spec.prefix == 32 && (spec.destination == 0x01010101u || spec.destination == 0xdf050505u || spec.destination == 0x08080808u) && type != drop_scope)
+        h.rtm_flags |= RTF_IFSCOPE;
     memcpy(messages[tail].bytes, &h, sizeof(h)); messages[tail].length = length; messages[tail].truncated = 0; tail++;
 }
 ssize_t fake_write(int fd, const void *bytes, size_t n) {
@@ -102,6 +105,13 @@ ssize_t fake_write(int fd, const void *bytes, size_t n) {
         struct sockaddr_in dst; memcpy(&dst, (const unsigned char *)bytes + sizeof(h), sizeof(dst));
         req.destination = ntohl(dst.sin_addr.s_addr);
     } else { assert(decode(bytes, n, &req)); }
+    if (scope_mode) {
+        int readback = 0;
+        for (int i = 0; i < table_count; ++i) readback |= table[i].destination == req.destination;
+        if (h.rtm_type != RTM_GET || readback) {
+            assert((h.rtm_flags & RTF_IFSCOPE) && h.rtm_index == 2 && (req.destination == 0x01010101u || req.destination == 0xdf050505u || req.destination == 0x08080808u));
+        } else { assert(!(h.rtm_flags & RTF_IFSCOPE)); }
+    }
     if (notification_hook) notification_hook(h.rtm_type, h.rtm_seq, h.rtm_pid);
     if (h.rtm_type == RTM_GET) {
         ++get_calls;
@@ -422,6 +432,59 @@ int main(void) {
     assert(er_get_diagnostic(c).stage == ER_STAGE_DELETE && er_get_diagnostic(c).mutation_attempts == 2);
     assert(er_remove(c, added.token).status == 1 && delete_calls == 1); er_close(c); scenarios++;
     scenarios += netmask_scenarios();
+    // Only this one scoped /32 can be installed. Simulate losing the scope
+    // bit in each reply independently. Never retry or delete an unscoped key.
+    int stages[] = {0, RTM_ADD, RTM_GET, RTM_DELETE};
+    for (int k = 0; k < 4; k++) {
+        reset(); scope_mode = 1; drop_scope = stages[k];
+        c = er_open_scoped_trial(); assert(c);
+        assert(er_add(c, specimen()).status == 1 && !add_calls);
+        s = specimen(); s.destination = 0x01010101u;
+        added = er_add(c, s);
+        assert(add_calls == 1);
+        if (drop_scope == RTM_ADD) {
+            assert(added.status == 2 && !added.token && !delete_calls);
+        } else {
+            assert(!added.status && added.token);
+            er_spec clone = s; clone.interface_index = clone.tunnel_index;
+            enqueue(clone, RTM_ADD, 0, 777, 0, RTF_HOST | RTF_WASCLONED | RTF_IFSCOPE);
+            assert(er_drain(c) && er_owns(c, added.token));
+            er_result removed = er_remove(c, added.token);
+            if (drop_scope == RTM_GET) assert(removed.status == 1 && !delete_calls);
+            else if (drop_scope == RTM_DELETE) assert(removed.status == 2 && delete_calls == 1);
+            else assert(!removed.status && delete_calls == 1 && !table_count);
+            assert(er_add(c, s).status != 0 && add_calls == 1);
+        }
+        er_close(c); scenarios++;
+    }
+    reset(); scope_mode = 1;
+    c = er_open_scoped_trial(); s = specimen(); s.destination = 0x01010101u;
+    added = er_add(c, s); assert(added.token);
+    enqueue(s, RTM_CHANGE, 0, 777, 0, RTF_HOST | RTF_WASCLONED | RTF_IFSCOPE);
+    assert(er_drain(c) && !er_owns(c, added.token));
+    assert(er_remove(c, added.token).status == 1 && delete_calls == 0);
+    er_close(c); scenarios++;
+    reset(); scope_mode = 1; c = er_open_scoped_trial();
+    s = specimen(); s.destination = 0xdf050505u;
+    added = er_add(c, s); assert(added.token);
+    assert(er_remove(c, added.token).status == 0 && delete_calls == 1 && !table_count);
+    er_close(c); scenarios++;
+    reset(); scope_mode = 1; c = er_open_application(); assert(c);
+    uint32_t rejected[] = {0, 0x0a000001u, 0xac100001u, 0xc0a80101u, 0xc6120001u, 0x64400001u, 0x7f000001u};
+    for (size_t i = 0; i < sizeof(rejected)/sizeof(*rejected); ++i) {
+        s = specimen(); s.destination = rejected[i];
+        assert(er_add(c, s).status == 1 && !add_calls);
+    }
+    s = specimen(); s.prefix = 24; s.destination = 0x08080800u;
+    assert(er_add(c, s).status == 1 && !add_calls);
+    s.prefix = 32; s.destination = 0xdf050505u;
+    added = er_add(c, s); assert(added.token);
+    s.destination = 0x08080808u;
+    er_result another = er_add(c, s); assert(another.token && another.token != added.token);
+    assert(er_add(c, s).status == 1 && add_calls == 2);
+    assert(er_remove(c, another.token).status == 0 && er_owns(c, added.token));
+    assert(er_remove(c, added.token).status == 0 && delete_calls == 2 && !table_count);
+    er_close(c); scenarios++;
     printf("routing-socket-adapter=PASS scenarios=%d source=ACTUAL darwin_kernel_io=TEST_DOUBLES network=NOT_APPLIED\n", scenarios);
     return 0;
 }

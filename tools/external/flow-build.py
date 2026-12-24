@@ -14,6 +14,7 @@ from pathlib import Path
 import platform
 import plistlib
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -174,7 +175,7 @@ def main(argv: list[str] | None = None) -> int:
 
         app_info = plistlib.loads((app / "Contents/Info.plist").read_bytes())
         if app_info.get("CFBundleIdentifier") != APP_ID: raise ValueError("app-bundle-id")
-        marker = ("TrialV5" if args.sign else "ReviewV5") if args.applications else None
+        marker = ("TrialV6" if args.sign else "ReviewV6") if args.applications else None
         if any(p.get("VPNApplicationSplit") != marker for p in (app_info, info)):
             raise ValueError("application-mode")
         if args.applications:
@@ -185,6 +186,28 @@ def main(argv: list[str] | None = None) -> int:
         if args.sign:
             verify_signed(extension, identifier=EXT_ID, team=args.team_id, app=False)
             verify_signed(app, identifier=APP_ID, team=args.team_id, app=True)
+
+        if args.sign and args.applications:
+            # Separate foreground executable. No launchd registration or embedded
+            # authorization. It authenticates the signed GUI and vice versa.
+            agent = app.parent / "VPNApplicationScope"
+            build = ["/usr/bin/xcrun", "swift", "build", "--package-path", str(ROOT / "Packages/ExternalExecution"),
+                     "--scratch-path", str(run / "scope-build"), "--product", "VPNExternalLease", "-c", "release",
+                     "-Xswiftc", "-warnings-as-errors", "-Xcc", "-Wall", "-Xcc", "-Wextra", "-Xcc", "-Werror"]
+            with log_path.open("ab") as log:
+                subprocess.run(build, stdout=log, stderr=subprocess.STDOUT, timeout=600, check=True)
+            path = Path(output(build + ["--show-bin-path"]).splitlines()[-1]) / "VPNExternalLease"
+            shutil.copyfile(path, agent)
+            agent.chmod(0o700)
+            identifier = "io.github.xiaodou997.VPNSplitter.ScopeAgent"
+            run_checked(["/usr/bin/codesign", "--force", "--sign", args.identity, "--options", "runtime",
+                         "--timestamp", "--identifier", identifier, str(agent)])
+            run_checked(["/usr/bin/codesign", "--verify", "--strict", str(agent)])
+            fields = codesign_fields(agent)
+            if (fields.get("identifier") != identifier or fields.get("team") != args.team_id or
+                    fields.get("developer_id") != "yes" or fields.get("runtime") != "yes" or not fields.get("timestamp")):
+                raise ValueError("scope-agent-signature")
+            print(f"Scope agent: {agent}")
 
         digest = hashlib.sha256(binary.read_bytes()).hexdigest()
         signing = "LOCAL_DEVELOPER_ID_VERIFIED" if args.sign else "UNSIGNED"

@@ -50,6 +50,7 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
         var policy: ExternalFlowPolicy?
         var generation = UUID()
         var lease: ApplicationFlowLease?
+        var routes: ApplicationRouteQueue?
         var pathLost = false
         var monitor: NWPathMonitor?
         var timer: DispatchSourceTimer?
@@ -110,7 +111,7 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
 
     /// Install exactly once after the app has rechecked its saved selection.
     /// An expired or reordered message never extends the life of a policy.
-    func accept(_ request: ApplicationFlowRequest, counters: ProbeCounters) throws {
+    func accept(_ request: ApplicationFlowRequest, counters: ProbeCounters) throws -> [UInt32] {
         try state.withLock { s in
             guard var lease = s.lease, !s.pathLost else { throw ApplicationFlowError.unavailable }
             try lease.accept(request, now: .now)
@@ -118,9 +119,12 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
                   physical.index == Int(plan.interfaceIndex) else { throw ApplicationFlowError.unavailable }
             if request.sequence == 0 {
                 s.policy = try ExternalFlowPolicy(rulesWire: plan.rules)
+                s.routes = plan.scoped ? ApplicationRouteQueue() : nil
                 counters.recordRulesLoaded(plan.applications.count, sources: plan.sourceCount)
             }
+            let needed = try s.routes?.advance(granted: request.granted) ?? []
             s.lease = lease
+            return needed
         }
     }
 
@@ -136,6 +140,7 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
             return previous
         }
         guard let previous else { return false }
+        previous.routes?.stop()
         previous.timer?.cancel()
         previous.monitor?.cancel()
         for relay in previous.relays.values { Task { await relay.cancel() } }
@@ -152,6 +157,7 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
         let slot: Int?
         let unverified: Bool
         let owner: String?
+        let routes: ApplicationRouteQueue?
     }
 
     private func admission(_ metadata: NEFlowMetaData) -> Admission {
@@ -162,7 +168,7 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
             let authorized = s.lease == nil || source?.owner != nil
             return Admission(policy: authorized ? s.policy : nil, paused: s.paused || !s.valid,
                              interface: s.interface, generation: s.generation, application: s.lease != nil,
-                             slot: source?.slot, unverified: source == .unverified, owner: source?.owner)
+                             slot: source?.slot, unverified: source == .unverified, owner: source?.owner, routes: authorized ? s.routes : nil)
         }
     }
 
@@ -181,6 +187,7 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
     /// the flow on the system/VPN path. While paused, matched flows are taken
     /// over and closed immediately instead of being relayed or handed back.
     func handle(_ flow: NEAppProxyTCPFlow, counters: ProbeCounters) -> Bool {
+        guard !counters.stoppedForFailures else { return false }
         let ticket = admission(flow.metaData)
         let (policy, paused, interface) = (ticket.policy, ticket.paused, ticket.interface)
         let signingIdentifier = ticket.owner ?? flow.metaData.sourceAppSigningIdentifier
@@ -221,6 +228,7 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
     /// Gate, pause semantics and the shared concurrency registry are the same
     /// as for TCP.
     func handle(_ flow: NEAppProxyUDPFlow, counters: ProbeCounters) -> Bool {
+        guard !counters.stoppedForFailures else { return false }
         let ticket = admission(flow.metaData)
         let (policy, paused, interface) = (ticket.policy, ticket.paused, ticket.interface)
         let signingIdentifier = ticket.owner ?? flow.metaData.sourceAppSigningIdentifier
@@ -267,10 +275,10 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
             Self.close(flow)
             return
         }
-        counters.recordRelayStarted()
+        counters.recordRelayStarted(id: id)
         var outcome = ExternalFlowRelayOutcome.failed
         defer {
-            counters.recordRelayEnded(outcome)
+            counters.recordRelayEnded(outcome, id: id)
             state.withLock { _ = $0.relays.removeValue(forKey: id) }
             Task { await registry.release() }
             Self.close(flow)
@@ -278,15 +286,16 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
         do {
             try await Self.open(flow)
             let endpoint = flow.remoteFlowEndpoint
+            try await ticket.routes?.require(endpoint)
             let parameters = NWParameters.tcp
             parameters.requiredInterface = interface
             let connection = NWConnection(to: endpoint, using: parameters)
             let relay = ExternalFlowRelay(local: TCPFlowPipe(flow: flow),
                                           remote: ConnectionPipe(connection: connection),
                                           limits: limits,
-                                          onFirstResponse: counters.responseHandler(slot: ticket.slot))
+                                          onFirstResponse: counters.responseHandler(slot: ticket.slot, id: id))
             guard state.withLock({ s in
-                guard s.generation == ticket.generation, !s.paused, s.valid else { return false }
+                guard s.generation == ticket.generation, !s.paused, s.valid, !counters.stoppedForFailures else { return false }
                 s.relays[id] = relay
                 return true
             }) else { await relay.cancel(); return }
@@ -305,10 +314,10 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
             Self.close(flow)
             return
         }
-        counters.recordRelayUDPStarted()
+        counters.recordRelayUDPStarted(id: id)
         var outcome = ExternalFlowRelayOutcome.failed
         defer {
-            counters.recordRelayUDPEnded(outcome)
+            counters.recordRelayUDPEnded(outcome, id: id)
             state.withLock { _ = $0.udpRelays.removeValue(forKey: id) }
             Task { await registry.release() }
             Self.close(flow)
@@ -318,11 +327,11 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
             let source = UDPFlowSource(flow: flow, ipv4Only: ticket.application)
             let relay = ExternalFlowUDPRelay(
                 source: source,
-                factory: UDPLinkFactory(interface: interface, source: source),
+                factory: UDPLinkFactory(interface: interface, source: source, routes: ticket.routes),
                 limits: ExternalFlowUDPRelayLimits(idleTimeout: limits.idleTimeout),
-                onFirstResponse: counters.responseHandler(slot: ticket.slot))
+                onFirstResponse: counters.responseHandler(slot: ticket.slot, id: id))
             guard state.withLock({ s in
-                guard s.generation == ticket.generation, !s.paused, s.valid else { return false }
+                guard s.generation == ticket.generation, !s.paused, s.valid, !counters.stoppedForFailures else { return false }
                 s.udpRelays[id] = relay
                 return true
             }) else { await relay.cancel(); return }
@@ -532,11 +541,13 @@ private final class UDPFlowSource: ExternalFlowUDPDatagramSource, @unchecked Sen
 private struct UDPLinkFactory: ExternalFlowUDPLinkFactory {
     let interface: NWInterface
     let source: UDPFlowSource
+    let routes: ApplicationRouteQueue?
 
     func makeLink(endpoint: ExternalFlowUDPEndpoint) async throws -> any ExternalFlowUDPLink {
         guard let remote = source.nwEndpoint(for: endpoint) else {
             throw ExternalFlowRelayEngineError.connectionFailed
         }
+        try await routes?.require(remote)
         let parameters = NWParameters.udp
         parameters.requiredInterface = interface
         let connection = NWConnection(to: remote, using: parameters)

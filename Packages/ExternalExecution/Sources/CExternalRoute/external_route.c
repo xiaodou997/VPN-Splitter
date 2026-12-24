@@ -32,10 +32,10 @@ struct er_owned { er_spec spec; int receipt; };
 struct er_context {
     int fd, sequence, poisoned, used;
     pid_t pid;
-    int writable, failed;
+    int writable, failed, scoped_trial;
     uint32_t mutation_attempts;
     er_diagnostic diagnostic, first_failure;
-    struct er_owned owned[ER_LIMIT];
+    struct er_owned owned[48];
 };
 struct er_message {
     struct rt_msghdr header;
@@ -64,6 +64,15 @@ static uint32_t prefix_mask(unsigned n) { return n ? UINT32_MAX << (32u - n) : 0
 static int unicast(uint32_t value) {
     unsigned first = value >> 24;
     return first != 0 && first != 127 && first < 224 && (value >> 16) != 0xa9fe;
+}
+static int trial_target(er_spec s) {
+    return s.prefix == 32 && (s.destination == 0x01010101u || s.destination == 0xdf050505u);
+}
+static int application_target(er_spec s) {
+    uint32_t ip = s.destination;
+    return s.prefix == 32 && unicast(ip) && (ip >> 24) != 10 && (ip >> 22) != 0x191 &&
+        (ip >> 20) != 0xac1 && (ip >> 16) != 0xc0a8 && (ip >> 17) != (0xc6120000u >> 17) &&
+        (ip >> 8) != 0xc00000 && (ip >> 8) != 0xc00002 && (ip >> 8) != 0xc63364 && (ip >> 8) != 0xcb0071;
 }
 static int spec_valid(er_spec s) {
     return s.prefix >= 24 && s.prefix <= 32 && s.interface_index && s.tunnel_index &&
@@ -136,10 +145,11 @@ static int decode(const unsigned char *bytes, size_t length, struct er_message *
 static int same_key(const struct er_message *m, er_spec s) {
     return m->has_destination && m->destination == s.destination && m->prefix == s.prefix;
 }
-static int matches(const struct er_message *m, er_spec s) {
+static int matches(const struct er_message *m, er_spec s, int scoped) {
     const int required = RTF_UP | RTF_GATEWAY | RTF_STATIC | RTF_PROTO2;
-    const int forbidden = RTF_IFSCOPE | RTF_REJECT | RTF_BLACKHOLE | RTF_LLINFO | RTF_WASCLONED | RTF_DYNAMIC | RTF_MODIFIED;
-    return same_key(m, s) && m->has_gateway && m->gateway == s.gateway && m->index == s.interface_index &&
+    const int forbidden = RTF_REJECT | RTF_BLACKHOLE | RTF_LLINFO | RTF_WASCLONED | RTF_DYNAMIC | RTF_MODIFIED;
+    return !!(m->header.rtm_flags & RTF_IFSCOPE) == !!scoped &&
+        same_key(m, s) && m->has_gateway && m->gateway == s.gateway && m->index == s.interface_index &&
         (m->header.rtm_flags & required) == required && !(m->header.rtm_flags & forbidden);
 }
 /* Protocol-0 sockets also deliver IPv6 notifications. Only a fully framed,
@@ -193,7 +203,17 @@ static int event(er_context *c, const unsigned char *b, size_t n) {
             diagnose(c, ER_REASON_EVENT, m.decode_failure, 0); poison(c); return 0;
         }
         if (m.header.rtm_errno) return 1;
-        for (int i = 0; i < c->used; ++i) if (same_key(&m, c->owned[i].spec)) c->owned[i].receipt = 0;
+        for (int i = 0; i < c->used; ++i) {
+            const er_spec s = c->owned[i].spec;
+            if (!same_key(&m, s)) continue;
+            // A control socket may create its own scoped utun host clone.
+            // Its interface scope is a distinct kernel key. Any ambiguous
+            // notification or change on the physical scope still revokes.
+            const int clone = RTF_HOST | RTF_WASCLONED | RTF_IFSCOPE;
+            if (c->scoped_trial && m.index == s.tunnel_index &&
+                (m.header.rtm_flags & clone) == clone && !(m.header.rtm_flags & (RTF_STATIC | RTF_PROTO2))) continue;
+            c->owned[i].receipt = 0;
+        }
         return 1;
     }
     case RTM_GET: case RTM_MISS: case RTM_LOSING:
@@ -246,6 +266,13 @@ static int request(er_context *c, int type, er_spec s, unsigned char *bytes, siz
         h.rtm_addrs |= RTA_GATEWAY | RTA_NETMASK;
         sa.sin_addr.s_addr = htonl(s.gateway); if (!append(bytes, length, &sa, sizeof(sa))) return 0;
         sa.sin_addr.s_addr = htonl(prefix_mask(s.prefix)); if (!append(bytes, length, &sa, sizeof(sa))) return 0;
+    }
+    // Target/gateway preflight must use ordinary lookup. Only the dedicated
+    // trial socket can encode scoped mutations and its deletion readback.
+    if (c->scoped_trial && (type != RTM_GET || c->diagnostic.stage == ER_STAGE_REMOVE_GET)) {
+        if (!(c->scoped_trial == 2 ? application_target(s) : trial_target(s)) || !s.interface_index) return 0;
+        h.rtm_flags |= RTF_IFSCOPE;
+        h.rtm_index = s.interface_index;
     }
     struct sockaddr_dl link; memset(&link, 0, sizeof(link)); link.sdl_len = sizeof(link); link.sdl_family = AF_LINK;
     link.sdl_index = type == RTM_GET ? 0 : s.interface_index;
@@ -329,6 +356,16 @@ static er_context *open_context(int writable) {
     c->fd = fd; c->pid = getpid(); c->writable = writable; return c;
 }
 er_context *er_open(void) { return open_context(1); }
+er_context *er_open_scoped_trial(void) {
+    er_context *c = open_context(1);
+    if (c) c->scoped_trial = 1;
+    return c;
+}
+er_context *er_open_application(void) {
+    er_context *c = open_context(1);
+    if (c) c->scoped_trial = 2;
+    return c;
+}
 er_context *er_open_query(void) { return open_context(0); }
 void er_close(er_context *c) { if (c) { close(c->fd); memset(c, 0, sizeof(*c)); free(c); } }
 /* Slots are reused, but an ADD request sequence never wraps on this socket.
@@ -344,8 +381,12 @@ static int preflight(er_context *c, er_spec s) {
     begin_stage(c, ER_STAGE_TARGET_GET);
     int r = exchange(c, RTM_GET, s, &m);
     if (r) return r;
-    if (m.index != s.tunnel_index || m.prefix >= s.prefix || !(m.header.rtm_flags & RTF_UP) ||
-        (m.header.rtm_flags & (RTF_REJECT | RTF_BLACKHOLE | RTF_IFSCOPE))) {
+    const int cloned = RTF_UP | RTF_HOST | RTF_IFSCOPE | RTF_WASCLONED;
+    const int vpn_clone = c->scoped_trial == 2 && same_key(&m, s) && m.index == s.tunnel_index &&
+        (m.header.rtm_flags & cloned) == cloned &&
+        !(m.header.rtm_flags & (RTF_REJECT | RTF_BLACKHOLE | RTF_STATIC | RTF_PROTO2));
+    if (!vpn_clone && (m.index != s.tunnel_index || m.prefix >= s.prefix || !(m.header.rtm_flags & RTF_UP) ||
+        (m.header.rtm_flags & (RTF_REJECT | RTF_BLACKHOLE | RTF_IFSCOPE)))) {
         diagnose(c, ER_REASON_TARGET_PATH, 0, 0); return 1;
     }
     er_spec gateway = s; gateway.destination = s.gateway;
@@ -368,13 +409,15 @@ er_result er_add(er_context *c, er_spec s) {
     if (!c) return result(1, 0);
     if (!c->writable) { diagnose(c, ER_REASON_READ_ONLY, 0, 0); return result(3, 0); }
     if (!spec_valid(s) || c->poisoned) return result(1, 0);
+    if (c->scoped_trial == 2 && !application_target(s)) return result(1, 0);
+    if (c->scoped_trial == 1 && (!trial_target(s) || c->used)) return result(1, 0);
     int slot = c->used;
     for (int i = 0; i < c->used; ++i) {
         const er_spec old = c->owned[i].spec;
         if (old.destination == s.destination && old.prefix == s.prefix) return result(1, 0);
         if (!old.prefix) slot = i;
     }
-    if (slot >= ER_LIMIT) return result(1, 0);
+    if (slot >= (c->scoped_trial == 2 ? 48 : ER_LIMIT)) return result(1, 0);
     // A failed GET is uncertain observation, NOT an uncertain ADD.
     if (preflight(c, s)) return result(3, 0);
     struct er_message m;
@@ -385,7 +428,7 @@ er_result er_add(er_context *c, er_spec s) {
     if (slot == c->used) ++c->used;
     c->owned[slot] = (struct er_owned){s, c->sequence + 1};
     int r = exchange(c, RTM_ADD, s, &m);
-    if (r || !c->owned[slot].receipt || !matches(&m, s)) {
+    if (r || !c->owned[slot].receipt || !matches(&m, s, c->scoped_trial)) {
         if (!r) diagnose(c, ER_REASON_OWNERSHIP, 0, 0);
         c->owned[slot].receipt = 0;
         if (c->mutation_attempts == before) return result(3, 0);
@@ -402,12 +445,13 @@ er_result er_remove(er_context *c, uint64_t token) {
     if (slot < 0) return result(1, 0);
     er_spec s = c->owned[slot].spec; struct er_message m;
     int r = exchange(c, RTM_GET, s, &m);
-    if (r || !matches(&m, s) || !er_drain(c) || !er_owns(c, token)) return result(r == 2 ? 2 : 1, 0);
+    if (r || !matches(&m, s, c->scoped_trial) || !er_drain(c) || !er_owns(c, token)) return result(r == 2 ? 2 : 1, 0);
     /* No BSD CAS is available: the foreground trial requires a cooperative,
        controlled environment. A concurrent privileged replacement can still race. */
     begin_stage(c, ER_STAGE_DELETE);
     r = exchange(c, RTM_DELETE, s, &m);
-    if (r == 0 && !er_owns(c, token)) r = 2;
+    if (r == 0 && (!er_owns(c, token) ||
+                   (c->scoped_trial && !(m.header.rtm_flags & RTF_IFSCOPE)))) r = 2;
     if (r == 0) c->owned[slot].spec = (er_spec){0};
     c->owned[slot].receipt = 0; /* No retry or second delete with this receipt. */
     return result(r, 0);
@@ -416,6 +460,8 @@ er_result er_remove(er_context *c, uint64_t token) {
 /* No routing socket is ever opened on the offline-test platform. */
 struct er_context { int unused; };
 er_context *er_open(void) { return NULL; }
+er_context *er_open_scoped_trial(void) { return NULL; }
+er_context *er_open_application(void) { return NULL; }
 er_context *er_open_query(void) { return NULL; }
 er_result er_probe(er_context *c, er_spec s) { (void)c; (void)s; return (er_result){1, 0}; }
 er_diagnostic er_get_diagnostic(const er_context *c) { (void)c; er_diagnostic d = {0}; d.reason = ER_REASON_INVALID; return d; }

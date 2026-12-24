@@ -64,6 +64,7 @@ struct ApplicationReview: Sendable {
         var delivery: ApplicationFlowPlan.Delivery?
     }
 
+    var useScope = false
     let selection: ApplicationSelection
     var groups: [Group]
     private var otherDirection: [Group]?
@@ -184,7 +185,7 @@ struct ApplicationReview: Sendable {
             }
             return .init(identifier: group.owner, sources: sources, delivery: group.delivery)
         }
-        let plan = ApplicationFlowPlan(applications: applications, interfaceIndex: interfaceIndex)
+        let plan = ApplicationFlowPlan(applications: applications, interfaceIndex: interfaceIndex, scoped: useScope)
         do {
             _ = try plan.validated()
             let message = ApplicationFlowRequest(session: UUID(), sequence: 0, plan: plan)

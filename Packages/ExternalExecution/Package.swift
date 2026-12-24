@@ -11,7 +11,7 @@ let package = Package(
     targets: [
         .target(name: "CExternalRoute", publicHeadersPath: "include"),
         .target(name: "ExternalExecution", dependencies: ["ExternalCore", "PolicyCore", "CExternalRoute"]),
-        .executableTarget(name: "ExternalLease", dependencies: ["ExternalExecution", "ExternalCore", "PolicyCore", "CExternalRoute"]),
+        .executableTarget(name: "ExternalLease", dependencies: ["ExternalExecution", "ExternalCore", "PolicyCore", "CExternalRoute", "ExternalControl"]),
         .executableTarget(name: "ExternalHelper", dependencies: ["ExternalControl", "ExternalExecution", "ExternalCore", "CExternalRoute"],
             linkerSettings: [.linkedFramework("SystemConfiguration", .when(platforms: [.macOS]))]),
         .testTarget(name: "ExternalExecutionTests", dependencies: ["ExternalExecution", "ExternalCore", "PolicyCore"])

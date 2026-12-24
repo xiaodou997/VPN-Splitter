@@ -19,27 +19,55 @@ public final class ExternalLeaseFileJournal: ExternalLeaseJournaling {
     private let directoryFD: Int32
     private let lockFD: Int32
     private let owner: uid_t
+    private let maximum: Int
     private var activeFD: Int32 = -1
     private var count = 0
     private var sessionID: UUID?
     private var auditedRoutes: [ExternalLeaseRoute]?
     private static let schema = "external-lease-intent-v1"
     private static let events: Set<String> = ["willAdd", "addAcknowledged", "addReadback", "willRemove", "removeReadback", "alreadyAbsent"]
+    // Separate metadata-only trial namespace. The GUI can stat the known
+    // name, but cannot enumerate the directory or read either 0600 file.
+    private static let trialPath = "/private/var/run/io.github.xiaodou997.VPNSplitter.InterfaceTrial"
+    private static let legacyPath = "/private/var/run/io.github.xiaodou997.VPNSplitter.ExternalLease"
+    private var exclusion: ExternalLeaseFileJournal?
+
+    public static func scopeTrialHost() throws -> ExternalLeaseFileJournal {
+        guard getuid() == 0, geteuid() == 0 else { throw ExternalLeaseFailure.consentRequired }
+        let trial = try ExternalLeaseFileJournal(directory: URL(fileURLWithPath: trialPath), owner: 0, trial: true)
+        var info = stat()
+        if lstat(legacyPath, &info) == 0 {
+            let other = try ExternalLeaseFileJournal(directory: URL(fileURLWithPath: legacyPath), owner: 0)
+            guard try other.auditCandidates().isEmpty else { throw ExternalLeaseFailure.recoveryRequired }
+            trial.exclusion = other
+        } else if errno != ENOENT { throw ExternalLeaseFailure.recoveryRequired }
+        return trial
+    }
+
     public static func foregroundHost() throws -> ExternalLeaseFileJournal {
         guard getuid() == 0, geteuid() == 0 else { throw ExternalLeaseFailure.consentRequired }
         // Parent is OS-owned. Never use HOME, SUDO_UID, a user-provided filename, or
         // a path inside the writable checkout for root journal/lock publication.
-        return try .init(directory: URL(fileURLWithPath: "/private/var/run/io.github.xiaodou997.VPNSplitter.ExternalLease"), owner: 0)
+        let legacy = try ExternalLeaseFileJournal(directory: URL(fileURLWithPath: legacyPath), owner: 0)
+        var info = stat()
+        if lstat(trialPath, &info) == 0 {
+            let trial = try ExternalLeaseFileJournal(directory: URL(fileURLWithPath: trialPath), owner: 0, trial: true)
+            guard try trial.auditCandidates().isEmpty else { throw ExternalLeaseFailure.recoveryRequired }
+            legacy.exclusion = trial
+        } else if errno != ENOENT { throw ExternalLeaseFailure.recoveryRequired }
+        return legacy
     }
-    // Internal injection for temporary-file tests. Production uses only foregroundHost().
-    init(directory: URL, owner: uid_t) throws {
-        let made = directory.path.withCString { mkdir($0, 0o700) }
+    // Internal injection for temporary-file tests. Production paths are fixed above.
+    init(directory: URL, owner: uid_t, trial: Bool = false) throws {
+        maximum = trial ? 48 : 8
+        let mode: mode_t = trial ? 0o711 : 0o700
+        let made = directory.path.withCString { mkdir($0, mode) }
         guard made == 0 || errno == EEXIST else { throw ExternalLeaseFailure.journalFailed }
         let dir = directory.path.withCString { open($0, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC) }
         guard dir >= 0 else { throw ExternalLeaseFailure.journalFailed }
         var info = stat()
         guard fstat(dir, &info) == 0, info.st_mode & mode_t(S_IFMT) == mode_t(S_IFDIR),
-              info.st_uid == owner, info.st_mode & 0o777 == 0o700 else {
+              info.st_uid == owner, info.st_mode & 0o7777 == mode else {
             close(dir); throw ExternalLeaseFailure.journalFailed
         }
         let lock = openat(dir, "lease.lock", O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0o600)
@@ -54,7 +82,7 @@ public final class ExternalLeaseFileJournal: ExternalLeaseJournaling {
         close(lockFD); close(directoryFD) // Never unlink a lock to release it.
     }
     public func begin(session: UUID, routes: [ExternalLeaseRoute]) throws {
-        guard activeFD < 0, (1...8).contains(routes.count) else { throw ExternalLeaseFailure.journalFailed }
+        guard activeFD < 0, (1...maximum).contains(routes.count) else { throw ExternalLeaseFailure.journalFailed }
         let data: Data
         do {
             let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
@@ -81,7 +109,7 @@ public final class ExternalLeaseFileJournal: ExternalLeaseJournaling {
     /// currently intended owned set, then rebind the descriptor. A crash leaves either
     /// the old or the new complete marker; the recovery audit reads only the header.
     public func amend(routes: [ExternalLeaseRoute]) throws {
-        guard activeFD >= 0, let session = sessionID, (1...8).contains(routes.count) else {
+        guard activeFD >= 0, let session = sessionID, (1...maximum).contains(routes.count) else {
             throw ExternalLeaseFailure.journalFailed
         }
         let data: Data
@@ -148,7 +176,7 @@ public final class ExternalLeaseFileJournal: ExternalLeaseJournaling {
         }
         do {
             let header = try JSONDecoder().decode(Header.self, from: Data(bytes.prefix(newline)))
-            guard header.schema == Self.schema, (1...8).contains(header.routes.count),
+            guard header.schema == Self.schema, (1...maximum).contains(header.routes.count),
                   Set(header.routes).count == header.routes.count,
                   header.routes.allSatisfy({ (24...32).contains($0.destination.prefixLength) &&
                       (1...32).contains($0.interface.utf8.count) && $0.interface.utf8.allSatisfy {

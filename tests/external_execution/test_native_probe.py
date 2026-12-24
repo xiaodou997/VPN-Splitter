@@ -23,6 +23,8 @@ int32_t test_gets(void) { return gets; }
 int32_t test_adds(void) { return adds; }
 int32_t test_removes(void) { return removes; }
 er_context *er_open(void) { return calloc(1,sizeof(er_context)); }
+er_context *er_open_scoped_trial(void) { abort(); }
+er_context *er_open_application(void) { abort(); }
 er_context *er_open_query(void) { er_context *c=er_open(); if(c)c->query=1; return c; }
 void er_close(er_context *c) { free(c); }
 int32_t er_drain(er_context *c) { (void)c; return 1; }

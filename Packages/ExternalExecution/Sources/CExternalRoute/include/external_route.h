@@ -28,6 +28,8 @@ enum { ER_REASON_NONE, ER_REASON_INVALID, ER_REASON_READ_ONLY, ER_REASON_POISONE
        ER_REASON_POLL, ER_REASON_REPLY_TYPE, ER_REASON_DECODE, ER_REASON_REPLY_KEY,
        ER_REASON_KERNEL, ER_REASON_TARGET_PATH, ER_REASON_GATEWAY_PATH, ER_REASON_OWNERSHIP };
 er_context *er_open(void);
+er_context *er_open_application(void); /* foreground authenticated app session */
+er_context *er_open_scoped_trial(void); /* one fixed, interface-scoped /32 per context */
 er_context *er_open_query(void); /* GET-only context, including when opened as root. */
 er_result er_probe(er_context *context, er_spec spec); /* two GETs, no ADD/DELETE/receipt */
 er_diagnostic er_get_diagnostic(const er_context *context);

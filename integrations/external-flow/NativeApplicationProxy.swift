@@ -145,6 +145,11 @@ final class NativeApplicationProxy: NSObject, ApplicationProxyPort, @preconcurre
         return value.manager
     }
 
+    func checkDirectPath(_ path: ApplicationPath, scoped: Bool, handshake: Bool) async throws {
+        try ApplicationDirectPath.verifyRoutes(path, scoped: scoped)
+        if handshake { try await ApplicationDirectPath.handshake(path) }
+    }
+
     func start(_ id: UUID) async throws {
         guard try await inspect() == nil else { throw ApplicationSplitFailure.ownership }
         try Task.checkCancellation()

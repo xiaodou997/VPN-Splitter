@@ -13,20 +13,44 @@ final class ProbeCounters: @unchecked Sendable {
     private var sourceHits: [Int] = []
     private var respondingFlows: [Int] = []
 
-    func responseHandler(slot: Int?) -> (@Sendable () -> Void)? {
+    // Only application sessions have source slots. All state belongs to the
+    // same Runtime as the counters, including callbacks arriving after stop.
+    private var responsesByActiveFlow: [UUID: Bool] = [:]
+    private var failures = 0
+    var stoppedForFailures: Bool {
+        lock.withLock { failures >= ApplicationFlowReply.failureLimit }
+    }
+
+    private func finished(_ outcome: ExternalFlowRelayOutcome, id: UUID?) {
+        guard let id, let delivered = responsesByActiveFlow.removeValue(forKey: id) else { return }
+        guard failures < ApplicationFlowReply.failureLimit else { return }
+        switch outcome {
+        case .completed: failures = 0
+        case .failed: failures = delivered ? 0 : failures + 1
+        case .cancelled: break
+        }
+    }
+
+    func responseHandler(slot: Int?, id: UUID? = nil) -> (@Sendable () -> Void)? {
         guard let slot else { return nil }
         return { [weak self] in
             guard let self else { return }
             self.lock.lock(); defer { self.lock.unlock() }
             guard self.respondingFlows.indices.contains(slot), self.respondingFlows[slot] < self.sourceHits[slot] else { return }
+            if let id {
+                guard self.responsesByActiveFlow[id] == false else { return }
+                self.responsesByActiveFlow[id] = true
+            }
+            if self.failures < ApplicationFlowReply.failureLimit { self.failures = 0 }
             self.respondingFlows[slot] += 1
         }
     }
 
-    func reply(_ request: ApplicationFlowRequest) -> ApplicationFlowReply {
+    func reply(_ request: ApplicationFlowRequest, requested: [UInt32] = []) -> ApplicationFlowReply {
         lock.lock(); defer { lock.unlock() }
         return .init(request: request, report: report, sourceHits: sourceHits,
-                     respondingFlows: respondingFlows, unverifiedSources: unverifiedSources)
+                     respondingFlows: respondingFlows, unverifiedSources: unverifiedSources,
+                     stoppedForFailures: failures >= ApplicationFlowReply.failureLimit, requested: requested)
     }
     func record(_ transport: FlowTransport, source: String?, hasHostname: Bool,
                 evaluation: ExternalFlowEvaluation? = nil, unverified: Bool = false, slot: Int? = nil) {
@@ -57,11 +81,15 @@ final class ProbeCounters: @unchecked Sendable {
     func recordRelayRefusedLimit() { lock.lock(); report.relayRefusedLimit += 1; lock.unlock() }
     func recordRelayRefusedPaused() { lock.lock(); report.relayRefusedPaused += 1; lock.unlock() }
     func recordRelayUDPRefusedLimit() { lock.lock(); report.relayUDPRefusedLimit += 1; lock.unlock() }
-    func recordRelayStarted() {
-        lock.lock(); report.relayStarted += 1; report.relayActive += 1; lock.unlock()
-    }
-    func recordRelayEnded(_ outcome: ExternalFlowRelayOutcome) {
+    func recordRelayStarted(id: UUID? = nil) {
         lock.lock(); defer { lock.unlock() }
+        if let id, !sourceHits.isEmpty { responsesByActiveFlow[id] = false }
+        report.relayStarted += 1
+        report.relayActive += 1
+    }
+    func recordRelayEnded(_ outcome: ExternalFlowRelayOutcome, id: UUID? = nil) {
+        lock.lock(); defer { lock.unlock() }
+        finished(outcome, id: id)
         report.relayActive = max(0, report.relayActive - 1)
         switch outcome {
         case .completed: report.relayCompleted += 1
@@ -69,11 +97,15 @@ final class ProbeCounters: @unchecked Sendable {
         case .cancelled: report.relayCancelled += 1
         }
     }
-    func recordRelayUDPStarted() {
-        lock.lock(); report.relayUDPStarted += 1; report.relayUDPActive += 1; lock.unlock()
-    }
-    func recordRelayUDPEnded(_ outcome: ExternalFlowRelayOutcome) {
+    func recordRelayUDPStarted(id: UUID? = nil) {
         lock.lock(); defer { lock.unlock() }
+        if let id, !sourceHits.isEmpty { responsesByActiveFlow[id] = false }
+        report.relayUDPStarted += 1
+        report.relayUDPActive += 1
+    }
+    func recordRelayUDPEnded(_ outcome: ExternalFlowRelayOutcome, id: UUID? = nil) {
+        lock.lock(); defer { lock.unlock() }
+        finished(outcome, id: id)
         report.relayUDPActive = max(0, report.relayUDPActive - 1)
         switch outcome {
         case .completed: report.relayUDPCompleted += 1
@@ -111,7 +143,7 @@ public final class ExternalTransparentProbeProvider: NETransparentProxyProvider,
         previous.engine.stop()
         let (engine, counters) = (next.engine, next.counters)
         if let marker = applicationHost {
-            guard marker == "TrialV5",
+            guard marker == "TrialV6",
                   let config = (protocolConfiguration as? NETunnelProviderProtocol)?.providerConfiguration,
                   config.count == 1, let id = config[ApplicationFlowRequest.preference] as? String,
                   let session = UUID(uuidString: id) else {
@@ -192,8 +224,8 @@ public final class ExternalTransparentProbeProvider: NETransparentProxyProvider,
         if applicationHost != nil {
             do {
                 let request = try ApplicationFlowRequest.read(messageData)
-                try engine.accept(request, counters: counters)
-                let reply = counters.reply(request)
+                let requested = try engine.accept(request, counters: counters)
+                let reply = counters.reply(request, requested: requested)
                 completionHandler?(try JSONEncoder().encode(reply))
             } catch { completionHandler?(nil) }
             return

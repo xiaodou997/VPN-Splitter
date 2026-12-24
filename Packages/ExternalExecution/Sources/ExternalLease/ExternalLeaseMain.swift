@@ -12,9 +12,18 @@ import Darwin
 /// privilege escalation, shell commands, arbitrary file requests or secret inputs.
 @main
 struct ExternalLeaseMain {
-    static func main() {
+    static func main() async {
         #if os(macOS)
-        let code = run(Array(CommandLine.arguments.dropFirst()))
+        let args = Array(CommandLine.arguments.dropFirst())
+        if args == ["scope-app"] { Darwin.exit(ApplicationScopeHost.run()) }
+        if args.count == 1, ["scope-check", "scope-trial", "scope-check-upper", "scope-trial-upper"].contains(args[0]) {
+            Darwin.exit(await InterfaceTrial.run(apply: args[0].hasPrefix("scope-trial"),
+                                                 sample: args[0].hasSuffix("-upper") ? .upper : .lower))
+        }
+        if args == ["scope-audit"] || args == ["scope-clear-absent-marker"] {
+            Darwin.exit(InterfaceTrial.audit(clear: args[0] == "scope-clear-absent-marker"))
+        }
+        let code = run(args)
         Darwin.exit(code)
         #else
         print("E_PLATFORM: the External foreground executor requires macOS 26+ arm64; network=NOT_APPLIED")
@@ -119,6 +128,12 @@ struct ExternalLeaseMain {
         VPNExternalLease inspect <IPv4/CIDR> ...  只读检查，不申请权限
         VPNExternalLease probe <IPv4/CIDR> ...    原生 GET 预检；不写路由、不碰恢复标记、无需 sudo
         VPNExternalLease apply <IPv4/CIDR> ...    需要本机管理员启动及终端 APPLY 确认；最多 8 项 /24–/32、60 秒
+        VPNExternalLease scope-check             仅检查普通与网卡绑定选路，不发包、不写路由
+        VPNExternalLease scope-trial             隔离环境管理员确认，单点接口路由及 TCP 握手对照，结束即撤销
+        VPNExternalLease scope-check-upper / scope-trial-upper  同上，目标改为 223.5.5.5
+        VPNExternalLease scope-app               限签名版和管理员终端确认的短时应用验证
+        VPNExternalLease scope-audit             管理员核查单点接口试验标记，不删除路由
+        VPNExternalLease scope-clear-absent-marker 仅在试验地址的路由已不存在时清除试验标记
         VPNExternalLease audit                   管理员只读核查崩溃遗留标记；不删除路由
         VPNExternalLease clear-absent-marker     仅在全部候选及更具体路由均不存在时删除本工具标记；不改网络
         此工具不是一键 GUI Helper，不使用 WG 签名，也不绕过企业强制策略。不要用 sudo 构建或启动预览 GUI。

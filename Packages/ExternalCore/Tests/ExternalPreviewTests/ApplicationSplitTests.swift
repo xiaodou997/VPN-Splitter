@@ -11,6 +11,13 @@ private final class FakeApplicationPort: ApplicationProxyPort {
     var owner: UUID?
     var failCleanup = false
     var wrongReply = false
+    var checks: [Bool] = []
+    var pathFailure: ApplicationSplitFailure?
+    var trip = false
+    func checkDirectPath(_ path: ApplicationPath, scoped: Bool, handshake: Bool) async throws {
+        checks.append(handshake)
+        if let pathFailure { throw pathFailure }
+    }
     var starts = 0
     var stops = 0
     var calls = 0
@@ -33,8 +40,15 @@ private final class FakeApplicationPort: ApplicationProxyPort {
         var report = ExternalFlowProbeReport()
         report.rulesLoaded = lease?.plan?.applications.count ?? 0
         report.record(transport: .tcp, category: .other, hasSource: true, hasHostname: false, applicationMatched: true)
+        if trip {
+            for _ in 1..<5 {
+                report.record(transport: .tcp, category: .other, hasSource: true, hasHostname: false, applicationMatched: true)
+            }
+            report.relayStarted = 5
+            report.relayFailed = 5
+        }
         return .init(request: wrongReply ? .init(session: UUID(), sequence: request.sequence) : request,
-                     report: report, sourceHits: [1], respondingFlows: [0])
+                     report: report, sourceHits: [trip ? 5 : 1], respondingFlows: [0], stoppedForFailures: trip)
     }
     func remove(_ id: UUID) async throws {
         guard !failCleanup, owner == id else { throw ApplicationSplitFailure.ownership }
@@ -297,6 +311,90 @@ final class ApplicationSplitTests: XCTestCase {
         try manager.removeItem(at: current)
         try manager.createSymbolicLink(at: current, withDestinationURL: root.appendingPathComponent("External"))
         XCTAssertEqual(try ExternalApplicationCatalog.nestedBundles(in: app).map(\.lastPathComponent), ["Service.app"])
+    }
+
+    @MainActor func testRouteSamplesRequireBothHalvesAndIndependentSources() throws {
+        let path = try ApplicationFixture.path()
+        let lan = try IPv4Address("192.168.50.9").rawValue
+        let vpn = try IPv4Address("10.20.0.2").rawValue
+        var calls = 0
+        try ApplicationDirectPath.verifyRoutes(path) { _, index in
+            calls += 1
+            if let index { XCTAssertEqual(index, 7); return lan }
+            return vpn
+        }
+        XCTAssertEqual(calls, 4)
+        try ApplicationDirectPath.verifyRoutes(path, scoped: true) { sample, index in
+            XCTAssertEqual(sample, .upper)
+            return index == nil ? vpn : lan
+        }
+        for sample in ApplicationDirectPath.samples {
+            for bad in [nil, vpn] {
+                XCTAssertThrowsError(try ApplicationDirectPath.verifyRoutes(path) { host, index in
+                    if index == nil { return vpn }
+                    return host == sample ? bad : lan
+                })
+            }
+            XCTAssertThrowsError(try ApplicationDirectPath.verifyRoutes(path) { host, index in
+                index == nil && host != sample ? vpn : lan
+            })
+        }
+    }
+
+    @MainActor func testApplicationRouteReadbackRequiresOnlyAcknowledgedScopedHosts() throws {
+        let path = try ApplicationFixture.path()
+        let address = try IPv4Address("223.5.5.5")
+        let row = ExternalRoute(destination: try IPv4CIDR("223.5.5.5/32"),
+                                gateway: path.physical.gateway.description, interface: path.link.name, flags: "UGHS2I")
+        for flags in ["UGHS2I", "UGHS2", "UGHSI", "UGHS2IW"] {
+            let next = ExternalRoute(destination: row.destination, gateway: row.gateway, interface: row.interface, flags: flags)
+            let snapshot = try ExternalObservation(capturedAtUptime: 7, interfaces: [path.link, path.vpn],
+                physicalPaths: [path.physical], routes: path.routes.union([next]), observedDNSServers: [])
+            let actual = try ApplicationPath(snapshot, now: 7.1)
+            XCTAssertEqual(actual.matches(path, granted: [address.rawValue]), flags == "UGHS2I")
+            XCTAssertFalse(actual.matches(path, granted: []))
+            XCTAssertFalse(actual.matches(path, granted: [address.rawValue + 1]))
+        }
+        XCTAssertFalse(path.matches(path, granted: [address.rawValue]))
+    }
+
+    @MainActor func testBlockedRouteAndFailedHandshakeNeverCreateProxy() async throws {
+        let f = ApplicationFixture()
+        defer { f.cleanup() }
+        let session = f.make()
+        try await f.authorize(session)
+        XCTAssertTrue(f.port.checks.isEmpty)
+        for error: ApplicationSplitFailure in [.noDirectRoute, .handshake, .originalRoute] {
+            f.port.pathFailure = error
+            f.begin(session)
+            try await f.wait(session, .idle)
+            XCTAssertEqual(session.feedback, error.message)
+            XCTAssertTrue(session.failed)
+            XCTAssertEqual(f.port.starts, 0)
+            XCTAssertEqual(f.port.stops, 0)
+            XCTAssertNil(f.port.owner)
+        }
+        XCTAssertEqual(f.port.checks, [true, true, true])
+    }
+
+    @MainActor func testRouteLostBeforeCommitAndTrippedSessionAreRemoved() async throws {
+        for lost in [true, false] {
+            let f = ApplicationFixture()
+            defer { f.cleanup() }
+            let session = f.make()
+            try await f.authorize(session)
+            f.port.beforeStartReturns = { [weak f] in
+                if lost { f?.port.pathFailure = .noDirectRoute } else { f?.port.trip = true }
+            }
+            f.begin(session)
+            try await f.wait(session, .idle)
+            XCTAssertEqual(f.port.checks, [true, false])
+            XCTAssertEqual(f.port.starts, 1)
+            XCTAssertEqual(f.port.calls, lost ? 0 : 1)
+            XCTAssertEqual(f.port.stops, 1)
+            XCTAssertNil(f.port.owner)
+            XCTAssertEqual(session.feedback, (lost ? ApplicationSplitFailure.noDirectRoute : .repeatedFailures).message)
+        }
     }
 
     @MainActor func testExplicitConsentOneStartThenOwnedStop() async throws {

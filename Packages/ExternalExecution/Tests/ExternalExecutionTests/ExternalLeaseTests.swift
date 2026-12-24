@@ -24,15 +24,17 @@ private func snapshot(rows: Set<ExternalRoute>? = nil, dns: String = "10.8.0.53"
         physicalPaths: [.init(service: "service-a", interface: "en7", gateway: IPv4Address(gateway), networks: [IPv4CIDR("192.0.2.0/24")])],
         routes: routes, observedDNSServers: [IPv4Address(dns)])
 }
-private func row(_ route: ExternalLeaseRoute) -> ExternalRoute {
+private func row(_ route: ExternalLeaseRoute, scoped: Bool = false) -> ExternalRoute {
     .init(destination: route.destination, gateway: route.gateway.description, interface: route.interface,
-          flags: route.destination.prefixLength == 32 ? "UGHS2" : "UGS2")
+          flags: scoped ? "UGHS2I" : (route.destination.prefixLength == 32 ? "UGHS2" : "UGS2"))
 }
 private func plan(_ rules: String = "198.51.100.4", baseline: ExternalObservation? = nil) throws -> ExternalLeasePlan {
     try .prepare(rules: rules, observation: baseline ?? snapshot(), uptime: 101, clock: 10)
 }
 private final class Clock { var now = 11.0; var cancelled = false }
 private final class Driver: ExternalRouteOperating {
+    var applicationScope = false
+    var scopedTrial = false
     var rows: Set<ExternalRoute>
     var dns = "10.8.0.53"
     var capturedAt: TimeInterval = 100
@@ -64,7 +66,7 @@ private final class Driver: ExternalRouteOperating {
             return .uncertain
         }
         let token = next; next += 1; receipts[token] = route; live.insert(token)
-        if !omitAddRow { rows.insert(row(route)) }
+        if !omitAddRow { rows.insert(row(route, scoped: scopedTrial)) }
         afterAdd?()
         return .acknowledged(token)
     }
@@ -72,7 +74,7 @@ private final class Driver: ExternalRouteOperating {
         removes.append(token)
         guard !removeRefused, live.contains(token), let route = receipts[token] else { return .refused }
         live.remove(token)
-        if !removeRetainsRow { rows.remove(row(route)) }
+        if !removeRetainsRow { rows.remove(row(route, scoped: scopedTrial)) }
         afterRemove?()
         return .acknowledged
     }
@@ -103,6 +105,92 @@ private func session(_ p: ExternalLeasePlan, _ driver: Driver, _ journal: Journa
 }
 
 final class ExternalLeaseTests: XCTestCase {
+    func testBoundApplicationAddsOnlyNewHostsAndRevokesInReverse() throws {
+        let p = try ExternalLeasePlan.applicationSession(observation: snapshot(), uptime: 101, clock: 10)
+        let d = try Driver(), j = Journal(), clock = Clock()
+        d.applicationScope = true
+        d.scopedTrial = true
+        let t = session(p, d, j, clock)
+        t.start(consent: true)
+        XCTAssertEqual(t.state, .active)
+        let flows = try ["8.8.8.8", "8.8.8.9"].map { try IPv4Address($0).rawValue }
+        try t.requireHosts(flows)
+        try t.requireHosts(flows)
+        XCTAssertEqual(d.adds.count, 3)
+        XCTAssertTrue(d.adds.allSatisfy { $0.destination.prefixLength == 32 })
+        XCTAssertEqual(j.amends.count, 1)
+        XCTAssertEqual(j.amends.first, d.adds)
+        XCTAssertThrowsError(try t.requireHosts([flows[0], flows[0]]))
+        clock.now += 121
+        t.poll()
+        XCTAssertEqual(t.state, .closed)
+        XCTAssertEqual(t.postObservation, .unchanged)
+        XCTAssertEqual(d.removes, [3, 2, 1])
+    }
+
+    func testScopedApplicationRejectsUnsafeBatchAndHonorsCapacity() throws {
+        for bad in ["192.168.1.1", "198.18.2.2", "10.1.0.1", "100.64.0.1", "10.8.0.53", "127.0.0.1", "0.0.0.0"] {
+            let p = try ExternalLeasePlan.applicationSession(observation: snapshot(), uptime: 101, clock: 10)
+            let d = try Driver(), j = Journal()
+            d.applicationScope = true
+            d.scopedTrial = true
+            let t = session(p, d, j)
+            t.start(consent: true)
+            XCTAssertThrowsError(try t.requireHosts([IPv4Address("8.8.8.8").rawValue, IPv4Address(bad).rawValue]))
+            XCTAssertEqual(d.adds.count, 1)
+            XCTAssertEqual(t.state, .closed)
+        }
+        let p = try ExternalLeasePlan.applicationSession(observation: snapshot(), uptime: 101, clock: 10)
+        let d = try Driver(), j = Journal()
+        d.applicationScope = true
+        d.scopedTrial = true
+        let t = session(p, d, j)
+        t.start(consent: true)
+        let base: UInt32 = 0x08080800
+        for i in 0..<47 { try t.requireHosts([base + UInt32(i)]) }
+        XCTAssertThrowsError(try t.requireHosts([base + 47]))
+        XCTAssertEqual(d.adds.count, 48)
+        XCTAssertEqual(d.removes.count, 48)
+        XCTAssertEqual(t.state, .closed)
+    }
+
+    func testScopedHostTrialRequiresDedicatedDriverAndStopsOnDeadline() throws {
+        let p = try ExternalLeasePlan.interfaceTrial(observation: snapshot(), uptime: 101, clock: 10)
+        XCTAssertEqual(p.additions.map { $0.destination.description }, ["1.1.1.1/32"])
+        let d = try Driver(), j = Journal(), clock = Clock()
+        let mismatch = session(p, d, j)
+        mismatch.start(consent: true)
+        XCTAssertEqual(mismatch.failure, .invalidState)
+        d.scopedTrial = true
+        let reverse = session(try plan(), d, j)
+        reverse.start(consent: true)
+        XCTAssertEqual(reverse.failure, .invalidState)
+        XCTAssertTrue(d.adds.isEmpty)
+        let t = session(p, d, j, clock)
+        t.start(consent: true)
+        XCTAssertEqual(t.state, .active)
+        clock.now += 16
+        t.poll()
+        XCTAssertEqual(t.state, .closed)
+        XCTAssertEqual(t.postObservation, .unchanged)
+        XCTAssertEqual(d.removes, [1])
+    }
+    func testScopedTrialRejectsConflictsAndCannotRemoveUnscopedReplacement() throws {
+        let p = try ExternalLeasePlan.interfaceTrial(observation: snapshot(), uptime: 101, clock: 10)
+        let d = try Driver(), j = Journal()
+        d.scopedTrial = true
+        let t = session(p, d, j)
+        t.start(consent: true)
+        let route = try XCTUnwrap(d.adds.first)
+        XCTAssertThrowsError(try ExternalLeasePlan.interfaceTrial(observation: d.observe(), uptime: 101, clock: 10))
+        d.rows.remove(row(route, scoped: true))
+        d.rows.insert(row(route))
+        t.stop()
+        XCTAssertTrue(d.removes.isEmpty)
+        XCTAssertEqual(t.state, .recoveryRequired)
+        XCTAssertThrowsError(try ExternalLeasePlan.interfaceTrial(observation: d.observe(), uptime: 101, clock: 10))
+        XCTAssertThrowsError(try ExternalLeasePlan.interfaceTrial(observation: snapshot(dns: "1.1.1.1"), uptime: 101, clock: 10))
+    }
     func testControlledLifetimeOutlivesTrialButStillStopsOnCancellation() throws {
         let p = try ExternalLeasePlan.prepare(rules: "198.51.100.4", observation: snapshot(),
             uptime: 101, clock: 10, controlledLifetime: true)
@@ -739,6 +827,22 @@ final class ExternalLeaseJournalTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: directory) } // This test's synthetic directory ONLY.
         try body(directory.appendingPathComponent("journal"))
     }
+    func testTrialMarkerAndLockStayPrivateAndNamesCannotBeMixed() throws {
+        try temporary { dir in
+            let j = try ExternalLeaseFileJournal(directory: dir, owner: getuid(), trial: true)
+            let p = try ExternalLeasePlan.interfaceTrial(observation: snapshot(), uptime: 101, clock: 10, sample: .upper)
+            XCTAssertEqual(p.additions.map { $0.destination.description }, ["223.5.5.5/32"])
+            try j.begin(session: UUID(), routes: p.additions)
+            XCTAssertThrowsError(try ExternalLeaseFileJournal(directory: dir, owner: getuid(), trial: true))
+            XCTAssertThrowsError(try ExternalLeaseFileJournal(directory: dir, owner: getuid()))
+            for name in ["active", "lease.lock"] {
+                let attributes = try FileManager.default.attributesOfItem(atPath: dir.appendingPathComponent(name).path)
+                XCTAssertEqual(attributes[.posixPermissions] as? Int, 0o600)
+            }
+            try j.finish()
+        }
+    }
+
     func testWriteAheadAndCleanClose() throws {
         try temporary { dir in
             let j = try ExternalLeaseFileJournal(directory: dir, owner: getuid())

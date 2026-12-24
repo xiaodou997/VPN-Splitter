@@ -10,11 +10,28 @@ import CExternalRoute
 public final class NativeExternalRouteDriver: ExternalRouteOperating {
     private let context: OpaquePointer
     private let tunnel: String
+    public let scopedTrial: Bool
+    public let applicationScope: Bool
+    public init(applicationTunnel tunnel: String) throws {
+        guard let context = er_open_application() else { throw ExternalLeaseFailure.consentRequired }
+        self.tunnel = tunnel
+        self.context = context
+        self.scopedTrial = true
+        self.applicationScope = true
+    }
+    public init(scopedTrialTunnel tunnel: String) throws {
+        self.applicationScope = false
+        guard let context = er_open_scoped_trial() else { throw ExternalLeaseFailure.consentRequired }
+        self.tunnel = tunnel
+        self.context = context
+        self.scopedTrial = true
+    }
     public init(tunnel: String, queryOnly: Bool = false) throws {
+        self.applicationScope = false
         guard let context = queryOnly ? er_open_query() : er_open() else {
             throw queryOnly ? ExternalLeaseFailure.observationFailed : ExternalLeaseFailure.consentRequired
         }
-        self.context = context; self.tunnel = tunnel
+        self.context = context; self.tunnel = tunnel; self.scopedTrial = false
     }
     deinit { er_close(context) } // NEVER assume close removes kernel routes.
     public func observe() throws -> ExternalObservation { try ExternalSystemSnapshotReader().capture() }

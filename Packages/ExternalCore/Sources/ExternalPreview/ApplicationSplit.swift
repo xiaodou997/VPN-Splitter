@@ -5,13 +5,22 @@ import Combine
 import ServiceManagement
 import SwiftUI
 import ExternalCore
+import ExternalControl
+import PolicyCore
 import ExternalFlowWire
 
 enum ApplicationSplitFailure: Error {
     case conflict, unsupported, missing, changed, network, ownership, approval, install, response, timeout, capacity, bindings
     case vpnMissing, ambiguous, restart, cancelled, invalidExtension, interfaceMissing, restricted
+    case originalRoute, noDirectRoute, handshake, repeatedFailures, scopeUnavailable, scopeRecovery
     var message: String {
         switch self {
+        case .scopeUnavailable: "按需网卡路由不可用或已到达上限。请核查终端中的签名执行器及原 VPN。"
+        case .scopeRecovery: "请在终端核查网卡路由执行器是否已撤销本次路由。"
+        case .originalRoute: "无法确认普通连接仍由原 VPN 处理。应用分流已停止，请检查当前网络和已有路由。"
+        case .noDirectRoute: "网卡直连路径不可用，应用沿用原网络。可在隔离环境中验证按需网卡路由。"
+        case .handshake: "直连测试未能连接 223.5.5.5 的 443 端口。未开启分流，应用仍使用原网络。"
+        case .repeatedFailures: "连续 5 条连接转发失败，已关闭应用分流。新连接沿用原网络，请重新加载网页。"
         case .vpnMissing: "未检测到原 VPN。请先在原客户端连接，再回来重试。"
         case .ambiguous: "检测到多条网络路径，无法确定原 VPN 和直连网络。本次未开启。"
         case .restart: "macOS 要求重新启动才能使用网络扩展。重启后请再次开启应用分流。"
@@ -116,6 +125,7 @@ protocol ApplicationProxyPort: AnyObject {
     func extensionStatus() async throws -> ApplicationExtensionStatus
     func activate() async throws
     func inspect() async throws -> UUID?
+    func checkDirectPath(_ path: ApplicationPath, scoped: Bool, handshake: Bool) async throws
     func start(_ id: UUID) async throws
     func exchange(_ request: ApplicationFlowRequest) async throws -> ApplicationFlowReply
     func remove(_ id: UUID) async throws
@@ -127,7 +137,7 @@ final class ApplicationSplit: ObservableObject {
     static let available: Bool = {
         #if VPN_APPLICATION_HOST
         return Bundle.main.bundleIdentifier == "io.github.xiaodou997.VPNSplitter.FlowProbe" &&
-            Bundle.main.object(forInfoDictionaryKey: "VPNApplicationSplit") as? String == "TrialV5"
+            Bundle.main.object(forInfoDictionaryKey: "VPNApplicationSplit") as? String == "TrialV6"
         #else
         return false
         #endif
@@ -162,6 +172,7 @@ final class ApplicationSplit: ObservableObject {
     @Published private(set) var preparing = false
     @Published private(set) var failed = false
     private let port: (any ApplicationProxyPort)?
+    private var scope: ApplicationScopeClient?
     private let defaults: UserDefaults
     private let path: @MainActor () async throws -> ApplicationPath
     private let resolve: @MainActor (ApplicationSelection) async throws -> ApplicationReview
@@ -335,27 +346,59 @@ final class ApplicationSplit: ObservableObject {
                 guard try await current() == selection else { throw ApplicationSplitFailure.changed }
                 guard try await path() == initial else { throw ApplicationSplitFailure.network }
                 try Task.checkCancellation()
+                guard ApplicationScopeClient.markerAbsent else { throw ApplicationSplitFailure.scopeRecovery }
                 let id = UUID()
+                var granted: Set<UInt32> = []
+                if plan.scoped {
+                    let client = ApplicationScopeClient(id: id, index: index)
+                    scope = client
+                    try await client.send([])
+                    granted.insert(try IPv4Address(ExternalIPv4PathProbe.Sample.upper.rawValue).rawValue)
+                    try Task.checkCancellation()
+                    guard try await path().matches(initial, granted: granted) else { throw ApplicationSplitFailure.network }
+                }
+                try await port.checkDirectPath(initial, scoped: plan.scoped, handshake: true)
+                try Task.checkCancellation()
+                guard try await current() == selection else { throw ApplicationSplitFailure.changed }
+                guard try await path().matches(initial, granted: granted) else { throw ApplicationSplitFailure.network }
+                try Task.checkCancellation()
                 pending = id
                 activity = ProcessInfo.processInfo.beginActivity(options: [.userInitiatedAllowingIdleSystemSleep],
                     reason: "保持应用分流期间的网络核查")
                 try await port.start(id)
                 var sequence: UInt64 = 0
+                var batch: [UInt32] = []
+                var nextReview = ContinuousClock.now
                 while true {
                     try Task.checkCancellation()
-                    guard try await current() == selection else { throw ApplicationSplitFailure.changed }
-                    guard try await path() == initial else { throw ApplicationSplitFailure.network }
+                    if sequence == 0 || !batch.isEmpty || ContinuousClock.now >= nextReview {
+                        guard try await current() == selection else { throw ApplicationSplitFailure.changed }
+                        guard try await path().matches(initial, granted: granted) else { throw ApplicationSplitFailure.network }
+                        guard plan.scoped != ApplicationScopeClient.markerAbsent else { throw ApplicationSplitFailure.scopeRecovery }
+                        try Task.checkCancellation()
+                        try await port.checkDirectPath(initial, scoped: plan.scoped, handshake: false)
+                        nextReview = .now + .seconds(1)
+                    }
                     try Task.checkCancellation()
-                    let request = ApplicationFlowRequest(session: id, sequence: sequence, plan: sequence == 0 ? plan : nil)
+                    let request = ApplicationFlowRequest(session: id, sequence: sequence, plan: sequence == 0 ? plan : nil, granted: batch)
                     let response = try await port.exchange(request)
                     try Task.checkCancellation()
                     report = try response.verified(for: request, plan: plan)
                     sourceHits = response.sourceHits
                     respondingFlows = response.respondingFlows
                     unverifiedSources = response.unverifiedSources
+                    if response.stoppedForFailures { throw ApplicationSplitFailure.repeatedFailures }
+                    batch = response.requested
+                    if let scope {
+                        guard batch.allSatisfy({ ExternalPlanner.publicApplicationHost(IPv4Address(rawValue: $0)) }),
+                              granted.union(batch).count <= 48 else { throw ApplicationSplitFailure.scopeUnavailable }
+                        try await scope.send(batch)
+                        granted.formUnion(batch)
+                        try Task.checkCancellation()
+                    }
                     phase = .running
                     sequence += 1
-                    try await Task.sleep(for: .seconds(2))
+                    if batch.isEmpty { try await Task.sleep(for: plan.scoped ? .milliseconds(180) : .seconds(2)) }
                 }
             } catch {
                 if !Task.isCancelled { failure = Self.message(error) }
@@ -399,7 +442,16 @@ final class ApplicationSplit: ObservableObject {
                 if let activity { ProcessInfo.processInfo.endActivity(activity); self.activity = nil }
             }
             do {
-                if let id { try await port.remove(id) }
+                var cleanupError: Error?
+                if let id {
+                    do { try await port.remove(id) } catch { cleanupError = error }
+                }
+                if let client = scope {
+                    scope = nil
+                    do { try await client.close() } catch { cleanupError = ApplicationSplitFailure.scopeRecovery }
+                }
+                if let cleanupError { throw cleanupError }
+                guard ApplicationScopeClient.markerAbsent else { throw ApplicationSplitFailure.scopeRecovery }
                 guard try await port.inspect() == nil else { throw ApplicationSplitFailure.ownership }
                 pending = nil
                 failed = failure != nil
@@ -418,6 +470,7 @@ final class ApplicationSplit: ObservableObject {
         if (error as? CocoaError)?.code == .fileReadTooLarge { return ApplicationSplitFailure.capacity.message }
         if error is ExternalProfileError { return ApplicationSplitFailure.changed.message }
         if case ApplicationFlowError.unavailable = error { return ApplicationSplitFailure.interfaceMissing.message }
+        if error is ScopedChannel.Failure { return ApplicationSplitFailure.scopeUnavailable.message }
         if error is ApplicationFlowError { return ApplicationSplitFailure.response.message }
         return "操作未完成。请检查系统授权、应用版本及原 VPN 状态。"
     }

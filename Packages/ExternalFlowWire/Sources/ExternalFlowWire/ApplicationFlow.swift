@@ -47,11 +47,13 @@ public struct ApplicationFlowPlan: Codable, Equatable, Sendable {
 
     // V4 decoded every identity as DIRECT. A new required key makes both
     // mixed-version combinations fail even outside preference negotiation.
-    private enum CodingKeys: String, CodingKey { case applications = "assignments", interfaceIndex }
+    private enum CodingKeys: String, CodingKey { case applications = "assignments", interfaceIndex, scoped }
     public let applications: [Identity]
     public let interfaceIndex: UInt32
+    public let scoped: Bool
 
-    public init(applications: [Identity], interfaceIndex: UInt32) {
+    public init(applications: [Identity], interfaceIndex: UInt32, scoped: Bool = false) {
+        self.scoped = scoped
         self.applications = applications
         self.interfaceIndex = interfaceIndex
     }
@@ -126,13 +128,15 @@ public struct ApplicationFlowPlan: Codable, Equatable, Sendable {
 }
 
 public struct ApplicationFlowRequest: Codable, Sendable {
-    public static let preference = "VPNSplitterApplicationsV5"
+    public static let preference = "VPNSplitterApplicationsV6"
     public static let maximumBytes = 32_768
     public let session: UUID
     public let sequence: UInt64
     public let plan: ApplicationFlowPlan?
 
-    public init(session: UUID, sequence: UInt64, plan: ApplicationFlowPlan? = nil) {
+    public let granted: [UInt32]
+    public init(session: UUID, sequence: UInt64, plan: ApplicationFlowPlan? = nil, granted: [UInt32] = []) {
+        self.granted = granted
         self.session = session
         self.sequence = sequence
         self.plan = plan
@@ -150,9 +154,16 @@ public struct ApplicationFlowReply: Codable, Sendable {
     public let report: ExternalFlowProbeReport
     public let unverifiedSources: Int
     public let sourceHits: [Int]
+    public static let failureLimit = 5
+    public let stoppedForFailures: Bool
+    /// Ephemeral control batch. Never include in the exported probe report.
+    public let requested: [UInt32]
     public let respondingFlows: [Int]
     public init(request: ApplicationFlowRequest, report: ExternalFlowProbeReport, sourceHits: [Int],
-                respondingFlows: [Int], unverifiedSources: Int = 0) {
+                respondingFlows: [Int], unverifiedSources: Int = 0, stoppedForFailures: Bool = false,
+                requested: [UInt32] = []) {
+        self.requested = requested
+        self.stoppedForFailures = stoppedForFailures
         self.respondingFlows = respondingFlows
         self.sourceHits = sourceHits
         self.unverifiedSources = unverifiedSources
@@ -163,7 +174,9 @@ public struct ApplicationFlowReply: Codable, Sendable {
 
     public func verified(for request: ApplicationFlowRequest, plan: ApplicationFlowPlan) throws -> ExternalFlowProbeReport {
         _ = try report.validated()
-        guard session == request.session, sequence == request.sequence,
+        guard requested.count <= 8, Set(requested).count == requested.count,
+              plan.scoped || (requested.isEmpty && request.granted.isEmpty),
+              session == request.session, sequence == request.sequence,
               request.plan == nil || request.plan == plan,
               (1...ExternalFlowRulesWire.maxRules).contains(plan.applications.count),
               report.rulesLoaded == plan.applications.count,
@@ -187,7 +200,8 @@ public struct ApplicationFlowReply: Codable, Sendable {
             }
         }
         let started = report.relayStarted + report.relayUDPStarted
-        guard direct == report.applicationMatches,
+        guard !stoppedForFailures || report.relayFailed + report.relayUDPFailed >= Self.failureLimit,
+              direct == report.applicationMatches,
               sourceHits.reduce(0, +) + unverifiedSources <= report.withSourceSigningIdentifier,
               respondingFlows.reduce(0, +) <= started, started <= direct else {
             throw ApplicationFlowError.invalid
@@ -216,6 +230,8 @@ public struct ApplicationFlowLease: Sendable {
         guard !expired(at: now) else { throw ApplicationFlowError.expired }
         guard request.session == session else { throw ApplicationFlowError.wrongSession }
         guard request.sequence == expected, expected < .max else { throw ApplicationFlowError.wrongOrder }
+        guard request.granted.count <= 8, Set(request.granted).count == request.granted.count,
+              request.granted.isEmpty || plan?.scoped == true else { throw ApplicationFlowError.invalid }
         if expected == 0 {
             guard let plan = request.plan else { throw ApplicationFlowError.invalid }
             sources = try plan.sourceIndex()

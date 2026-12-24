@@ -11,7 +11,7 @@ let package = Package(
     dependencies: [.package(path: "../ExternalCore"), .package(path: "../PolicyCore"), .package(path: "../ExternalFlowWire")],
     targets: [
         .target(name: "ExternalFlowCore", dependencies: ["ExternalCore", "PolicyCore", "ExternalFlowWire"]),
-        .target(name: "ExternalFlowProvider", dependencies: ["ExternalFlowCore", "ExternalFlowWire"],
+        .target(name: "ExternalFlowProvider", dependencies: ["ExternalFlowCore", "ExternalFlowWire", "ExternalCore", "PolicyCore"],
             linkerSettings: [.linkedFramework("NetworkExtension", .when(platforms: [.macOS])),
                              .linkedFramework("Network", .when(platforms: [.macOS]))]),
         .testTarget(name: "ExternalFlowCoreTests", dependencies: ["ExternalFlowCore", "ExternalFlowProvider", "ExternalCore", "PolicyCore", "ExternalFlowWire"])
