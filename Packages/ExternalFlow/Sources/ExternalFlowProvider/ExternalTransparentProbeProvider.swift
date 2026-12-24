@@ -8,17 +8,34 @@ import ExternalFlowWire
 
 /// Avoid tearing down a healthy session when a few unreachable destinations
 /// retry together. Data that keeps arriving on an open connection is as good a
-/// sign as a new response. No active probes, and no success inferred from TCP
-/// ready.
+/// sign as a new response. No success is inferred from a relayed flow's TCP ready.
+/// Only when nothing answers and failures repeat is the path itself asked once,
+/// because one unreachable site looks the same as a lost network (ADR-EX-FLOW-15).
 struct ApplicationRelayHealth {
     private var lastResponse: ContinuousClock.Instant?
     private var failures = 0
+    private var asked = false
     private(set) var stopped = false
+    /// True until `take` hands the question out.
+    private var question = false
 
     mutating func response(at now: ContinuousClock.Instant) {
         guard !stopped else { return }
         lastResponse = now
         failures = 0
+    }
+
+    /// True once per series of failures. The caller answers with `path`.
+    mutating func take() -> Bool {
+        defer { question = false }
+        return question
+    }
+
+    mutating func path(answers: Bool, at now: ContinuousClock.Instant) {
+        asked = false
+        // Any response since the question has already settled it.
+        guard !stopped, failures == ApplicationFlowReply.failureLimit else { return }
+        if answers { response(at: now) } else { stopped = true }
     }
 
     mutating func finish(_ outcome: ExternalFlowRelayOutcome, delivered: Bool, at now: ContinuousClock.Instant) {
@@ -31,7 +48,9 @@ struct ApplicationRelayHealth {
             failures = min(ApplicationFlowReply.failureLimit, failures + 1)
             guard failures == ApplicationFlowReply.failureLimit else { return }
             if let lastResponse, now - lastResponse < .seconds(30) { return }
-            stopped = true
+            guard !asked else { return }
+            asked = true
+            question = true
         }
     }
 }
@@ -48,6 +67,8 @@ final class ProbeCounters: @unchecked Sendable {
     private var responsesByActiveFlow: [UUID: Bool] = [:]
     private var health = ApplicationRelayHealth()
     var stoppedForFailures: Bool { lock.withLock { health.stopped } }
+    func pathQuestion() -> Bool { lock.withLock { health.take() } }
+    func path(answers: Bool, at now: ContinuousClock.Instant = .now) { lock.withLock { health.path(answers: answers, at: now) } }
 
     private func finished(_ outcome: ExternalFlowRelayOutcome, id: UUID?, at now: ContinuousClock.Instant) {
         guard let id, let delivered = responsesByActiveFlow.removeValue(forKey: id) else { return }

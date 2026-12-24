@@ -19,7 +19,7 @@ enum ApplicationSplitFailure: Error {
         case .originalRoute: "无法确认普通连接仍由原 VPN 处理。应用分流已停止，请检查当前网络和已有路由。"
         case .noDirectRoute: "当前网络无法直连，应用继续沿用原网络。请检查原 VPN 和网络连接。"
         case .handshake: "直连测试未能连接 223.5.5.5 的 443 端口。未开启分流，应用仍使用原网络。"
-        case .repeatedFailures: "连续 5 条连接转发失败，已关闭应用分流。新连接沿用原网络，请重新加载网页。"
+        case .repeatedFailures: "连续 5 条连接失败，直连检查也没有通过，已关闭应用分流。新连接沿用原网络，请重新加载网页。"
         case .vpnMissing: "未检测到原 VPN。请先在原客户端连接，再回来重试。"
         case .ambiguous: "检测到多条网络路径，无法确定原 VPN 和直连网络。本次未开启。"
         case .restart: "macOS 要求重新启动才能使用网络扩展。重启后请再次开启应用分流。"

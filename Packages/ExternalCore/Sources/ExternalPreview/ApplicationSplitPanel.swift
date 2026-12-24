@@ -63,7 +63,7 @@ struct ApplicationSplitPanel: View {
                 if (report.applicationMatches ?? 0) == 0 {
                     SplitNotice(text: "规则已载入，尚无连接命中直连规则。请重新打开所选应用并访问网页。")
                 } else if failures + refused > 0 {
-                    SplitNotice(text: "部分连接失败。连续 5 条失败且最近 30 秒没有新回包时，会自动停止。", warning: true)
+                    SplitNotice(text: "部分连接失败。连续 5 条失败且最近 30 秒没有新回包时，会先检查直连，不通才自动停止。", warning: true)
                 } else if !split.respondingFlows.contains(where: { $0 > 0 }) {
                     SplitNotice(text: "已命中直连组，尚未向应用写回响应。单向请求可能没有回包。")
                 } else {

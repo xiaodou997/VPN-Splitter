@@ -296,7 +296,7 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
         defer {
             ticket.routes?.finished(id)
             counters.recordRelayEnded(outcome, id: id)
-            if counters.stoppedForFailures { ticket.routes?.wake() }
+            settle(counters, ticket, interface)
             state.withLock { _ = $0.relays.removeValue(forKey: id) }
             Task { await registry.release() }
             local.shut()
@@ -335,6 +335,22 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
         }
     }
 
+    /// Failures alone cannot tell an unreachable site from a lost network. Ask the
+    /// path with the handshake that already guards every start: same address, same
+    /// interface, nothing sent. Without an answer the session stops as before.
+    private func settle(_ counters: ProbeCounters, _ ticket: Admission, _ interface: NWInterface) {
+        guard counters.pathQuestion() else { return }
+        Task {
+            let parameters = NWParameters(tls: nil, tcp: NWProtocolTCP.Options())
+            parameters.requiredInterface = interface
+            let connection = NWConnection(to: .hostPort(host: "223.5.5.5", port: 443), using: parameters)
+            let answers = (try? await Self.established(connection, within: 3)) != nil
+            connection.cancel()
+            counters.path(answers: answers)
+            if counters.stoppedForFailures { ticket.routes?.wake() }
+        }
+    }
+
     /// Quiet connections have no time limit, so the transport has to notice a
     /// peer that is gone: after about two minutes without any answer.
     private static func tcpOptions() -> NWProtocolTCP.Options {
@@ -358,7 +374,7 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
         var outcome = ExternalFlowRelayOutcome.failed
         defer {
             counters.recordRelayUDPEnded(outcome, id: id)
-            if counters.stoppedForFailures { ticket.routes?.wake() }
+            settle(counters, ticket, interface)
             state.withLock { _ = $0.udpRelays.removeValue(forKey: id) }
             Task { await registry.release() }
             Self.close(flow)
@@ -409,7 +425,7 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
         flow.closeWriteWithError(error)
     }
 
-    fileprivate static func established(_ connection: NWConnection) async throws {
+    fileprivate static func established(_ connection: NWConnection, within seconds: Double = 8) async throws {
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
                 let completed = LockedBox(false)
@@ -430,7 +446,7 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
                     }
                 }
                 connection.start(queue: .global(qos: .userInitiated))
-                DispatchQueue.global().asyncAfter(deadline: .now() + 8) { finish(.connectionFailed) }
+                DispatchQueue.global().asyncAfter(deadline: .now() + seconds) { finish(.connectionFailed) }
             }
         } onCancel: { connection.cancel() }
     }

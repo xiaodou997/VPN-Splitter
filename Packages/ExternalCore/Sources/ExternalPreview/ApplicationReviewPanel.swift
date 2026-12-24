@@ -102,7 +102,7 @@ struct ApplicationReviewPanel: View {
             Text("直连组尝试绕过 VPN。原网络组只统计命中，仍由系统选路。未勾选的组件和清单外应用不变。")
                 .foregroundStyle(SplitStyle.muted).fixedSize(horizontal: false, vertical: true)
             if start != nil {
-                Text("先连接 223.5.5.5:443 检查直连，对方可见来源 IP。必要时自动添加临时路由，其他主动绑定同一网卡的程序也可能使用。")
+                Text("开启前和连续失败时，会连接 223.5.5.5:443 检查直连，对方可见来源 IP。必要时自动添加临时路由，其他主动绑定同一网卡的程序也可能使用。")
                     .font(.callout).foregroundStyle(SplitStyle.muted).fixedSize(horizontal: false, vertical: true)
             }
         } else {

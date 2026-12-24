@@ -335,9 +335,9 @@ final class ApplicationFlowTests: XCTestCase {
         for _ in 0..<4 { finish(.failed) }
         finish(.completed, delivered: true)
         for _ in 0..<4 { finish(.failed); finish(.completed) }
-        XCTAssertFalse(c.stoppedForFailures)
+        XCTAssertFalse(c.pathQuestion())
         finish(.failed)
-        XCTAssertTrue(c.stoppedForFailures)
+        XCTAssertTrue(c.pathQuestion())
         XCTAssertEqual(c.snapshot().relayUDPCompleted, 5)
     }
 
@@ -373,21 +373,54 @@ final class ApplicationFlowTests: XCTestCase {
     func testPartialTimeoutsDoNotTripWhileOtherDestinationsRespond() {
         let now = ContinuousClock.now
         var cold = ApplicationRelayHealth()
-        for _ in 0..<5 { cold.finish(.failed, delivered: false, at: now) }
+        for _ in 0..<4 { cold.finish(.failed, delivered: false, at: now) }
+        XCTAssertFalse(cold.take())
+        for _ in 0..<6 { cold.finish(.failed, delivered: false, at: now) }
+        XCTAssertTrue(cold.take())
+        XCTAssertFalse(cold.take()) // One question, however many more fail meanwhile.
+        XCTAssertFalse(cold.stopped)
+        cold.path(answers: false, at: now)
         XCTAssertTrue(cold.stopped)
         cold.response(at: now)
+        cold.path(answers: true, at: now)
         XCTAssertTrue(cold.stopped)
         var active = ApplicationRelayHealth()
         active.response(at: now)
         for t in [1, 2, 3, 5, 8, 11, 16, 24, 29] {
             active.finish(.failed, delivered: false, at: now + .seconds(t))
-            XCTAssertFalse(active.stopped)
+            XCTAssertFalse(active.take())
         }
         active.response(at: now + .seconds(29))
         for _ in 0..<4 { active.finish(.failed, delivered: false, at: now + .seconds(59)) }
-        XCTAssertFalse(active.stopped)
+        XCTAssertFalse(active.take())
         active.finish(.failed, delivered: false, at: now + .seconds(59))
-        XCTAssertTrue(active.stopped)
+        XCTAssertTrue(active.take())
+    }
+
+    /// ADR-EX-FLOW-15: a quiet session with a few unreachable sites goes on.
+    func testPathThatAnswersKeepsAQuietSessionAndIsAskedAgainLater() {
+        let now = ContinuousClock.now
+        var health = ApplicationRelayHealth()
+        func fail(_ count: Int, _ second: Double) {
+            for _ in 0..<count { health.finish(.failed, delivered: false, at: now + .seconds(second)) }
+        }
+        fail(5, 0)
+        XCTAssertTrue(health.take())
+        health.path(answers: true, at: now + .seconds(1))
+        XCTAssertFalse(health.stopped)
+        // The answer counts like a response: no second question within 30 seconds.
+        fail(40, 30.9)
+        XCTAssertFalse(health.take())
+        fail(1, 31)
+        XCTAssertTrue(health.take())
+        // A response during the question settles it, whatever the path says later.
+        health.response(at: now + .seconds(32))
+        health.path(answers: false, at: now + .seconds(34))
+        XCTAssertFalse(health.stopped)
+        fail(5, 63)
+        XCTAssertTrue(health.take())
+        health.path(answers: false, at: now + .seconds(66))
+        XCTAssertTrue(health.stopped)
     }
 
     /// Reproduced on the code before EX-FLOW-13: only the first response of a
@@ -406,11 +439,11 @@ final class ApplicationFlowTests: XCTestCase {
         let deliver = try XCTUnwrap(c.responseHandler(slot: 0, id: download))
         for t in stride(from: 0, through: 35, by: 5) { deliver(start + .seconds(t)) }
         for t in 35..<45 { c.recordRelayEnded(.failed, id: begin(), at: start + .seconds(t)) }
-        XCTAssertFalse(c.stoppedForFailures)
+        XCTAssertFalse(c.pathQuestion())
         XCTAssertEqual(c.reply(.init(session: id, sequence: 1)).respondingFlows, [1])
-        // Once nothing arrives any more, the same failures do end it.
+        // Once nothing arrives any more, the same failures question the path.
         for t in 66..<71 { c.recordRelayEnded(.failed, id: begin(), at: start + .seconds(t)) }
-        XCTAssertTrue(c.stoppedForFailures)
+        XCTAssertTrue(c.pathQuestion())
     }
 
     func testApplicationFailuresLatchAcrossProtocolsAndResetOnlyInANewSession() throws {
@@ -430,7 +463,7 @@ final class ApplicationFlowTests: XCTestCase {
         for _ in 0..<4 { finish(.failed) }
         finish(.failed, delivered: true)
         for _ in 0..<4 { finish(.failed, udp: true) }
-        XCTAssertFalse(c.stoppedForFailures)
+        XCTAssertFalse(c.pathQuestion())
         finish(.completed)
         let closedID = UUID()
         c.record(.udp, source: a.identifier, hasHostname: false, evaluation: evaluation, slot: 0)
@@ -440,8 +473,11 @@ final class ApplicationFlowTests: XCTestCase {
         for _ in 0..<4 { finish(.failed) }
         late?(.now)
         finish(.cancelled)
-        XCTAssertFalse(c.stoppedForFailures)
+        XCTAssertFalse(c.pathQuestion())
         finish(.failed, udp: true)
+        XCTAssertTrue(c.pathQuestion())
+        XCTAssertFalse(c.stoppedForFailures)
+        c.path(answers: false)
         XCTAssertTrue(c.stoppedForFailures)
         finish(.completed, delivered: true)
         XCTAssertTrue(c.stoppedForFailures)
@@ -454,6 +490,7 @@ final class ApplicationFlowTests: XCTestCase {
             legacy.recordRelayStarted(id: flow)
             legacy.recordRelayEnded(.failed, id: flow)
         }
+        XCTAssertFalse(legacy.pathQuestion())
         XCTAssertFalse(legacy.stoppedForFailures)
         XCTAssertFalse(ProbeCounters().stoppedForFailures)
     }
