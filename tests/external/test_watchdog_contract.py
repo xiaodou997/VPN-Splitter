@@ -52,6 +52,7 @@ class WatchdogContracts(unittest.TestCase):
         self.assertIn('watchdog.dismissAlert()', navigation)
         self.assertIn('helper.stop()', navigation)
         for token in ['.onAppear', '.task {', 'UserDefaults', '@AppStorage', 'write(to:', 'NSPasteboard']:
-            self.assertNotIn(token, app + navigation)
+            approval = '.task { if ApplicationSplit.available { await split.refreshExtensionStatus() } }'
+            self.assertNotIn(token, app + navigation.replace(approval, ''))
 
 if __name__ == '__main__': unittest.main()

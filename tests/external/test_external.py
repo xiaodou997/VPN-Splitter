@@ -45,7 +45,16 @@ class ExternalContracts(unittest.TestCase):
     def test_manual_preview_event_driven_control_and_stale_ui_is_cleared(self):
         app = (PACKAGE / 'Sources/ExternalPreview/ExternalPreviewApp.swift').read_text()
         navigation = (PACKAGE / 'Sources/ExternalPreview/ExternalNavigationView.swift').read_text()
-        source = app + navigation
+        # Only the signed app can read extension approval at startup. No
+        # watchdog, preview, registration or network change is implied.
+        approval = '.task { if ApplicationSplit.available { await split.refreshExtensionStatus() } }'
+        self.assertEqual(navigation.count(approval), 1)
+        source = app + navigation.replace(approval, '')
+        split = (PACKAGE / 'Sources/ExternalPreview/ApplicationSplit.swift').read_text()
+        status = split.split('func refreshExtensionStatus() async {')[1].split('var status: String')[0]
+        self.assertIn('port.extensionStatus()', status)
+        for token in ['register()', 'activate(', 'start(', 'handshake(', 'path()', 'scope.send(']:
+            self.assertNotIn(token, status)
         for token in ['.onAppear', '.task {', 'UserDefaults', '@AppStorage', 'write(to:', 'NSPasteboard']:
             self.assertNotIn(token, source)
         for token in ['guard token == id, !Task.isCancelled', 'preview = nil; observation = nil',

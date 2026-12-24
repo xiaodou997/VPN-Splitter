@@ -41,10 +41,10 @@ public struct ExternalLeasePlan: Sendable, CustomStringConvertible, CustomDebugS
     public let applicationScope: Bool
 
     public static func applicationSession(observation: ExternalObservation, uptime: TimeInterval,
-                                          clock: TimeInterval) throws -> Self {
+                                          clock: TimeInterval, managed: Bool = false) throws -> Self {
         let single = try interfaceTrial(observation: observation, uptime: uptime, clock: clock, sample: .upper)
         return .init(preview: single.preview, additions: single.additions, baseline: observation, reviewedAt: clock,
-                     lifetime: 120, controlledLifetime: false, scopedTrial: true, applicationScope: true)
+                     lifetime: 120, controlledLifetime: managed, scopedTrial: true, applicationScope: true)
     }
 
     /// A separate, fixed reviewed target. No generic scoped CIDR/renewal API.
@@ -241,8 +241,19 @@ public final class ExternalLeaseTransaction {
     }
     #endif
 
-    /// Only the bound, independently approved foreground session may grow.
-    /// No removal/reuse during its lifetime, no combining adjacent hosts.
+    /// Releases come from a validated application session, never from a
+    /// route-table hint. The fixed handshake address is not refreshable.
+    public func releaseHosts(_ addresses: [UInt32]) throws {
+        guard state == .active, plan.applicationScope, plan.controlledLifetime,
+              (1...8).contains(addresses.count), Set(addresses).count == addresses.count else {
+            throw ExternalLeaseFailure.invalidState
+        }
+        let keys = try Set(addresses.map { try IPv4CIDR(address: IPv4Address(rawValue: $0), prefixLength: 32) })
+        refreshRoutes(add: [], remove: keys)
+        guard state == .active else { throw failure ?? ExternalLeaseFailure.recoveryRequired }
+    }
+
+    /// Only an authorized application transaction can request exact host routes.
     public func requireHosts(_ addresses: [UInt32]) throws {
         guard state == .active, plan.applicationScope, (1...8).contains(addresses.count),
               Set(addresses).count == addresses.count else { throw ExternalLeaseFailure.invalidState }
@@ -325,7 +336,8 @@ public final class ExternalLeaseTransaction {
             let permitted = Set(owned.filter(\.refreshable).map(\.route.destination))
             guard destinations.isSubset(of: permitted) else { throw ExternalLeaseFailure.invalidState }
             let eligible = try reviewed(routes, observation: snapshot)
-            let available = 8 - owned.count + destinations.count
+            let maximum = plan.applicationScope ? 48 : 8
+            let available = maximum - owned.count + destinations.count
             if eligible.count > available {
                 guard allowTruncation else { throw ExternalLeaseFailure.limit }
                 refreshTruncated = true
@@ -364,7 +376,7 @@ public final class ExternalLeaseTransaction {
             if (!destinations.isEmpty || !additions.isEmpty), !owned.isEmpty || !additions.isEmpty {
                 guard journalStarted else { throw ExternalLeaseFailure.journalFailed }
                 let intended = owned.map(\.route) + additions
-                guard (1...8).contains(intended.count) else { throw ExternalLeaseFailure.limit }
+                guard (1...maximum).contains(intended.count) else { throw ExternalLeaseFailure.limit }
                 try amend(intended)
                 for position in owned.indices { owned[position].index = position }
             }

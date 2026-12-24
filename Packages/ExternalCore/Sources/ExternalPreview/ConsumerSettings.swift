@@ -187,6 +187,20 @@ struct ExternalSettingsView: View {
         let canRequest = !editingLocked && split.phase == .idle &&
             !split.checkingExtension && hasSelection
         return VStack(alignment: .leading, spacing: 0) {
+            row("point.3.connected.trianglepath.dotted", "后台路由服务", split.serviceLabel) {
+                if split.serviceStatus == .enabled {
+                    Button("检查连接") { split.checkService() }
+                        .disabled(editingLocked || split.changingService || split.checkingExtension)
+                    Button("移除服务") { split.manageService(remove: true) }
+                        .disabled(editingLocked || split.changingService || split.checkingExtension)
+                } else if split.serviceStatus == .requiresApproval {
+                    Button("打开系统设置") { split.openExtensionSettings() }
+                } else {
+                    Button("启用服务") { split.manageService(remove: false) }
+                        .disabled(editingLocked || split.changingService || split.checkingExtension)
+                }
+            }
+            Divider()
             row("square.grid.2x2", "应用直连扩展",
                 split.phase == .authorizing ? split.status : split.checkingExtension ? "正在读取授权状态…" : split.extensionStatus.label) {
                 Button("刷新状态") { Task { await split.refreshExtensionStatus() } }

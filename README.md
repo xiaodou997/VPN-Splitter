@@ -2,16 +2,17 @@
 
 面向 macOS 的 VPN 分流客户端与第三方 VPN 兼容层，把“连接 VPN”与“哪些流量走 VPN”分离。
 
-**统一使用 `main`。当前优先实现第三方 VPN 下按应用直连，完整 v0.1 尚未发行。**
+**日常只使用「应用程序」中的 VPN Splitter。** 单个签名 DMG 包含主程序、网络扩展和后台路由服务。更新沿用同一程序和本机规则。首次允许 macOS 的网络扩展与后台服务后，开启和关闭都在应用内完成。
 
-[Chrome 直连试用步骤](docs/evidence/ex-flow-06-browser-trial.md)适用于已公证安装的应用验证版。主窗口可新建独立的 Chrome 方案，使用 Firefox 对照。实际公网出口和停止恢复待现场确认。
+1. 保持第三方 VPN 已连接。选择「已有 VPN → 应用」，保存需要直连的应用，停用同方案内的网站和地址规则。
+2. 点击「开启应用分流」。首次按系统提示授权，在分组窗口确认直连和原网络两组。仅勾选的组件和新建 IPv4 连接参与。
+3. 需要 VPN 才能打开的网站可能无法直连。遇到问题可点击「关闭应用分流」，让新连接使用原网络。「设置 → 网络与安全」可查看服务权限，「帮助与恢复」可核查清理状态。
 
-[P2.5 普通用户界面](docs/evidence/s4-04-consumer-swiftui.md)已接入同一套原生 SwiftUI 窗口。首次使用可以选择已有 VPN 或 WireGuard 配置文件，后续从左下角的连接卡片切换。构建号 6 已在开发机安装并核对签名。
+[安装、权限和已知限制](docs/evidence/ex-flow-11-single-product.md) · [Chrome 公网对照结果](docs/evidence/ex-flow-10-direct-path.md) · [开发入口](docs/external-development.md)
 
-- **产品试用入口是签名的 `VPN-Splitter-ExternalControl.app`，构建号 6。** 在「应用 → 选择应用」中可搜索和多选保存，应用规则保持停用。已有 VPN 由原客户端连接，所选 IPv4 目标直连。WireGuard 可以配置 IP、保存应用并检查范围，暂不提供连接。操作见[试用步骤](docs/evidence/s4-04-consumer-swiftui.md#体验路径)。
-- [按应用直连进度](docs/evidence/ex-flow-05-application-session.md)　内部签名构建已将应用开关、确认、转发和停止接入同一主窗口。两款应用访问同一公网服务时的实际出口与恢复尚未验收。无需安装其他试用包。
-- `/bin/bash dev.sh external-run` 打开只读预览。实际分流需要[签名控制版与系统 Helper](docs/external-helper.md)。[分段默认路由](docs/adr/ADR-EX-INT-14-segmented-default.md)已通过本机只读核查，真实出口待验证。
-- `/bin/bash dev.sh run` 仍打开 [LocalDev 模拟界面](docs/evidence/localdev-03b-lifecycle.md)。本机配置、WireGuard 开发与 External 试用相互独立。
+## 开发资料
+
+开发统一使用 `main`。以下构建入口用于维护和回归，日常使用无需启动这些工具。完整 WireGuard、OpenVPN 和跨厂商兼容性仍按各自技术门槛验证。
 
 ## 统一入口与后端失败处理：WG-INT-03
 

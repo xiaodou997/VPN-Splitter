@@ -119,18 +119,22 @@ struct ExternalRootView: View {
                 selection = .rules
             }.padding(24).frame(width: 470, height: 360)
         }
+        .task { if ApplicationSplit.available { await split.refreshExtensionStatus() } }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            if ApplicationSplit.available { Task { await split.refreshExtensionStatus() } }
+        }
         .alert("先连接你常用的 VPN", isPresented: $missedVPN) {
             Button("先添加规则", role: .cancel) {}
             Button("重新检查") { model.detect(previewRules: false) }
         } message: { Text("请在原来的 VPN 应用中连接，再回到这里。你也可以先添加规则。") }
-        .alert("允许应用直连扩展？", isPresented: $confirmApplicationAuthorization) {
+        .alert("允许 VPN Splitter 管理应用分流？", isPresented: $confirmApplicationAuthorization) {
             Button("取消", role: .cancel) {}
-            Button("已准备好，申请授权") {
+            Button("继续授权") {
                 guard !disabled, !connections.managed, !profiles.hasUnsavedChanges else { return }
                 split.activate(profiles.editor.workspace, consent: true)
             }
         } message: {
-            Text("请确认已获测试授权，并已准备隔离环境和独立恢复方式。批准后，仍需确认分组才能开启。原网络组只统计所选组件的命中次数。")
+            Text("网络扩展识别所选应用。后台路由服务仅在分流期间管理临时直连地址，关闭后撤销。原 VPN 与 DNS 保持不变。请按 macOS 提示允许这两项权限。")
         }
         .onChange(of: selection, initial: true) { _, next in
             if next == .start {
@@ -421,7 +425,7 @@ struct ExternalRootView: View {
         stopped = nil
         if split.phase == .authorizing { split.stop(); return }
         if split.canStop {
-            if split.scopeSeconds != nil || confirmSplitStop(managed: false) { split.stop() }
+            split.stop()
             return
         }
         if split.phase == .recovery { selection = .recovery; return }

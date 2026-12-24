@@ -1,0 +1,215 @@
+// SPDX-License-Identifier: MIT
+#if os(macOS)
+import Foundation
+import Darwin
+import SystemConfiguration
+import ExternalControl
+import ExternalCore
+import ExternalExecution
+import CExternalRoute
+
+private func consoleUser(_ uid: uid_t) -> Bool {
+    var current: uid_t = 0
+    var group: gid_t = 0
+    return uid != 0 && SCDynamicStoreCopyConsoleUser(nil, &current, &group) != nil && current == uid
+}
+
+/// One connection and one lease. Keep every routing socket call on this actor.
+private actor RouteOwner {
+    private var lease: ExternalLeaseTransaction?
+    private var session: UUID?
+    private var index: UInt32 = 0
+    private var expected: UInt64 = 0
+    private var deadline: ContinuousClock.Instant = .now + .seconds(10)
+    private var stopped = false
+
+    func handle(_ message: RouteRequest, peer: ExternalControlPeer) -> RouteResponse {
+        do {
+            try message.validate()
+            guard !stopped, !peer.cancellation.isCancelled, consoleUser(peer.uid), ContinuousClock.now < deadline,
+                  message.sequence == expected else { throw RouteServiceError.rejected }
+            if expected == 0 {
+                guard message.action == .hello else { throw RouteServiceError.rejected }
+                session = message.session
+                index = message.index
+            } else {
+                guard session == message.session, message.index == index else { throw RouteServiceError.rejected }
+                switch message.action {
+                case .hello: throw RouteServiceError.rejected
+                case .audit, .quiesce:
+                    guard expected == 1, lease == nil, index == 0 else { throw RouteServiceError.rejected }
+                    let journal = try ExternalLeaseFileJournal.scopeTrialHost()
+                    let routes = try journal.auditCandidates()
+                    if !routes.isEmpty {
+                        guard message.action == .audit, routes.allSatisfy({ $0.destination.prefixLength == 32 }) else {
+                            throw RouteServiceError.cleanup
+                        }
+                        try journal.clearAuditedAbsence(routes: routes, observation: ExternalSystemSnapshotReader().capture(),
+                                                        uptime: ProcessInfo.processInfo.systemUptime)
+                    }
+                    stopped = true
+                case .begin:
+                    guard expected == 1, lease == nil else { throw RouteServiceError.rejected }
+                    let journal = try ExternalLeaseFileJournal.scopeTrialHost()
+                    guard try journal.auditCandidates().isEmpty else { throw RouteServiceError.cleanup }
+                    let observation = try ExternalSystemSnapshotReader().capture()
+                    let plan = try ExternalLeasePlan.applicationSession(observation: observation,
+                        uptime: ProcessInfo.processInfo.systemUptime, clock: er_continuous_seconds(), managed: true)
+                    let topology = plan.preview.topology
+                    guard observation.interfaces.first(where: { $0.name == topology.physical.interface })?.linkIndex == index,
+                          ExternalIPv4PathProbe.source(.upper, index) == .unreachable else {
+                        throw RouteServiceError.changed
+                    }
+                    let driver = try NativeExternalRouteDriver(applicationTunnel: topology.tunnelInterface)
+                    let transaction = ExternalLeaseTransaction(plan: plan, driver: driver, journal: journal,
+                        now: { er_continuous_seconds() }, cancelled: { peer.cancellation.isCancelled || !consoleUser(peer.uid) })
+                    lease = transaction
+                    transaction.start(consent: true)
+                    try transaction.confirmApplicationPaths()
+                case .update:
+                    guard let lease, lease.state == .active else { throw RouteServiceError.changed }
+                    if !message.release.isEmpty { try lease.releaseHosts(message.release) }
+                    if !message.add.isEmpty { try lease.requireHosts(message.add) }
+                    if !message.release.isEmpty || !message.add.isEmpty { try lease.confirmApplicationPaths() }
+                case .stop:
+                    guard lease != nil else { throw RouteServiceError.rejected }
+                    guard stop() else { throw RouteServiceError.cleanup }
+                }
+            }
+            expected += 1
+            deadline = .now + .seconds(10)
+            return .init(message.id)
+        } catch {
+            let reason: RouteServiceError
+            if !stop() { reason = .cleanup }
+            else if let code = error as? RouteServiceError { reason = code }
+            else if let failure = error as? ExternalLeaseFailure {
+                switch failure {
+                case .limit: reason = .capacity
+                case .journalFailed, .recoveryRequired: reason = .cleanup
+                default: reason = .changed
+                }
+            } else { reason = .changed }
+            return .init(message.id, error: reason)
+        }
+    }
+
+    func tick(_ peer: ExternalControlPeer) -> Bool {
+        guard !stopped, !peer.cancellation.isCancelled, consoleUser(peer.uid), ContinuousClock.now < deadline else {
+            stop()
+            return false
+        }
+        lease?.poll()
+        if let lease, lease.state != .active { stop(); return false }
+        return true
+    }
+
+    @discardableResult func stop() -> Bool {
+        stopped = true
+        guard let lease else { return true }
+        lease.stop()
+        self.lease = nil
+        return lease.state == .closed && lease.ownedCount == 0
+    }
+}
+
+private final class RouteEndpoint: NSObject, ExternalHelperXPC, @unchecked Sendable {
+    let owner = RouteOwner()
+    let peer: ExternalControlPeer
+    private let lock = NSLock()
+    private var active = false
+    init(uid: uid_t) { peer = ExternalControlPeer(uid: uid) }
+
+    func request(_ data: Data, reply: @escaping @Sendable (Data) -> Void) {
+        guard data.count <= 1024, let message = try? JSONDecoder().decode(RouteRequest.self, from: data),
+              lock.withLock({ if active { return false }; active = true; return true }) else {
+            peer.cancellation.cancel()
+            reply(Data())
+            return
+        }
+        Task {
+            let result = await owner.handle(message, peer: peer)
+            lock.withLock { active = false }
+            reply((try? JSONEncoder().encode(result)) ?? Data())
+        }
+    }
+}
+
+private final class RouteListener: NSObject, NSXPCListenerDelegate, @unchecked Sendable {
+    let requirement: String
+    private let lock = NSLock()
+    private var current: (NSXPCConnection, RouteEndpoint)?
+    private var exiting = false
+    init(requirement: String) { self.requirement = requirement }
+
+    func listener(_ listener: NSXPCListener, shouldAcceptNewConnection channel: NSXPCConnection) -> Bool {
+        let uid = channel.effectiveUserIdentifier
+        guard consoleUser(uid) else { return false }
+        let endpoint = RouteEndpoint(uid: uid)
+        lock.lock()
+        defer { lock.unlock() }
+        guard !exiting, current == nil else { return false }
+        current = (channel, endpoint)
+        channel.setCodeSigningRequirement(requirement)
+        channel.exportedInterface = NSXPCInterface(with: ExternalHelperXPC.self)
+        channel.exportedObject = endpoint
+        let end: @Sendable () -> Void = { [weak self, weak endpoint] in
+            guard let endpoint else { return }
+            endpoint.peer.cancellation.cancel()
+            Task { await self?.disconnect(endpoint) }
+        }
+        channel.interruptionHandler = end
+        channel.invalidationHandler = end
+        channel.resume()
+        return true
+    }
+
+    func disconnect(_ endpoint: RouteEndpoint) async {
+        endpoint.peer.cancellation.cancel()
+        await endpoint.owner.stop()
+        let connection = lock.withLock { () -> NSXPCConnection? in
+            guard current?.1 === endpoint else { return nil }
+            defer { current = nil }
+            return current?.0
+        }
+        connection?.invalidate()
+    }
+    func tick() async {
+        guard let endpoint = lock.withLock({ current?.1 }) else { return }
+        if !(await endpoint.owner.tick(endpoint.peer)) { await disconnect(endpoint) }
+    }
+    func shutdown() async {
+        let endpoint = lock.withLock { exiting = true; return current?.1 }
+        if let endpoint { await disconnect(endpoint) }
+    }
+}
+
+@main struct RouteServiceMain {
+    static func main() {
+        guard CommandLine.arguments.count == 1,
+              let team = try? RouteServiceIdentity.team(service: true),
+              let rule = try? RouteServiceIdentity.requirement(team, service: false) else { exit(77) }
+        let delegate = RouteListener(requirement: rule)
+        let listener = NSXPCListener(machServiceName: RouteServiceIdentity.label)
+        listener.setConnectionCodeSigningRequirement(rule)
+        listener.delegate = delegate
+        listener.resume()
+        let watchdog = Task {
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(500))
+                await delegate.tick()
+            }
+        }
+        signal(SIGTERM, SIG_IGN)
+        let termination = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .global())
+        termination.setEventHandler {
+            watchdog.cancel()
+            Task { await delegate.shutdown(); exit(0) }
+        }
+        termination.resume()
+        withExtendedLifetime((listener, delegate, watchdog, termination)) { dispatchMain() }
+    }
+}
+#else
+@main struct RouteServiceMain { static func main() {} }
+#endif

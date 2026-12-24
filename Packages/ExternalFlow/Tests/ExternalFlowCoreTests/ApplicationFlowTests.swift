@@ -141,19 +141,35 @@ final class ApplicationFlowTests: XCTestCase {
         let queue = ApplicationRouteQueue()
         for i in 1...10 { XCTAssertFalse(try queue.submit(UInt32(i))) }
         XCTAssertFalse(try queue.submit(2))
-        let first = try queue.advance(granted: [])
+        let first = try queue.advance(granted: []).requested
         XCTAssertEqual(first, Array(1...8))
         XCTAssertThrowsError(try queue.advance(granted: first.reversed()))
         XCTAssertFalse(try queue.submit(3))
-        XCTAssertEqual(try queue.advance(granted: first), [9, 10])
+        XCTAssertEqual(try queue.advance(granted: first).requested, [9, 10])
         XCTAssertTrue(try queue.submit(3))
         XCTAssertThrowsError(try queue.advance(granted: first))
         queue.stop()
         XCTAssertThrowsError(try queue.submit(3))
         let overflow = ApplicationRouteQueue()
-        for i in 1...48 { XCTAssertFalse(try overflow.submit(UInt32(i))) }
-        XCTAssertThrowsError(try overflow.submit(49))
+        for i in 1...64 { XCTAssertFalse(try overflow.submit(UInt32(i))) }
+        XCTAssertThrowsError(try overflow.submit(65))
         XCTAssertThrowsError(try overflow.advance(granted: []))
+    }
+
+    func testIdleRemovalWaitsForLastFlowAndReentryNeedsNewGrant() throws {
+        let queue = ApplicationRouteQueue()
+        let a = UUID(), b = UUID(), time = ContinuousClock.now
+        XCTAssertFalse(try queue.submit(10, flow: a))
+        XCTAssertEqual(try queue.advance(granted: []).requested, [10])
+        _ = try queue.advance(granted: [10])
+        XCTAssertTrue(try queue.submit(10, flow: b))
+        queue.finished(a, now: time)
+        XCTAssertTrue(try queue.advance(granted: [], now: time + .seconds(90)).released.isEmpty)
+        queue.finished(b, now: time + .seconds(91))
+        XCTAssertTrue(try queue.advance(granted: [], now: time + .seconds(100)).released.isEmpty)
+        XCTAssertEqual(try queue.advance(granted: [], now: time + .seconds(107)).released, [10])
+        XCTAssertFalse(try queue.submit(10, flow: a))
+        XCTAssertEqual(try queue.advance(granted: []).requested, [10])
     }
 
     func testNoImplicitScopedGrantsAndNoBatchInReport() throws {

@@ -11,6 +11,14 @@ def load_generator(root: Path):
     module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
     return module
 
+ROUTE_SERVICE = "io.github.xiaodou997.VPNSplitter.RouteService"
+
+def service_plist():
+    return {"Label": ROUTE_SERVICE, "BundleProgram": "Contents/Library/LaunchServices/VPNRouteService",
+            "MachServices": {ROUTE_SERVICE: True}, "RunAtLoad": False, "KeepAlive": False,
+            "ProcessType": "Interactive", "ExitTimeOut": 180, "AssociatedBundleIdentifiers":
+                ["io.github.xiaodou997.VPNSplitter.FlowProbe"]}
+
 def generate(root: Path, run: Path, generator=None, *, applications=False, signed=False) -> Path:
     root = root.resolve(); run = run.resolve(); gen = generator or load_generator(root)
     project = copy.deepcopy(gen.build_project()); objects = project["objects"]
@@ -51,9 +59,12 @@ def generate(root: Path, run: Path, generator=None, *, applications=False, signe
     }
     if applications:
         for info in (app_info, ext_info):
-            info["VPNApplicationSplit"] = "TrialV6" if signed else "ReviewV6"
-            info["NSSystemExtensionUsageDescription"] = "验证选中应用的新连接能否使用本机网络。"
-        app_info["CFBundleDisplayName"] = "VPN Splitter · 应用直连验证"
+            info["VPNApplicationSplit"] = "Product1" if signed else "Unsigned"
+            info["NSSystemExtensionUsageDescription"] = "识别所选应用的新连接，让它们通过本机网络直连。"
+        app_info["CFBundleDisplayName"] = "VPN Splitter"
+        app_info["CFBundleName"] = "VPN Splitter"
+        app_info["CFBundleShortVersionString"] = "1.0.0"
+        ext_info["CFBundleShortVersionString"] = "1.0.0"
         ext_info["CFBundleDisplayName"] = "VPN Splitter · 应用代理"
     app_plist = folder / "app-Info.plist"; app_plist.write_bytes(plistlib.dumps(app_info))
     ext_plist = folder / "extension-Info.plist"; ext_plist.write_bytes(plistlib.dumps(ext_info))
@@ -79,6 +90,19 @@ def generate(root: Path, run: Path, generator=None, *, applications=False, signe
     if applications:
         app_sources = sorted((root / "Packages/ExternalCore/Sources/ExternalPreview").glob("*.swift"))
         app_sources.append(base / "NativeApplicationProxy.swift")
+        service_info = folder / (ROUTE_SERVICE + ".plist")
+        service_info.write_bytes(plistlib.dumps(service_plist()))
+        for item, source, destination, kind in [
+                ("daemon", service_info, "LaunchDaemons", "text.plist.xml"),
+                ("route", run / "VPNRouteService", "LaunchServices", "compiled.mach-o.executable")]:
+            ref = add(item + ".file", isa="PBXFileReference", lastKnownFileType=kind,
+                      path=str(source), sourceTree="<absolute>")
+            objects[gen.ident("root")]["children"].append(ref)
+            build = add(item + ".copy", isa="PBXBuildFile", fileRef=ref)
+            phase = add(item + ".phase", isa="PBXCopyFilesBuildPhase", buildActionMask="2147483647",
+                        dstPath="$(CONTENTS_FOLDER_PATH)/Library/" + destination, dstSubfolderSpec="16",
+                        files=[build], name="Embed " + destination, runOnlyForDeploymentPostprocessing="0")
+            objects[gen.ident("app.target")]["buildPhases"].append(phase)
         icon = objects[gen.ident("app.Assets.xcassets")]
         icon.update(path=str(root / "apps/macos/App/Assets.xcassets"), sourceTree="<absolute>")
         brand = add("owl", isa="PBXFileReference", lastKnownFileType="file",
@@ -146,6 +170,7 @@ def generate(root: Path, run: Path, generator=None, *, applications=False, signe
             "ENABLE_APP_SANDBOX": "NO"
         })
         if applications:
+            app["COPY_PHASE_STRIP"] = "NO"
             app["SWIFT_ACTIVE_COMPILATION_CONDITIONS"] = ["$(inherited)", "VPN_APPLICATION_HOST"]
         if name == "DeveloperID":
             app.update({

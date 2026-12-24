@@ -1,8 +1,8 @@
 # 第三方 VPN：External 开发入口
 
-[EX-UI-01 使用和测试说明](evidence/ex-ui-01-consumer-window.md)覆盖新版窗口。此处的 external-run 入口只提供预览和本机编辑，网站与 IPv4 地址直连使用[签名控制版](external-helper.md)。
+按应用直连的正式入口是 [VPN Splitter](evidence/ex-flow-11-single-product.md)，应用包内含后台服务和扩展。开发使用 `external-flow-build --applications --sign` 及现有签名参数，生成 VPN Splitter.app。使用 `python3 -B tools/external/product-dmg.py --app "$APP" --identity "$IDENTITY"` 构建签名 DMG。脚本不自动提交公证、安装、注册或授权。
 
-第一优先级为第三方 VPN 下按应用直连。内部接入和构建步骤见 [EX-FLOW-05](evidence/ex-flow-05-application-session.md)。主程序从本机已保存方案直接提交应用规则，无需另开探针、导出或重载实验文件。日常版只保存，公网效果待验收。
+以下是开发和历史子系统说明。external-run 仍只提供预览和本机编辑，网站与 IPv4 地址直连的独立实现见[原路由 Helper](external-helper.md)。不并行运行两个版本。
 
 ## 更新和运行
 

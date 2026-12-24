@@ -28,7 +28,7 @@ usage() {
   external-helper-build 构建独立控制 App/受限 Helper；默认不可授权、不安装、不运行；签名/试写显式选择
   external-helper-test 会话、身份合同、客户端/界面与构建离线回归，不注册服务或修改网络
   external-flow-signing-preflight 只读列出 Developer ID identity 与匹配 Flow Probe 的 provisioning profile 候选
-  external-flow-build 构建 Flow Probe 或 --applications 主窗口和应用分流扩展；默认 unsigned；--sign 显式 Developer ID 签名；永不安装/激活
+  external-flow-build 加 --applications 构建 VPN Splitter、网络扩展与内嵌路由服务；默认 unsigned；--sign 显式 Developer ID 签名；永不安装/激活
   external-flow-test 规则 first-match、wire、签名合同离线回归；不激活 Network Extension
 不需要历史补丁或 ZIP；本入口不执行 git pull 或安装任何软件。
 TEXT

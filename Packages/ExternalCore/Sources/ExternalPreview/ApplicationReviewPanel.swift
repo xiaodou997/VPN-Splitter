@@ -102,12 +102,7 @@ struct ApplicationReviewPanel: View {
             Text("直连组尝试绕过 VPN。原网络组只统计命中，仍由系统选路。未勾选的组件和清单外应用不变。")
                 .foregroundStyle(SplitStyle.muted).fixedSize(horizontal: false, vertical: true)
             if start != nil {
-                Toggle("按需网卡路由试验 · 需先在终端启动签名执行器", isOn: draft.useScope)
-                if draft.wrappedValue.useScope {
-                    Text("约 108 秒后停止，限 48 个公网地址。目标会交给本机执行器，其他绑定同一网卡的程序也可能使用临时路由。")
-                        .font(.callout).foregroundStyle(SplitStyle.muted).fixedSize(horizontal: false, vertical: true)
-                }
-                Text("开启前直连 223.5.5.5:443，对方可见来源 IP。检查失败不开启。连续 5 条失败且近期无回包时自动停止，新连接沿用原网络。")
+                Text("先连接 223.5.5.5:443 检查直连，对方可见来源 IP。必要时自动添加临时路由，其他主动绑定同一网卡的程序也可能使用。")
                     .font(.callout).foregroundStyle(SplitStyle.muted).fixedSize(horizontal: false, vertical: true)
             }
         } else {

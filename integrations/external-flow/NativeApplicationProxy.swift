@@ -159,7 +159,7 @@ final class NativeApplicationProxy: NSObject, ApplicationProxyPort, @preconcurre
         provider.serverAddress = "127.0.0.1"
         provider.providerConfiguration = [ApplicationFlowRequest.preference: id.uuidString]
         manager.protocolConfiguration = provider
-        manager.localizedDescription = "VPN Splitter · 应用直连验证"
+        manager.localizedDescription = "VPN Splitter · 应用分流"
         manager.isOnDemandEnabled = false
         manager.isEnabled = true
         try await manager.saveToPreferences()

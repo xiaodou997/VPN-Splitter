@@ -105,6 +105,43 @@ private func session(_ p: ExternalLeasePlan, _ driver: Driver, _ journal: Journa
 }
 
 final class ExternalLeaseTests: XCTestCase {
+    func testManagedApplicationCanOutliveTimerAndRecycleMoreThan48Hosts() throws {
+        let p = try ExternalLeasePlan.applicationSession(observation: snapshot(), uptime: 101, clock: 10, managed: true)
+        let d = try Driver(), j = Journal(), clock = Clock()
+        d.applicationScope = true
+        d.scopedTrial = true
+        let t = session(p, d, j, clock)
+        t.start(consent: true)
+        clock.now += 3600
+        t.poll()
+        XCTAssertEqual(t.state, .active)
+        for i in 0..<70 {
+            let address = UInt32(0x08080801 + i)
+            try t.requireHosts([address])
+            XCTAssertEqual(t.ownedCount, 2)
+            try t.releaseHosts([address])
+            XCTAssertEqual(t.ownedCount, 1)
+        }
+        XCTAssertEqual(j.amends.last, p.additions)
+        clock.cancelled = true
+        t.poll()
+        XCTAssertEqual(t.state, .closed)
+        XCTAssertEqual(d.removes.count, 71)
+        XCTAssertEqual(t.postObservation, .unchanged)
+    }
+
+    func testApplicationCannotRecyclePinnedPreflightAddress() throws {
+        let p = try ExternalLeasePlan.applicationSession(observation: snapshot(), uptime: 101, clock: 10, managed: true)
+        let d = try Driver(), j = Journal()
+        d.applicationScope = true
+        d.scopedTrial = true
+        let t = session(p, d, j)
+        t.start(consent: true)
+        XCTAssertThrowsError(try t.releaseHosts([0xdf050505]))
+        XCTAssertEqual(t.state, .closed)
+        XCTAssertEqual(t.postObservation, .unchanged)
+    }
+
     func testBoundApplicationAddsOnlyNewHostsAndRevokesInReverse() throws {
         let p = try ExternalLeasePlan.applicationSession(observation: snapshot(), uptime: 101, clock: 10)
         let d = try Driver(), j = Journal(), clock = Clock()

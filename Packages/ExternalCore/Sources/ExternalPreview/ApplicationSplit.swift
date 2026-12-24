@@ -12,13 +12,12 @@ import ExternalFlowWire
 enum ApplicationSplitFailure: Error {
     case conflict, unsupported, missing, changed, network, ownership, approval, install, response, timeout, capacity, bindings
     case vpnMissing, ambiguous, restart, cancelled, invalidExtension, interfaceMissing, restricted
-    case originalRoute, noDirectRoute, handshake, repeatedFailures, scopeUnavailable, scopeRecovery
+    case originalRoute, noDirectRoute, handshake, repeatedFailures, scopeRecovery
     var message: String {
         switch self {
-        case .scopeUnavailable: "按需网卡路由不可用或已到达上限。请核查终端中的签名执行器及原 VPN。"
-        case .scopeRecovery: "请在终端核查网卡路由执行器是否已撤销本次路由。"
+        case .scopeRecovery: "路由清理尚未确认。请在「帮助与恢复」中重新检查。"
         case .originalRoute: "无法确认普通连接仍由原 VPN 处理。应用分流已停止，请检查当前网络和已有路由。"
-        case .noDirectRoute: "网卡直连路径不可用，应用沿用原网络。可在隔离环境中验证按需网卡路由。"
+        case .noDirectRoute: "当前网络无法直连，应用继续沿用原网络。请检查原 VPN 和网络连接。"
         case .handshake: "直连测试未能连接 223.5.5.5 的 443 端口。未开启分流，应用仍使用原网络。"
         case .repeatedFailures: "连续 5 条连接转发失败，已关闭应用分流。新连接沿用原网络，请重新加载网页。"
         case .vpnMissing: "未检测到原 VPN。请先在原客户端连接，再回来重试。"
@@ -37,7 +36,7 @@ enum ApplicationSplitFailure: Error {
         case .network: "无法确认原 VPN 和本机网络，或网络已变化。请检查原 VPN 后重试。"
         case .ownership: "已有其他代理配置或配置归属不明。请在原版本中停止并移除配置。"
         case .approval: "网络扩展尚未就绪。请在「设置 → 网络与安全」重新配置应用直连扩展。"
-        case .install: "请使用「应用程序」中的签名联调版。"
+        case .install: "请从「应用程序」打开 VPN Splitter。"
         case .response: "无法确认扩展已载入本次应用列表，已请求停止。"
         case .timeout: "网络扩展没有及时响应，请核对系统授权。"
         }
@@ -137,7 +136,7 @@ final class ApplicationSplit: ObservableObject {
     static let available: Bool = {
         #if VPN_APPLICATION_HOST
         return Bundle.main.bundleIdentifier == "io.github.xiaodou997.VPNSplitter.FlowProbe" &&
-            Bundle.main.object(forInfoDictionaryKey: "VPNApplicationSplit") as? String == "TrialV6"
+            Bundle.main.object(forInfoDictionaryKey: "VPNApplicationSplit") as? String == "Product1"
         #else
         return false
         #endif
@@ -166,10 +165,58 @@ final class ApplicationSplit: ObservableObject {
         }
     }
     @Published private(set) var unverifiedSources = 0
-    @Published private(set) var scopeSeconds: Int?
     @Published private(set) var scopeCount = 0
-    static func scopeRemaining(start: ContinuousClock.Instant, now: ContinuousClock.Instant) -> Int {
-        max(0, 108 - Int(max(.zero, now - start).components.seconds))
+    @Published private(set) var serviceStatus: SMAppService.Status = .notRegistered
+    @Published private(set) var changingService = false
+    var serviceLabel: String {
+        switch serviceStatus {
+        case .enabled: "已允许，开启分流时自动运行"
+        case .requiresApproval: "请在系统设置的「登录项与扩展」中允许后台运行"
+        case .notRegistered: "首次开启时申请系统授权"
+        case .notFound: RouteServiceClient.hasServiceFiles ? "等待首次注册" : "服务组件缺失，请重新安装 VPN Splitter"
+        @unknown default: "状态未知，请刷新"
+        }
+    }
+    func checkService() {
+        guard Self.available, phase == .idle, !checkingExtension, !changingService, pending == nil else { return }
+        changingService = true
+        Task {
+            defer { changingService = false }
+            do {
+                try await RouteServiceClient.checkConnection()
+                feedback = "路由服务已连接，签名和系统权限已核对。"
+                failed = false
+            } catch {
+                failed = true
+                feedback = Self.message(error)
+            }
+        }
+    }
+
+    func manageService(remove: Bool) {
+        guard Self.available, phase == .idle, !checkingExtension, !changingService, pending == nil else { return }
+        changingService = true
+        Task {
+            defer {
+                serviceStatus = RouteServiceClient.status
+                changingService = false
+                authorized = serviceStatus == .enabled && extensionStatus == .enabled
+            }
+            do {
+                if remove {
+                    guard ApplicationScopeClient.markerAbsent, try await port?.inspect() == nil else {
+                        throw ApplicationSplitFailure.scopeRecovery
+                    }
+                    try await RouteServiceClient.unregister()
+                } else { try RouteServiceClient.register() }
+                failed = false
+                feedback = remove ? "已移除后台路由服务，分流规则已保留。" : "路由服务已获准。"
+            } catch {
+                failed = true
+                feedback = Self.message(error)
+                if error as? RouteServiceError == .permission { openExtensionSettings() }
+            }
+        }
     }
     @Published private(set) var authorized = false
     @Published private(set) var extensionStatus: ApplicationExtensionStatus = .unknown
@@ -204,15 +251,22 @@ final class ApplicationSplit: ObservableObject {
         let status = (try? await port.extensionStatus()) ?? .unknown
         guard phase == .idle else { return }
         extensionStatus = status
-        if status != .enabled { authorized = false }
+        if Self.available {
+            serviceStatus = RouteServiceClient.status
+            authorized = status == .enabled && serviceStatus == .enabled
+            if authorized && feedback == Self.message(RouteServiceError.permission) {
+                feedback = "授权已完成。点击「开启应用分流」即可使用。"
+                failed = false
+            }
+        } else if status != .enabled { authorized = false }
     }
 
     var status: String {
         switch phase {
-        case .idle: "应用分流 · 试用版"
+        case .idle: "应用分流已关闭"
         case .authorizing: preparing ? "正在检查应用和网络" : "等待系统授权"
         case .starting: "正在开启应用分流"
-        case .running: "规则已载入 · 出口待核实"
+        case .running: "应用分流已开启"
         case .stopping: "正在关闭并核对"
         case .recovery: "上次关闭待核对"
         }
@@ -259,7 +313,7 @@ final class ApplicationSplit: ObservableObject {
     }
 
     func activate(_ workspace: ExternalProfileWorkspace, consent: Bool) {
-        guard let port, consent, !checkingExtension, phase == .idle, pending == nil else { return }
+        guard let port, consent, !changingService, !checkingExtension, phase == .idle, pending == nil else { return }
         let selection: ApplicationSelection
         do { selection = try ApplicationSelection(workspace) }
         catch { failed = true; feedback = Self.message(error); return }
@@ -282,14 +336,22 @@ final class ApplicationSplit: ObservableObject {
                 guard try await path() == original else { throw ApplicationSplitFailure.network }
                 try Task.checkCancellation()
                 preparing = false
-                try await port.activate()
+                let needsExtension = Self.available ? (try? await port.extensionStatus()) != .enabled : true
+                if needsExtension {
+                    try await port.activate()
+                }
                 try Task.checkCancellation()
                 extensionStatus = .enabled
+                if Self.available {
+                    defer { serviceStatus = RouteServiceClient.status }
+                    try RouteServiceClient.register()
+                }
                 authorized = true
-                feedback = "网络扩展已获授权。准备好后，点击「开启应用分流」。"
+                feedback = "已完成授权。点击「开启应用分流」即可使用。"
             } catch {
                 guard !Task.isCancelled else { return }
-                extensionStatus = .unknown
+                if error as? RouteServiceError == .permission { openExtensionSettings() }
+                if !(error is RouteServiceError) { extensionStatus = .unknown }
                 failed = true
                 feedback = Self.message(error)
             }
@@ -303,7 +365,7 @@ final class ApplicationSplit: ObservableObject {
     /// late preferences write with removal, or start a second generation.
     func start(_ workspace: ExternalProfileWorkspace, review: ApplicationReview,
                current: @escaping @MainActor () async throws -> ApplicationSelection) {
-        guard let port, authorized, !checkingExtension, phase == .idle, pending == nil else { return }
+        guard let port, authorized, !changingService, !checkingExtension, phase == .idle, pending == nil else { return }
         let selection: ApplicationSelection
         do { selection = try ApplicationSelection(workspace) }
         catch { failed = true; feedback = Self.message(error); return }
@@ -336,7 +398,10 @@ final class ApplicationSplit: ObservableObject {
                 let initial = try await path()
                 guard let index = initial.link.linkIndex else { throw ApplicationSplitFailure.network }
                 let fresh = try await resolve(selection)
-                let plan = try review.rechecked(fresh, interfaceIndex: index)
+                let checked = try review.rechecked(fresh, interfaceIndex: index)
+                let needsService = Self.available && ExternalIPv4PathProbe.source(.upper, index) == .unreachable
+                let plan = ApplicationFlowPlan(applications: checked.applications, interfaceIndex: checked.interfaceIndex,
+                                               scoped: needsService)
                 guard plan.interfaceIndex == index, plan.applications.map(\.identifier) == selection.rules.compactMap(\.applicationIdentifier) else {
                     throw ApplicationSplitFailure.changed
                 }
@@ -353,13 +418,11 @@ final class ApplicationSplit: ObservableObject {
                 try Task.checkCancellation()
                 guard ApplicationScopeClient.markerAbsent else { throw ApplicationSplitFailure.scopeRecovery }
                 let id = UUID()
-                let began = ContinuousClock.now
                 var granted: Set<UInt32> = []
                 if plan.scoped {
                     let client = ApplicationScopeClient(id: id, index: index)
+                    try await client.begin()
                     scope = client
-                    scopeSeconds = 108
-                    try await client.send([])
                     granted.insert(try IPv4Address(ExternalIPv4PathProbe.Sample.upper.rawValue).rawValue)
                     try Task.checkCancellation()
                     guard try await path().matches(initial, granted: granted) else { throw ApplicationSplitFailure.network }
@@ -378,12 +441,7 @@ final class ApplicationSplit: ObservableObject {
                 var nextReview = ContinuousClock.now
                 while true {
                     try Task.checkCancellation()
-                    if plan.scoped {
-                        let remaining = Self.scopeRemaining(start: began, now: .now)
-                        if remaining == 0 { break }
-                        if scopeSeconds != remaining { scopeSeconds = remaining }
-                        if scopeCount != granted.count { scopeCount = granted.count }
-                    }
+                    if scopeCount != granted.count { scopeCount = granted.count }
                     if sequence == 0 || !batch.isEmpty || ContinuousClock.now >= nextReview {
                         guard try await current() == selection else { throw ApplicationSplitFailure.changed }
                         guard try await path().matches(initial, granted: granted) else { throw ApplicationSplitFailure.network }
@@ -404,9 +462,12 @@ final class ApplicationSplit: ObservableObject {
                     batch = response.requested
                     if let scope {
                         guard batch.allSatisfy({ ExternalPlanner.publicApplicationHost(IPv4Address(rawValue: $0)) }),
-                              granted.union(batch).count <= 48 else { throw ApplicationSplitFailure.scopeUnavailable }
-                        try await scope.send(batch)
-                        granted.formUnion(batch)
+                              granted.isSuperset(of: response.released) else { throw RouteServiceError.rejected }
+                        let next = granted.subtracting(response.released).union(batch)
+                        guard next.count <= 48 else { throw RouteServiceError.capacity }
+                        try await scope.update(batch, release: response.released)
+                        granted = next
+                        if !response.released.isEmpty { nextReview = .now }
                         try Task.checkCancellation()
                     }
                     phase = .running
@@ -414,6 +475,7 @@ final class ApplicationSplit: ObservableObject {
                     if batch.isEmpty { try await Task.sleep(for: plan.scoped ? .milliseconds(180) : .seconds(2)) }
                 }
             } catch {
+                if error as? RouteServiceError == .permission { authorized = false }
                 if !Task.isCancelled { failure = Self.message(error) }
             }
             // Cleanup starts in an uncancelled task even on quit / sleep.
@@ -437,10 +499,10 @@ final class ApplicationSplit: ObservableObject {
 
     func recover() {
         guard phase == .recovery || phase == .idle, port != nil else { return }
-        finish(failure: nil)
+        finish(failure: nil, audit: true)
     }
 
-    private func finish(failure: String?) {
+    private func finish(failure: String?, audit: Bool = false) {
         guard let port else { return }
         phase = .stopping
         let id = pending
@@ -452,7 +514,6 @@ final class ApplicationSplit: ObservableObject {
                 assignments = [:]
                 sourceHits = []
                 respondingFlows = []
-                scopeSeconds = nil
                 scopeCount = 0
                 if let activity { ProcessInfo.processInfo.endActivity(activity); self.activity = nil }
             }
@@ -463,7 +524,13 @@ final class ApplicationSplit: ObservableObject {
                 }
                 if let client = scope {
                     scope = nil
-                    do { try await client.close() } catch { cleanupError = ApplicationSplitFailure.scopeRecovery }
+                    do { try await client.close() }
+                    catch {
+                        if !ApplicationScopeClient.markerAbsent { cleanupError = ApplicationSplitFailure.scopeRecovery }
+                    }
+                }
+                if audit && Self.available && !ApplicationScopeClient.markerAbsent {
+                    try await ApplicationScopeClient.audit()
                 }
                 if let cleanupError { throw cleanupError }
                 guard ApplicationScopeClient.markerAbsent else { throw ApplicationSplitFailure.scopeRecovery }
@@ -471,7 +538,7 @@ final class ApplicationSplit: ObservableObject {
                 pending = nil
                 failed = failure != nil
                 feedback = failure ?? (id == nil ? "已确认没有待清理的应用代理配置。" :
-                    "已关闭应用分流并核对代理配置。请重新打开测试应用，确认已恢复原网络。")
+                    "应用分流已关闭，新连接沿用原网络。")
                 phase = .idle
             } catch {
                 feedback = "无法确认已清理。请保留记录并重新检查。\(Self.message(error))"
@@ -485,7 +552,21 @@ final class ApplicationSplit: ObservableObject {
         if (error as? CocoaError)?.code == .fileReadTooLarge { return ApplicationSplitFailure.capacity.message }
         if error is ExternalProfileError { return ApplicationSplitFailure.changed.message }
         if case ApplicationFlowError.unavailable = error { return ApplicationSplitFailure.interfaceMissing.message }
-        if error is ScopedChannel.Failure { return ApplicationSplitFailure.scopeUnavailable.message }
+        if let issue = error as? RouteServiceError {
+            switch issue {
+            case .permission: return "请在系统设置的「登录项与扩展」中允许 VPN Splitter 在后台运行，然后重新开启。"
+            case .registration: return "macOS 未完成路由服务注册。请在「设置 → 网络与安全」里点「启用服务」重试。"
+            case .notInstalled: return "未找到路由服务，请从「应用程序」重新打开完整的 VPN Splitter。"
+            case .identity: return "无法验证路由服务签名，请重新安装同一版本的应用。"
+            case .timedOut: return "路由服务响应超时，请检查后台权限。"
+            case .busy: return "路由服务正被使用，请先关闭其他分流会话。"
+            case .capacity: return "当前同时使用的公网地址已达 48 个，请减少并发连接后重试。"
+            case .changed: return "原 VPN 或直连路径发生变化，分流已停止。请检查网络后重试。"
+            case .cleanup: return ApplicationSplitFailure.scopeRecovery.message
+            case .rejected: return "路由服务拒绝了本次请求，请检查应用版本和网络状态。"
+            case .unavailable: return "未能连接后台路由服务。请在「设置 → 网络与安全」中核查服务权限。"
+            }
+        }
         if error is ApplicationFlowError { return ApplicationSplitFailure.response.message }
         return "操作未完成。请检查系统授权、应用版本及原 VPN 状态。"
     }

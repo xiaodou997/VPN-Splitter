@@ -21,7 +21,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools/external"))
-from flow_project import generate
+from flow_project import generate, ROUTE_SERVICE, service_plist
 
 APP_ID = "io.github.xiaodou997.VPNSplitter.FlowProbe"
 EXT_ID = "io.github.xiaodou997.VPNSplitter.FlowProbeExtension"
@@ -150,7 +150,19 @@ def main(argv: list[str] | None = None) -> int:
             ]
         else:
             command += ["CODE_SIGNING_ALLOWED=NO", "CODE_SIGNING_REQUIRED=NO"]
-        with log_path.open("wb") as log:
+        if args.applications:
+            build = ["/usr/bin/xcrun", "swift", "build", "--package-path", str(ROOT / "Packages/ExternalExecution"),
+                     "--scratch-path", str(run / "scope-build"), "--product", "VPNRouteService", "-c", "release",
+                     "-Xswiftc", "-warnings-as-errors", "-Xcc", "-Wall", "-Xcc", "-Wextra", "-Xcc", "-Werror"]
+            with log_path.open("wb") as log:
+                subprocess.run(build, stdout=log, stderr=subprocess.STDOUT, timeout=600, check=True)
+            agent = run / "VPNRouteService"
+            shutil.copyfile(Path(output(build + ["--show-bin-path"]).splitlines()[-1]) / agent.name, agent)
+            agent.chmod(0o755)
+            if args.sign:
+                run_checked(["/usr/bin/codesign", "--force", "--sign", args.identity, "--options", "runtime",
+                             "--timestamp", "--identifier", ROUTE_SERVICE, str(agent)])
+        with log_path.open("ab") as log:
             result = subprocess.run(command, stdout=log, stderr=subprocess.STDOUT, timeout=1200)
         if result.returncode:
             raise subprocess.CalledProcessError(result.returncode, command)
@@ -175,39 +187,32 @@ def main(argv: list[str] | None = None) -> int:
 
         app_info = plistlib.loads((app / "Contents/Info.plist").read_bytes())
         if app_info.get("CFBundleIdentifier") != APP_ID: raise ValueError("app-bundle-id")
-        marker = ("TrialV6" if args.sign else "ReviewV6") if args.applications else None
+        marker = ("Product1" if args.sign else "Unsigned") if args.applications else None
         if any(p.get("VPNApplicationSplit") != marker for p in (app_info, info)):
             raise ValueError("application-mode")
         if args.applications:
             if not (app / "Contents/Resources/mascot-owl.webp").is_file():
                 raise ValueError("application-assets")
-            if (app / "Contents/Library/LaunchDaemons").exists():
-                raise ValueError("application-unexpected-helper")
+            daemon = app / "Contents/Library/LaunchDaemons" / (ROUTE_SERVICE + ".plist")
+            embedded = app / "Contents/Library/LaunchServices/VPNRouteService"
+            if (daemon.is_symlink() or plistlib.loads(daemon.read_bytes()) != service_plist() or
+                    embedded.is_symlink() or not os.access(embedded, os.X_OK) or embedded.read_bytes() != agent.read_bytes()):
+                raise ValueError("application-service-mismatch")
         if args.sign:
             verify_signed(extension, identifier=EXT_ID, team=args.team_id, app=False)
             verify_signed(app, identifier=APP_ID, team=args.team_id, app=True)
 
-        if args.sign and args.applications:
-            # Separate foreground executable. No launchd registration or embedded
-            # authorization. It authenticates the signed GUI and vice versa.
-            agent = app.parent / "VPNApplicationScope"
-            build = ["/usr/bin/xcrun", "swift", "build", "--package-path", str(ROOT / "Packages/ExternalExecution"),
-                     "--scratch-path", str(run / "scope-build"), "--product", "VPNExternalLease", "-c", "release",
-                     "-Xswiftc", "-warnings-as-errors", "-Xcc", "-Wall", "-Xcc", "-Wextra", "-Xcc", "-Werror"]
-            with log_path.open("ab") as log:
-                subprocess.run(build, stdout=log, stderr=subprocess.STDOUT, timeout=600, check=True)
-            path = Path(output(build + ["--show-bin-path"]).splitlines()[-1]) / "VPNExternalLease"
-            shutil.copyfile(path, agent)
-            agent.chmod(0o700)
-            identifier = "io.github.xiaodou997.VPNSplitter.ScopeAgent"
-            run_checked(["/usr/bin/codesign", "--force", "--sign", args.identity, "--options", "runtime",
-                         "--timestamp", "--identifier", identifier, str(agent)])
-            run_checked(["/usr/bin/codesign", "--verify", "--strict", str(agent)])
-            fields = codesign_fields(agent)
-            if (fields.get("identifier") != identifier or fields.get("team") != args.team_id or
-                    fields.get("developer_id") != "yes" or fields.get("runtime") != "yes" or not fields.get("timestamp")):
-                raise ValueError("scope-agent-signature")
-            print(f"Scope agent: {agent}")
+        if args.applications:
+            if args.sign:
+                fields = codesign_fields(embedded)
+                if (fields.get("identifier") != ROUTE_SERVICE or fields.get("team") != args.team_id or
+                        fields.get("developer_id") != "yes" or fields.get("runtime") != "yes" or not fields.get("timestamp")):
+                    raise ValueError("route-service-signature")
+                run_checked(["/usr/bin/codesign", "--verify", "--deep", "--strict", str(app)])
+            destination = app.parent / "VPN Splitter.app"
+            app.rename(destination)
+            binary = destination / binary.relative_to(app)
+            app = destination
 
         digest = hashlib.sha256(binary.read_bytes()).hexdigest()
         signing = "LOCAL_DEVELOPER_ID_VERIFIED" if args.sign else "UNSIGNED"
@@ -221,7 +226,7 @@ def main(argv: list[str] | None = None) -> int:
             f"signing={signing}\n"
             "system_acceptance=NOT_RUN\n"
             "provider_roundtrip=NOT_RUN\n"
-            "flow_copying=TCP_UDP_TRIAL\n"
+            f"flow_copying={'TCP_UDP_APPLICATION' if args.applications else 'TCP_UDP_TRIAL'}\n"
             f"extension_sha256={digest}\n"
         )
         (run / "result.txt").write_text(result_text)

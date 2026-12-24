@@ -5,32 +5,24 @@ import ExternalControl
 import ExternalCore
 import PolicyCore
 
-actor ApplicationScopeClient {
-    private let id: UUID
-    private let index: UInt32
-    private var channel: ScopedChannel?
-    private var sequence: UInt64 = 0
-
+@MainActor final class ApplicationScopeClient {
+    private let client: RouteServiceClient
     init(id: UUID, index: UInt32) {
-        self.id = id
-        self.index = index
+        client = RouteServiceClient(session: id, index: index)
+    }
+    func begin() async throws { try await client.send(.begin) }
+    func update(_ requested: [UInt32], release: [UInt32]) async throws {
+        try await client.send(.update, add: requested, release: release)
+    }
+    func close() async throws {
+        defer { client.close() }
+        try await client.send(.stop)
     }
 
-    func send(_ addresses: [UInt32]) throws {
-        if sequence == 0 {
-            guard addresses.isEmpty else { throw ApplicationSplitFailure.network }
-            channel = try ScopedChannel.connect()
-        }
-        guard let channel else { throw ApplicationSplitFailure.network }
-        try channel.request(.init(id, sequence, index, sequence == 0 ? .begin : .require, addresses))
-        sequence += 1
-    }
-
-    func close() throws {
-        defer { channel = nil }
-        if let channel, sequence > 0 {
-            try channel.request(.init(id, sequence, index, .stop, []))
-        }
+    static func audit() async throws {
+        let client = RouteServiceClient(session: UUID(), index: 0)
+        defer { client.close() }
+        try await client.send(.audit)
     }
 
     nonisolated static var markerAbsent: Bool {

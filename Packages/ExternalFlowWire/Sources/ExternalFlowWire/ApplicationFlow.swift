@@ -128,7 +128,7 @@ public struct ApplicationFlowPlan: Codable, Equatable, Sendable {
 }
 
 public struct ApplicationFlowRequest: Codable, Sendable {
-    public static let preference = "VPNSplitterApplicationsV6"
+    public static let preference = "VPNSplitterApplicationsV7"
     public static let maximumBytes = 32_768
     public let session: UUID
     public let sequence: UInt64
@@ -158,10 +158,12 @@ public struct ApplicationFlowReply: Codable, Sendable {
     public let stoppedForFailures: Bool
     /// Ephemeral control batch. Never include in the exported probe report.
     public let requested: [UInt32]
+    public let released: [UInt32]
     public let respondingFlows: [Int]
     public init(request: ApplicationFlowRequest, report: ExternalFlowProbeReport, sourceHits: [Int],
                 respondingFlows: [Int], unverifiedSources: Int = 0, stoppedForFailures: Bool = false,
-                requested: [UInt32] = []) {
+                requested: [UInt32] = [], released: [UInt32] = []) {
+        self.released = released
         self.requested = requested
         self.stoppedForFailures = stoppedForFailures
         self.respondingFlows = respondingFlows
@@ -175,7 +177,8 @@ public struct ApplicationFlowReply: Codable, Sendable {
     public func verified(for request: ApplicationFlowRequest, plan: ApplicationFlowPlan) throws -> ExternalFlowProbeReport {
         _ = try report.validated()
         guard requested.count <= 8, Set(requested).count == requested.count,
-              plan.scoped || (requested.isEmpty && request.granted.isEmpty),
+              released.count <= 8, Set(released).count == released.count, Set(released).isDisjoint(with: requested),
+              plan.scoped || (requested.isEmpty && request.granted.isEmpty && released.isEmpty),
               session == request.session, sequence == request.sequence,
               request.plan == nil || request.plan == plan,
               (1...ExternalFlowRulesWire.maxRules).contains(plan.applications.count),

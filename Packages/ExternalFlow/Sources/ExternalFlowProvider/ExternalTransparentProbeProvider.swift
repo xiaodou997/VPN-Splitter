@@ -67,11 +67,11 @@ final class ProbeCounters: @unchecked Sendable {
         }
     }
 
-    func reply(_ request: ApplicationFlowRequest, requested: [UInt32] = []) -> ApplicationFlowReply {
+    func reply(_ request: ApplicationFlowRequest, requested: ApplicationRouteQueue.Update = .init()) -> ApplicationFlowReply {
         lock.lock(); defer { lock.unlock() }
         return .init(request: request, report: report, sourceHits: sourceHits,
                      respondingFlows: respondingFlows, unverifiedSources: unverifiedSources,
-                     stoppedForFailures: health.stopped, requested: requested)
+                     stoppedForFailures: health.stopped, requested: requested.requested, released: requested.released)
     }
     func record(_ transport: FlowTransport, source: String?, hasHostname: Bool,
                 evaluation: ExternalFlowEvaluation? = nil, unverified: Bool = false, slot: Int? = nil) {
@@ -164,7 +164,7 @@ public final class ExternalTransparentProbeProvider: NETransparentProxyProvider,
         previous.engine.stop()
         let (engine, counters) = (next.engine, next.counters)
         if let marker = applicationHost {
-            guard marker == "TrialV6",
+            guard marker == "Product1",
                   let config = (protocolConfiguration as? NETunnelProviderProtocol)?.providerConfiguration,
                   config.count == 1, let id = config[ApplicationFlowRequest.preference] as? String,
                   let session = UUID(uuidString: id) else {

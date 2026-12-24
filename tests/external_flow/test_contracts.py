@@ -203,7 +203,7 @@ class ExternalFlowContracts(unittest.TestCase):
         spec = importlib.util.spec_from_file_location('flow_project', ROOT / 'tools/external/flow_project.py')
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
-        for applications, signed, marker in [(False, True, None), (True, False, 'ReviewV6'), (True, True, 'TrialV6')]:
+        for applications, signed, marker in [(False, True, None), (True, False, 'Unsigned'), (True, True, 'Product1')]:
             with self.subTest(marker=marker), tempfile.TemporaryDirectory() as directory:
                 project = module.generate(ROOT, Path(directory), applications=applications, signed=signed)
                 graph = (project / 'project.pbxproj').read_text()
@@ -217,6 +217,14 @@ class ExternalFlowContracts(unittest.TestCase):
                     self.assertEqual(token in graph, applications)
                 self.assertEqual('FlowProbeApp.swift' in graph, not applications)
                 self.assertNotIn('VPNExternalHelper', graph)
+                self.assertEqual('VPNRouteService' in graph, applications)
+                if applications:
+                    daemon = plistlib.loads((project.parent / (module.ROUTE_SERVICE + '.plist')).read_bytes())
+                    self.assertEqual(daemon['MachServices'], {module.ROUTE_SERVICE: True})
+                    self.assertFalse(daemon['RunAtLoad'])
+                    self.assertFalse(daemon['KeepAlive'])
+                    self.assertNotIn('Program', daemon)
+                    self.assertEqual(daemon['BundleProgram'], 'Contents/Library/LaunchServices/VPNRouteService')
                 self.assertNotIn('VPN_UNIFIED_HOST', graph)
 
     def test_native_app_rule_comparison_is_in_memory_only(self):
@@ -240,7 +248,7 @@ class ExternalFlowContracts(unittest.TestCase):
                 'ApplicationSplit.swift', 'ExternalApplicationCatalog.swift', 'ApplicationReview.swift']]:
             for token in ['com.google.Chrome', 'Google Chrome Helper', 'Aperitif', 'chromeHelperCode']:
                 self.assertNotIn(token, source)
-        self.assertIn('VPNSplitterApplicationsV6', wire)
+        self.assertIn('VPNSplitterApplicationsV7', wire)
         self.assertIn('s.lease?.sources?.match(', self.provider_sources())
 
     def test_product_policy_is_scoped_to_a_live_proxy_session(self):

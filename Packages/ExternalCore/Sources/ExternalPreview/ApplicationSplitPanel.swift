@@ -7,7 +7,7 @@ struct ApplicationSplitPanel: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            SplitHeading(symbol: "square.grid.2x2", title: split.phase == .running ? "应用分流验证中" : split.status)
+            SplitHeading(symbol: "square.grid.2x2", title: split.phase == .running ? "应用分流已开启" : split.status)
             Text("仅处理新建 IPv4 连接。原网络组由系统选路，回包次数按连接去重。")
                 .foregroundStyle(SplitStyle.muted).fixedSize(horizontal: false, vertical: true)
             ScrollView {
@@ -50,8 +50,8 @@ struct ApplicationSplitPanel: View {
                 let refused = report.relayRefusedLimit + report.relayUDPRefusedLimit +
                     report.relayRefusedPaused + report.relayRefusedInterface
                 SplitPanel {
-                    if let seconds = split.scopeSeconds {
-                        SplitFact(title: "网卡路由试验", value: "约剩 \(seconds) 秒 · 地址 \(split.scopeCount)/48")
+                    if split.scopeCount > 0 {
+                        SplitFact(title: "临时直连地址", value: "\(split.scopeCount) 个")
                     }
                     SplitFact(title: "组件命中", value: "直连 \(report.applicationMatches ?? 0) · 原网络 \(split.observedSystemFlows)")
                     SplitFact(title: "开始转发", value: "TCP \(report.relayStarted) · UDP \(report.relayUDPStarted)")
@@ -61,7 +61,7 @@ struct ApplicationSplitPanel: View {
                     }
                 }
                 if (report.applicationMatches ?? 0) == 0 {
-                    SplitNotice(text: "规则已载入，尚无连接命中直连规则。请完全退出所选应用，再重新打开并访问测试地址。")
+                    SplitNotice(text: "规则已载入，尚无连接命中直连规则。请重新打开所选应用并访问网页。")
                 } else if failures + refused > 0 {
                     SplitNotice(text: "部分连接失败。连续 5 条失败且最近 30 秒没有新回包时，会自动停止。", warning: true)
                 } else if !split.respondingFlows.contains(where: { $0 > 0 }) {
@@ -69,7 +69,7 @@ struct ApplicationSplitPanel: View {
                 } else {
                     SplitNotice(text: "已向应用写回响应，实际公网出口仍需对照验证。")
                 }
-                Text("用两组应用访问同一 IPv4 目标核对出口。停止后可交换两组再验证。")
+                Text("关闭后，新连接恢复原网络。需要 VPN 才能访问的网站可能无法直连。")
                     .font(.callout).foregroundStyle(SplitStyle.muted).fixedSize(horizontal: false, vertical: true)
             } else {
                 ProgressView().controlSize(.small).accessibilityLabel(split.status)
