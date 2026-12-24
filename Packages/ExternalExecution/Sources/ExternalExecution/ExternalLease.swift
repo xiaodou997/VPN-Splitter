@@ -138,6 +138,8 @@ public final class ExternalLeaseTransaction {
     private var journalStarted = false
     private var journalHealthy = true
     private var lastClock: TimeInterval
+    /// Capture time of the last table that matched the epoch and every owned row.
+    private var verifiedAt: TimeInterval?
     private let refreshableDestinations: Set<IPv4CIDR>
 
     public init(plan: ExternalLeasePlan, driver: any ExternalRouteOperating, journal: any ExternalLeaseJournaling,
@@ -155,16 +157,14 @@ public final class ExternalLeaseTransaction {
             guard driver.scopedTrial == plan.scopedTrial, driver.applicationScope == plan.applicationScope else { throw ExternalLeaseFailure.invalidState }
             try checkLive(review: true)
             guard driver.drainEvents() else { throw ExternalLeaseFailure.observationFailed }
-            try checkSnapshot(try driver.observe())
+            let before = try driver.observe()
+            try checkSnapshot(before)
             if plan.additions.isEmpty { state = .closed; return }
             do { try journal.begin(session: UUID(), routes: plan.additions); journalStarted = true }
             catch { journalHealthy = false; throw ExternalLeaseFailure.journalFailed }
             try checkLive()
             deadline = plan.controlledLifetime ? nil : lastClock + plan.lifetime
-            for (index, route) in plan.additions.enumerated() {
-                try install(route, index: index, refreshable: refreshableDestinations.contains(route.destination))
-            }
-            try checkLive()
+            try install(plan.additions, before: before) { self.refreshableDestinations.contains($0.destination) }
             state = .active
         } catch {
             recordObservationError(error)
@@ -181,25 +181,56 @@ public final class ExternalLeaseTransaction {
             guard driver.drainEvents(), owned.allSatisfy({ driver.owns($0.token) }) else {
                 throw ExternalLeaseFailure.networkChanged
             }
-            try checkSnapshot(try driver.observe())
+            let observation = try driver.observe()
+            try checkSnapshot(observation)
+            verifiedAt = observation.capturedAtUptime
         } catch {
             recordObservationError(error)
             failure = error as? ExternalLeaseFailure ?? .observationFailed
             stop()
         }
     }
-    /// Shared mutation boundary for initial and refreshed routes.
-    private func install(_ route: ExternalLeaseRoute, index: Int, refreshable: Bool) throws {
+    /// Shared mutation boundary for initial and refreshed routes: one table before,
+    /// one ADD per route with its own kernel receipt, one table after. `before` must be
+    /// checked against the epoch by the caller, after draining events. The native driver
+    /// still asks the kernel for the target and gateway path right before every ADD.
+    /// Any failure leaves all acknowledged receipts to the caller's stop().
+    private func install(_ routes: [ExternalLeaseRoute], before: ExternalObservation,
+                         refreshable: (ExternalLeaseRoute) -> Bool) throws {
+        guard !routes.isEmpty else { return }
+        let first = owned.count
+        let hosts = routes.filter { refreshable($0) && $0.destination.prefixLength == 32 }
+        guard try reviewed(hosts, observation: before) == hosts else { throw ExternalLeaseFailure.networkChanged }
+        for (offset, route) in routes.enumerated() {
+            try add(route, index: first + offset, refreshable: refreshable(route))
+        }
         try checkLive()
-        guard driver.drainEvents() else { throw ExternalLeaseFailure.observationFailed }
-        let before = try driver.observe()
-        try checkSnapshot(before)
-        if refreshable && route.destination.prefixLength == 32 {
-            let checked = try reviewed([route], observation: before)
-            guard checked == [route] else { throw ExternalLeaseFailure.networkChanged }
+        guard driver.drainEvents(), owned.allSatisfy({ driver.owns($0.token) }) else {
+            throw ExternalLeaseFailure.readbackFailed
+        }
+        let after = try driver.observe()
+        try after.checkFresh(now: uptime())
+        for position in first..<owned.count {
+            let route = owned[position].route
+            let rows = after.routes.filter { $0.destination == route.destination }
+            guard rows.count == 1, let row = rows.first, route.matches(row, scoped: plan.scopedTrial) else {
+                throw ExternalLeaseFailure.readbackFailed
+            }
+            owned[position].row = row
+        }
+        try checkSnapshot(after)
+        for item in owned[first...] { try note("addReadback", item.index) }
+        try checkLive()
+        verifiedAt = after.capturedAtUptime
+    }
+
+    private func add(_ route: ExternalLeaseRoute, index: Int, refreshable: Bool) throws {
+        try checkLive()
+        // A lost receipt or an event gap from an earlier member stops the batch here.
+        guard driver.drainEvents(), owned.allSatisfy({ driver.owns($0.token) }) else {
+            throw ExternalLeaseFailure.networkChanged
         }
         try note("willAdd", index)
-        try checkLive()
         uncertainWrite = true // Until a matching, definitive kernel result exists.
         switch driver.add(route) {
         case .rejected: uncertainWrite = false; throw ExternalLeaseFailure.routeRejected
@@ -208,23 +239,18 @@ public final class ExternalLeaseTransaction {
             guard token != 0, !owned.contains(where: { $0.token == token }) else {
                 throw ExternalLeaseFailure.routeUncertain
             }
-            owned.append(Owned(index: index, token: token, route: route, row: nil,
-                               refreshable: refreshable))
+            owned.append(Owned(index: index, token: token, route: route, row: nil, refreshable: refreshable))
             uncertainWrite = false
             try note("addAcknowledged", index)
-            guard driver.drainEvents(), driver.owns(token) else { throw ExternalLeaseFailure.readbackFailed }
-            let observation = try driver.observe()
-            let rows = observation.routes.filter { $0.destination == route.destination }
-            guard rows.count == 1, let row = rows.first, route.matches(row, scoped: plan.scopedTrial) else { throw ExternalLeaseFailure.readbackFailed }
-            owned[owned.count - 1].row = row
-            try checkSnapshot(observation)
-            try note("addReadback", index)
         }
     }
 
     #if os(macOS)
     public func confirmApplicationPaths() throws {
-        poll()
+        // The update that just finished ended with a full verified table. Repeat it
+        // only when that is no longer the case, not for every confirmation.
+        if let verifiedAt, (0..<0.25).contains(uptime() - verifiedAt), driver.drainEvents(),
+           owned.allSatisfy({ driver.owns($0.token) }), (try? checkLive()) != nil {} else { poll() }
         guard state == .active, plan.applicationScope, !owned.isEmpty,
               let link = plan.baseline.interfaces.first(where: { $0.name == plan.preview.topology.physical.interface }),
               let vpn = plan.baseline.interfaces.first(where: { $0.name == plan.preview.topology.tunnelInterface }),
@@ -244,42 +270,60 @@ public final class ExternalLeaseTransaction {
     /// Releases come from a validated application session, never from a
     /// route-table hint. The fixed handshake address is not refreshable.
     public func releaseHosts(_ addresses: [UInt32]) throws {
+        _ = try release(addresses)
+    }
+    /// Only an authorized application transaction can request exact host routes.
+    public func requireHosts(_ addresses: [UInt32]) throws {
+        try require(addresses, verified: nil)
+    }
+    /// One request that releases and adds: the table read after the deletions is
+    /// also the table before the additions.
+    public func updateHosts(release released: [UInt32], add added: [UInt32]) throws {
+        let after = released.isEmpty ? nil : try release(released)
+        if !added.isEmpty { try require(added, verified: after) }
+    }
+
+    private func release(_ addresses: [UInt32]) throws -> ExternalObservation? {
         guard state == .active, plan.applicationScope, plan.controlledLifetime,
               (1...8).contains(addresses.count), Set(addresses).count == addresses.count else {
             throw ExternalLeaseFailure.invalidState
         }
         let keys = try Set(addresses.map { try IPv4CIDR(address: IPv4Address(rawValue: $0), prefixLength: 32) })
-        refreshRoutes(add: [], remove: keys)
+        let after = refreshRoutes(add: [], remove: keys)
         guard state == .active else { throw failure ?? ExternalLeaseFailure.recoveryRequired }
+        return after
     }
 
-    /// Only an authorized application transaction can request exact host routes.
-    public func requireHosts(_ addresses: [UInt32]) throws {
+    private func require(_ addresses: [UInt32], verified: ExternalObservation?) throws {
         guard state == .active, plan.applicationScope, (1...8).contains(addresses.count),
               Set(addresses).count == addresses.count else { throw ExternalLeaseFailure.invalidState }
         do {
             try checkLive()
-            let snapshot = try driver.observe()
-            try checkSnapshot(snapshot)
+            guard driver.drainEvents(), owned.allSatisfy({ driver.owns($0.token) }) else {
+                throw ExternalLeaseFailure.networkChanged
+            }
+            let before = try verified ?? driver.observe()
+            try checkSnapshot(before)
             let existing = Set(owned.map { $0.route.destination.networkAddress.rawValue })
             let wants = addresses.filter { !existing.contains($0) }
-            guard !wants.isEmpty else { poll(); return }
+            guard !wants.isEmpty else { verifiedAt = before.capturedAtUptime; return }
             guard owned.count + wants.count <= 48 else { throw ExternalLeaseFailure.limit }
             let physical = plan.preview.topology.physical
             let routes = try wants.map { address -> ExternalLeaseRoute in
                 let host = IPv4Address(rawValue: address)
                 guard ExternalPlanner.publicApplicationHost(host),
-                      !snapshot.routes.contains(where: {
+                      !before.routes.contains(where: {
                           $0.destination.contains(host) && $0.destination.prefixLength > 1
                       }) else { throw ExternalLeaseFailure.routeRejected }
                 return .init(destination: try IPv4CIDR(address: host, prefixLength: 32),
                              gateway: physical.gateway, interface: physical.interface)
             }
-            guard try reviewed(routes, observation: snapshot) == routes else { throw ExternalLeaseFailure.routeRejected }
+            guard try reviewed(routes, observation: before) == routes else { throw ExternalLeaseFailure.routeRejected }
             try amend(owned.map(\.route) + routes)
-            for route in routes { try install(route, index: owned.count, refreshable: true) }
-            try checkLive()
+            for position in owned.indices { owned[position].index = position }
+            try install(routes, before: before) { _ in true }
         } catch {
+            recordObservationError(error)
             failure = error as? ExternalLeaseFailure ?? .observationFailed
             stop()
             throw error
@@ -323,15 +367,17 @@ public final class ExternalLeaseTransaction {
     }
 
     /// Validate all candidates before the first change, including over-budget answers.
+    /// Returns the last verified table while the lease stays active.
+    @discardableResult
     func refreshRoutes(add routes: [ExternalLeaseRoute], remove destinations: Set<IPv4CIDR>,
-                       allowTruncation: Bool = false) {
-        guard state == .active, plan.controlledLifetime, !routes.isEmpty || !destinations.isEmpty else { return }
+                       allowTruncation: Bool = false) -> ExternalObservation? {
+        guard state == .active, plan.controlledLifetime, !routes.isEmpty || !destinations.isEmpty else { return nil }
         do {
             try checkLive()
             guard driver.drainEvents(), owned.allSatisfy({ driver.owns($0.token) }) else {
                 throw ExternalLeaseFailure.networkChanged
             }
-            let snapshot = try driver.observe()
+            var snapshot = try driver.observe()
             try checkSnapshot(snapshot)
             let permitted = Set(owned.filter(\.refreshable).map(\.route.destination))
             guard destinations.isSubset(of: permitted) else { throw ExternalLeaseFailure.invalidState }
@@ -343,34 +389,9 @@ public final class ExternalLeaseTransaction {
                 refreshTruncated = true
             }
             let additions = Array(eligible.prefix(available))
-            for destination in destinations.sorted() {
-                try checkLive()
-                guard let position = owned.firstIndex(where: { $0.route.destination == destination }) else {
-                    throw ExternalLeaseFailure.invalidState
-                }
-                let item = owned[position]
-                guard item.refreshable else { throw ExternalLeaseFailure.invalidState }
-                let observed = try driver.observe()
-                try observed.checkFresh(now: uptime())
-                let rows = observed.routes.filter { $0.destination == item.route.destination }
-                if rows.isEmpty {
-                    try note("alreadyAbsent", item.index)
-                    owned.remove(at: position)
-                    continue
-                }
-                guard rows.count == 1, let row = rows.first, item.route.matches(row, scoped: plan.scopedTrial),
-                      item.row == nil || row == item.row, driver.drainEvents(), driver.owns(item.token) else {
-                    throw ExternalLeaseFailure.networkChanged
-                }
-                try note("willRemove", item.index)
-                guard case .acknowledged = driver.remove(item.token) else { throw ExternalLeaseFailure.routeRejected }
-                let after = try driver.observe()
-                try after.checkFresh(now: uptime())
-                guard !after.routes.contains(where: { $0.destination == item.route.destination }) else {
-                    throw ExternalLeaseFailure.readbackFailed
-                }
-                try note("removeReadback", item.index)
-                owned.remove(at: position)
+            if !destinations.isEmpty {
+                snapshot = try remove(destinations)
+                try checkSnapshot(snapshot)
             }
             // Write-ahead: the marker names the post-refresh owned set before any ADD.
             if (!destinations.isEmpty || !additions.isEmpty), !owned.isEmpty || !additions.isEmpty {
@@ -380,15 +401,53 @@ public final class ExternalLeaseTransaction {
                 try amend(intended)
                 for position in owned.indices { owned[position].index = position }
             }
-            for route in additions {
-                try install(route, index: owned.count, refreshable: true)
+            if additions.isEmpty {
+                try checkLive()
+                verifiedAt = snapshot.capturedAtUptime
+            } else {
+                try install(additions, before: snapshot) { _ in true }
             }
-            try checkLive()
+            return snapshot
         } catch {
             recordObservationError(error)
             failure = error as? ExternalLeaseFailure ?? .observationFailed
             stop()
+            return nil
         }
+    }
+
+    /// Delete a validated set while active: receipts one by one, one table after.
+    /// The caller has just matched every owned row, so no row is read again here;
+    /// the driver compares the kernel's live entry with the receipt before each DELETE.
+    private func remove(_ destinations: Set<IPv4CIDR>) throws -> ExternalObservation {
+        let items = try destinations.sorted().map { destination -> Owned in
+            guard let item = owned.first(where: { $0.route.destination == destination }), item.refreshable else {
+                throw ExternalLeaseFailure.invalidState
+            }
+            return item
+        }
+        var gone: [(Owned, String)] = []
+        for item in items {
+            try checkLive()
+            guard driver.drainEvents() else { throw ExternalLeaseFailure.networkChanged }
+            guard driver.owns(item.token) else {
+                // Somebody else touched this key. Only its absence lets the lease continue.
+                gone.append((item, "alreadyAbsent")); continue
+            }
+            try note("willRemove", item.index)
+            guard case .acknowledged = driver.remove(item.token) else { throw ExternalLeaseFailure.routeRejected }
+            gone.append((item, "removeReadback"))
+        }
+        let after = try driver.observe()
+        try after.checkFresh(now: uptime())
+        for (item, event) in gone {
+            guard !after.routes.contains(where: { $0.destination == item.route.destination }) else {
+                throw event == "alreadyAbsent" ? ExternalLeaseFailure.networkChanged : .readbackFailed
+            }
+            try note(event, item.index)
+            owned.removeAll { $0.token == item.token }
+        }
+        return after
     }
     private func amend(_ routes: [ExternalLeaseRoute]) throws {
         do { try journal.amend(routes: routes) }
@@ -397,48 +456,7 @@ public final class ExternalLeaseTransaction {
     public func stop() {
         guard state == .active || state == .applying || state == .idle else { return }
         state = .stopping
-        var remaining: [Owned] = []
-        for item in owned.reversed() {
-            var stage = "beforeDeleteObservation"
-            do {
-                let observed = try driver.observe()
-                try observed.checkFresh(now: uptime())
-                let rows = observed.routes.filter { $0.destination == item.route.destination }
-                // All-scope absence is sufficient to refrain from deletion, regardless
-                // of which actor removed it. It does not recreate deletion authority.
-                if rows.isEmpty {
-                    stage = "alreadyAbsentJournal"
-                    try note("alreadyAbsent", item.index); continue
-                }
-                guard rows.count == 1, let row = rows.first, item.route.matches(row, scoped: plan.scopedTrial),
-                      item.row == nil || row == item.row, driver.drainEvents(), driver.owns(item.token) else {
-                    recordCleanupFailure("ownershipCheck", "unconfirmed")
-                    remaining.append(item); continue
-                }
-                stage = "willRemoveJournal"
-                try note("willRemove", item.index)
-                guard case .acknowledged = driver.remove(item.token) else {
-                    recordCleanupFailure("delete", "unconfirmed")
-                    remaining.append(item); continue
-                }
-                stage = "afterDeleteObservation"
-                let after = try driver.observe()
-                try after.checkFresh(now: uptime())
-                guard !after.routes.contains(where: { $0.destination == item.route.destination }) else {
-                    recordCleanupFailure("afterDeleteReadback", "stillPresent")
-                    remaining.append(item); continue
-                }
-                stage = "removeReadbackJournal"
-                try note("removeReadback", item.index)
-            } catch {
-                let category = (error as? ExternalError)?.rawValue ??
-                    (error as? ExternalLeaseFailure)?.rawValue ??
-                    (error is ExternalRouteParseDiagnostic ? "routeParse" : "unknown")
-                recordCleanupFailure(stage, category)
-                remaining.append(item)
-            }
-        }
-        owned = remaining.reversed()
+        owned = Array(cleanup(owned.reversed()).reversed())
         if let final = try? driver.observe() {
             // Snapshot comparison only, not DNS query behavior, packet egress or a
             // proof that another privileged process cannot modify routes afterwards.
@@ -454,6 +472,72 @@ public final class ExternalLeaseTransaction {
             catch { recordCleanupFailure("finishJournal", "journalFailed"); state = .recoveryRequired; failure = .journalFailed; return }
         }
         state = .closed
+    }
+    /// One table before, one receipt per DELETE, one table after. If the first table
+    /// cannot be read nothing was written yet, so the items are then taken one at a
+    /// time and a passing read failure cannot leave the whole set behind.
+    private func cleanup(_ items: [Owned]) -> [Owned] {
+        guard !items.isEmpty else { return [] }
+        let before: ExternalObservation
+        do {
+            before = try driver.observe()
+            try before.checkFresh(now: uptime())
+        } catch {
+            guard items.count == 1 else { return items.flatMap { cleanup([$0]) } }
+            recordCleanupFailure("beforeDeleteObservation", Self.category(error))
+            return items
+        }
+        var kept: Set<UInt64> = []
+        var deleted: [Owned] = []
+        for item in items {
+            var stage = "alreadyAbsentJournal"
+            do {
+                let rows = before.routes.filter { $0.destination == item.route.destination }
+                // All-scope absence is sufficient to refrain from deletion, regardless
+                // of which actor removed it. It does not recreate deletion authority.
+                if rows.isEmpty { try note("alreadyAbsent", item.index); continue }
+                guard rows.count == 1, let row = rows.first, item.route.matches(row, scoped: plan.scopedTrial),
+                      item.row == nil || row == item.row, driver.drainEvents(), driver.owns(item.token) else {
+                    recordCleanupFailure("ownershipCheck", "unconfirmed")
+                    kept.insert(item.token); continue
+                }
+                stage = "willRemoveJournal"
+                try note("willRemove", item.index)
+                guard case .acknowledged = driver.remove(item.token) else {
+                    recordCleanupFailure("delete", "unconfirmed")
+                    kept.insert(item.token); continue
+                }
+                deleted.append(item)
+            } catch {
+                recordCleanupFailure(stage, Self.category(error))
+                kept.insert(item.token)
+            }
+        }
+        if !deleted.isEmpty {
+            do {
+                let after = try driver.observe()
+                try after.checkFresh(now: uptime())
+                for item in deleted {
+                    if after.routes.contains(where: { $0.destination == item.route.destination }) {
+                        recordCleanupFailure("afterDeleteReadback", "stillPresent")
+                        kept.insert(item.token); continue
+                    }
+                    do { try note("removeReadback", item.index) }
+                    catch {
+                        recordCleanupFailure("removeReadbackJournal", Self.category(error))
+                        kept.insert(item.token)
+                    }
+                }
+            } catch {
+                recordCleanupFailure("afterDeleteObservation", Self.category(error))
+                kept.formUnion(deleted.map(\.token))
+            }
+        }
+        return items.filter { kept.contains($0.token) }
+    }
+    private static func category(_ error: any Error) -> String {
+        (error as? ExternalError)?.rawValue ?? (error as? ExternalLeaseFailure)?.rawValue ??
+            (error is ExternalRouteParseDiagnostic ? "routeParse" : "unknown")
     }
     private func recordCleanupFailure(_ stage: String, _ category: String) {
         if cleanupDiagnostic == nil { cleanupDiagnostic = "stage=\(stage) reason=\(category)" }

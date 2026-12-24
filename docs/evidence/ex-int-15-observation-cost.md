@@ -1,6 +1,6 @@
 # EX-INT-15 · 降低采集与授权开销
 
-2026-12-24 · S4-04 P3、T-E01/09/12 · 决策见 [ADR-EX-INT-15](../adr/ADR-EX-INT-15-native-route-reading.md)
+2026-12-24 · S4-04 P3、T-E01/09/12 · 决策见 [ADR-EX-INT-15](../adr/ADR-EX-INT-15-native-route-reading.md)、[16](../adr/ADR-EX-INT-16-batched-route-transaction.md)、[17](../adr/ADR-EX-INT-17-change-driven-review.md) 与 [ADR-EX-FLOW-14](../adr/ADR-EX-FLOW-14-held-exchange.md)
 
 | 项目 | 状态 |
 | --- | --- |
@@ -14,3 +14,13 @@
 - 解码 6 项测试在仓库里仅限 macOS 编译。此次在仓库外用 XNU 公开头文件中的结构体和常量编译原文并通过。
 - `ExternalSystemSnapshot.swift` 只在仓库外用替身做过类型检查，没有用苹果 SDK 编译。
 - 预期收益来自 EX-INT-13 的 M1 Max 记录：完整采集 P50 由约 24 ms 降到约 6.8 ms。启用后的产品尚未实测。
+
+## 合并核对（ADR-EX-INT-16）
+
+| 操作 | 完整读取次数，修改前 | 修改后 |
+| --- | ---: | ---: |
+| 新增 n 个地址 | 2n + 2 | 2 |
+| 释放 8 个并新增 8 个 | 35 | 3 |
+| 停止 48 条 | 97 | 3 |
+
+- 原有事务与日志测试未改动，全部通过。新增 11 项批次故障测试：批次中途出现覆盖路由、第二条同目标路由、DNS 变化、回执在中间或最后丢失、拒绝、结果不明、日志在 24 个写入点逐一失败、读回缺一条、取消、先删后加之间网络变化、撤销前后读取失败。

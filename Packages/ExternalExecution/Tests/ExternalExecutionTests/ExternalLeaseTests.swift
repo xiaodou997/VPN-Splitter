@@ -531,6 +531,184 @@ final class ExternalLeaseTests: XCTestCase {
     }
 }
 
+/// ADR-EX-INT-16: one table before and one after a batch. Every member still has its
+/// own kernel receipt; a failure anywhere in the batch must undo exactly what is proven.
+final class ExternalLeaseBatchTests: XCTestCase {
+    private let base = UInt32(0x08080800)
+    private func hosts(_ range: Range<UInt32>) -> [UInt32] { range.map { base + $0 } }
+    private func application(_ d: Driver, _ j: Journal, _ clock: Clock = Clock()) throws -> ExternalLeaseTransaction {
+        d.applicationScope = true
+        d.scopedTrial = true
+        let p = try ExternalLeasePlan.applicationSession(observation: snapshot(), uptime: 101, clock: 10, managed: true)
+        let t = session(p, d, j, clock)
+        t.start(consent: true)
+        XCTAssertEqual(t.state, .active)
+        return t
+    }
+
+    func testTableReadsDoNotGrowWithTheNumberOfHosts() throws {
+        let d = try Driver(), j = Journal(), t = try application(d, j)
+        XCTAssertEqual(d.observeCount, 2)
+        for start in stride(from: UInt32(0), to: 40, by: 8) {
+            d.observeCount = 0
+            try t.requireHosts(hosts(start..<(start + 8)))
+            XCTAssertEqual(d.observeCount, 2)
+        }
+        d.observeCount = 0
+        try t.updateHosts(release: hosts(0..<8), add: hosts(40..<48))
+        XCTAssertEqual(d.observeCount, 3)
+        XCTAssertEqual(t.ownedCount, 41)
+        XCTAssertEqual(j.amends.last?.map { $0.destination.networkAddress.rawValue }.suffix(8), ArraySlice(hosts(40..<48)))
+        d.observeCount = 0
+        t.stop()
+        XCTAssertEqual(d.observeCount, 3) // before, after and the closing comparison
+        XCTAssertEqual(t.state, .closed)
+        XCTAssertEqual(t.postObservation, .unchanged)
+        XCTAssertEqual(d.rows, try snapshot().routes)
+        XCTAssertEqual(j.finished, 1)
+    }
+
+    func testConflictAppearingInsideABatchUndoesTheWholeBatch() throws {
+        // A covering route, a second row for a member already added, and a DNS change.
+        let changes: [(Driver) throws -> Void] = [
+            { $0.rows.insert(.init(destination: try IPv4CIDR("8.8.8.0/24"), gateway: "10.8.0.1", interface: "utun42", flags: "UGSc")) },
+            { $0.rows.insert(.init(destination: try IPv4CIDR("203.0.113.0/24"), gateway: "10.8.0.1", interface: "utun42", flags: "UGSc")) },
+            { $0.dns = "10.8.0.54" }
+        ]
+        for change in changes {
+            let d = try Driver(), j = Journal(), t = try application(d, j)
+            d.afterAdd = { if d.adds.count == 4 { try! change(d) } }
+            XCTAssertThrowsError(try t.requireHosts(hosts(0..<8)))
+            XCTAssertEqual(t.state, .closed)
+            XCTAssertEqual(t.failure, .networkChanged)
+            XCTAssertEqual(t.ownedCount, 0)
+            XCTAssertEqual(Set(d.removes), Set(1...9))
+            XCTAssertFalse(d.rows.contains { $0.flags.contains("2") })
+            XCTAssertEqual(j.finished, 1)
+        }
+    }
+
+    func testSecondRowForAMemberIsNeverDeleted() throws {
+        let d = try Driver(), j = Journal(), t = try application(d, j)
+        let foreign = ExternalRoute(destination: try IPv4CIDR("8.8.8.1/32"), gateway: "192.0.2.254", interface: "en7", flags: "UGHS")
+        d.afterAdd = { if d.adds.count == 4 { d.rows.insert(foreign) } }
+        XCTAssertThrowsError(try t.requireHosts(hosts(0..<8)))
+        XCTAssertEqual(t.state, .recoveryRequired)
+        XCTAssertEqual(t.ownedCount, 1)
+        XCTAssertFalse(d.removes.contains(3)) // Two rows with that key: ambiguous, left alone.
+        XCTAssertEqual(d.removes.count, 8)
+        XCTAssertTrue(d.rows.contains(foreign))
+        XCTAssertEqual(j.finished, 0)
+    }
+
+    func testLostReceiptStopsTheBatchBeforeTheNextWrite() throws {
+        let d = try Driver(), j = Journal(), t = try application(d, j)
+        d.afterAdd = { if d.adds.count == 4 { d.live.remove(3) } }
+        XCTAssertThrowsError(try t.requireHosts(hosts(0..<8)))
+        XCTAssertEqual(d.adds.count, 4)
+        XCTAssertEqual(d.removes, [4, 2, 1])
+        XCTAssertEqual(t.state, .recoveryRequired)
+        XCTAssertEqual(t.ownedCount, 1)
+        XCTAssertEqual(j.finished, 0)
+    }
+
+    func testReceiptLostOnTheLastMemberIsStillNoticed() throws {
+        let d = try Driver(), j = Journal(), t = try application(d, j)
+        d.afterAdd = { if d.adds.count == 9 { d.live.remove(9) } }
+        XCTAssertThrowsError(try t.requireHosts(hosts(0..<8)))
+        XCTAssertEqual(t.failure, .readbackFailed)
+        XCTAssertEqual(t.state, .recoveryRequired)
+        XCTAssertFalse(d.removes.contains(9))
+    }
+
+    func testRefusedAndUnknownAddsInsideABatch() throws {
+        for unknown in [false, true] {
+            let d = try Driver(), j = Journal(), t = try application(d, j)
+            if unknown { d.unknownAt = 5; d.unknownCreates = true } else { d.rejectAt = 5 }
+            XCTAssertThrowsError(try t.requireHosts(hosts(0..<8)))
+            XCTAssertEqual(d.adds.count, 5)
+            XCTAssertEqual(d.removes, [4, 3, 2, 1])
+            XCTAssertEqual(t.state, unknown ? .recoveryRequired : .closed)
+            XCTAssertEqual(j.finished, unknown ? 0 : 1)
+        }
+    }
+
+    func testJournalFailureAtAnyPointKeepsTheMarker() throws {
+        // 24 records for eight members: willAdd and addAcknowledged for each, then the readbacks.
+        for offset in 1...24 {
+            let d = try Driver(), j = Journal(), t = try application(d, j)
+            j.recordFailsAt = j.events.count + offset
+            XCTAssertThrowsError(try t.requireHosts(hosts(0..<8)))
+            XCTAssertEqual(t.state, .recoveryRequired, "record \(offset)")
+            XCTAssertEqual(j.finished, 0)
+            XCTAssertEqual(d.adds.count, 1 + min(8, offset / 2))
+            // Every write that happened is covered by the marker and was undone.
+            let marker = try XCTUnwrap(j.amends.last)
+            XCTAssertTrue(d.adds.allSatisfy(marker.contains))
+            XCTAssertEqual(d.rows, try snapshot().routes)
+        }
+        let d = try Driver(), j = Journal(), t = try application(d, j)
+        j.amendFails = true
+        XCTAssertThrowsError(try t.requireHosts(hosts(0..<8)))
+        XCTAssertEqual(d.adds.count, 1)
+        XCTAssertEqual(t.state, .recoveryRequired)
+    }
+
+    func testMissingReadbackOfOneMemberUndoesTheOthers() throws {
+        let d = try Driver(), j = Journal(), t = try application(d, j)
+        d.afterAdd = { if d.adds.count == 9 { d.rows.remove(row(d.adds[5], scoped: true)) } }
+        XCTAssertThrowsError(try t.requireHosts(hosts(0..<8)))
+        XCTAssertEqual(t.failure, .readbackFailed)
+        XCTAssertEqual(d.removes.count, 8)
+        XCTAssertEqual(t.state, .closed)
+        XCTAssertEqual(d.rows, try snapshot().routes)
+    }
+
+    func testCancellationInsideABatchStopsFurtherWrites() throws {
+        let d = try Driver(), j = Journal(), clock = Clock(), t = try application(d, j, clock)
+        d.afterAdd = { if d.adds.count == 3 { clock.cancelled = true } }
+        XCTAssertThrowsError(try t.requireHosts(hosts(0..<8)))
+        XCTAssertEqual(d.adds.count, 3)
+        XCTAssertEqual(t.failure, .cancelled)
+        XCTAssertEqual(t.state, .closed)
+        XCTAssertEqual(d.removes, [3, 2, 1])
+    }
+
+    func testChangeBetweenReleaseAndAddWritesNothingNew() throws {
+        let d = try Driver(), j = Journal(), t = try application(d, j)
+        try t.requireHosts(hosts(0..<8))
+        d.afterRemove = { d.dns = "10.8.0.54" }
+        XCTAssertThrowsError(try t.updateHosts(release: hosts(0..<4), add: hosts(8..<16)))
+        XCTAssertEqual(d.adds.count, 9)
+        XCTAssertEqual(t.state, .closed)
+        XCTAssertEqual(t.failure, .networkChanged)
+        XCTAssertFalse(d.rows.contains { $0.flags.contains("2") })
+    }
+
+    func testCleanupReadFailures() throws {
+        // Nothing written yet: go on one at a time instead of leaving nine routes behind.
+        var d = try Driver(), j = Journal(), t = try application(d, j)
+        try t.requireHosts(hosts(0..<8))
+        d.nextObservationError = .changedDuringRead
+        t.stop()
+        XCTAssertEqual(t.state, .closed)
+        XCTAssertEqual(d.removes, Array((1...9).reversed()))
+        XCTAssertEqual(j.finished, 1)
+        // Deleted, but the table after it cannot be read: not proven, so the marker stays.
+        d = try Driver(); j = Journal(); t = try application(d, j)
+        try t.requireHosts(hosts(0..<8))
+        let last = d
+        d.afterRemove = { if last.removes.count == 9 { last.nextObservationError = .changedDuringRead } }
+        t.stop()
+        XCTAssertEqual(t.state, .recoveryRequired)
+        XCTAssertEqual(t.ownedCount, 9)
+        XCTAssertEqual(j.finished, 0)
+        XCTAssertEqual(d.rows, try snapshot().routes)
+        t.stop()
+        XCTAssertEqual(d.removes.count, 9)
+    }
+}
+
 final class ExternalLeaseRefreshTests: XCTestCase {
     private func segmentedSnapshot() throws -> ExternalObservation {
         var rows = try snapshot().routes.filter { $0.destination.prefixLength != 1 }

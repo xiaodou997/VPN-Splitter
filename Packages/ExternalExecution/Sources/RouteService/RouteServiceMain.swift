@@ -68,9 +68,10 @@ private actor RouteOwner {
                     try transaction.confirmApplicationPaths()
                 case .update:
                     guard let lease, lease.state == .active else { throw RouteServiceError.changed }
-                    if !message.release.isEmpty { try lease.releaseHosts(message.release) }
-                    if !message.add.isEmpty { try lease.requireHosts(message.add) }
-                    if !message.release.isEmpty || !message.add.isEmpty { try lease.confirmApplicationPaths() }
+                    if !message.release.isEmpty || !message.add.isEmpty {
+                        try lease.updateHosts(release: message.release, add: message.add)
+                        try lease.confirmApplicationPaths()
+                    }
                 case .stop:
                     guard lease != nil else { throw RouteServiceError.rejected }
                     guard stop() else { throw RouteServiceError.cleanup }
