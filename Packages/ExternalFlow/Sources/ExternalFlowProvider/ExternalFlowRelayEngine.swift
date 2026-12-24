@@ -82,17 +82,21 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
         let monitor = NWPathMonitor()
         let generation = UUID()
         let timer = session.map { _ in DispatchSource.makeTimerSource(queue: monitorQueue) }
-        monitor.pathUpdateHandler = { [state] path in
+        // The path reports its own loss. The timer only notices an app that has
+        // stopped renewing, 10 seconds after its last message.
+        monitor.pathUpdateHandler = { [weak self, state] path in
             let physical = path.availableInterfaces.filter {
                 $0.type == .wifi || $0.type == .wiredEthernet
             }
-            state.withLock { s in
-                guard s.generation == generation else { return }
+            let lost = state.withLock { s in
+                guard s.generation == generation else { return false }
                 s.interface = physical.count == 1 ? physical[0] : nil
                 if s.lease?.plan != nil && !s.valid { s.pathLost = true }
+                return s.pathLost
             }
+            if lost, self?.stop(expiredGeneration: generation) == true { didExpire() }
         }
-        timer?.schedule(deadline: .now() + .milliseconds(250), repeating: .milliseconds(250))
+        timer?.schedule(deadline: .now() + .seconds(1), repeating: .seconds(1), leeway: .milliseconds(100))
         timer?.setEventHandler { [weak self] in
             guard let self else { return }
             if self.stop(expiredGeneration: generation) { didExpire() }

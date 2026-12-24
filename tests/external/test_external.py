@@ -51,6 +51,25 @@ class ExternalContracts(unittest.TestCase):
         self.assertEqual(source.count('Logger('), 1)
         self.assertIn('native_route_table=\\(event.rawValue', source)
 
+    def test_change_subscription_only_listens_and_keeps_a_timer_behind_it(self):
+        source = (PACKAGE / 'Sources/ExternalCore/ExternalNetworkChanges.swift').read_text()
+        reader = (PACKAGE / 'Sources/ExternalCore/ExternalSystemSnapshot.swift').read_text()
+        for token in ['SCDynamicStoreSetNotificationKeys', 'socket(PF_ROUTE, SOCK_RAW, 0)', 'ENOBUFS', 'tally.fail()']:
+            self.assertIn(token, source)
+        for token in ['write(', 'send(', 'sendto(', 'SCDynamicStoreSetValue', 'SCDynamicStoreRemove', 'SCPreferences',
+                      'Process()', 'Logger(', 'print(']:
+            self.assertNotIn(token, source)
+        # Everything a snapshot takes from the dynamic store must also be watched.
+        for key in ['"State:/Network/Global/IPv4"', '"State:/Network/Global/DNS"',
+                    '"State:/Network/Service/[^/]+/IPv4"', '"State:/Network/Service/[^/]+/DNS"']:
+            self.assertIn(key, reader)
+            self.assertIn(key, source)
+        for file in [PACKAGE / 'Sources/ExternalPreview/ApplicationSplit.swift',
+                     ROOT / 'Packages/ExternalExecution/Sources/RouteService/RouteServiceMain.swift']:
+            text = file.read_text()
+            self.assertIn('ExternalReviewSchedule(interval:', text)
+            self.assertIn('reviews.due(at: now, count:', text)
+
     def test_manual_preview_event_driven_control_and_stale_ui_is_cleared(self):
         app = (PACKAGE / 'Sources/ExternalPreview/ExternalPreviewApp.swift').read_text()
         navigation = (PACKAGE / 'Sources/ExternalPreview/ExternalNavigationView.swift').read_text()
@@ -105,7 +124,7 @@ class ExternalContracts(unittest.TestCase):
 
     def test_all_native_sources_parse_for_mac(self):
         sources = sorted((PACKAGE / 'Sources/ExternalPreview').glob('*.swift'))
-        sources += [PACKAGE / 'Sources/ExternalCore' / name for name in ['ExternalSystemSnapshot.swift', 'ExternalNativeRouteTable.swift']]
+        sources += [PACKAGE / 'Sources/ExternalCore' / name for name in ['ExternalSystemSnapshot.swift', 'ExternalNativeRouteTable.swift', 'ExternalNetworkChanges.swift']]
         result = subprocess.run(['swiftc', '-frontend', '-parse', '-target', 'arm64-apple-macos26.0', *map(str, sources)], capture_output=True, text=True, timeout=30)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 

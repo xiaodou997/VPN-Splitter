@@ -190,6 +190,20 @@ public final class ExternalLeaseTransaction {
             stop()
         }
     }
+    /// Between two polls: time limit, cancellation and every kernel receipt, without
+    /// reading the table. A touched key or an event gap ends the lease here already.
+    public func watch() {
+        guard state == .active else { return }
+        do {
+            try checkLive()
+            guard driver.drainEvents(), owned.allSatisfy({ driver.owns($0.token) }) else {
+                throw ExternalLeaseFailure.networkChanged
+            }
+        } catch {
+            failure = error as? ExternalLeaseFailure ?? .observationFailed
+            stop()
+        }
+    }
     /// Shared mutation boundary for initial and refreshed routes: one table before,
     /// one ADD per route with its own kernel receipt, one table after. `before` must be
     /// checked against the epoch by the caller, after draining events. The native driver

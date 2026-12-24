@@ -22,6 +22,8 @@ private actor RouteOwner {
     private var expected: UInt64 = 0
     private var deadline: ContinuousClock.Instant = .now + .seconds(10)
     private var stopped = false
+    private let changes = ExternalNetworkChanges()
+    private var reviews = ExternalReviewSchedule(interval: .milliseconds(400))
 
     func handle(_ message: RouteRequest, peer: ExternalControlPeer) -> RouteResponse {
         do {
@@ -52,6 +54,7 @@ private actor RouteOwner {
                     guard expected == 1, lease == nil else { throw RouteServiceError.rejected }
                     let journal = try ExternalLeaseFileJournal.scopeTrialHost()
                     guard try journal.auditCandidates().isEmpty else { throw RouteServiceError.cleanup }
+                    changes.start()
                     let observation = try ExternalSystemSnapshotReader().capture()
                     let plan = try ExternalLeasePlan.applicationSession(observation: observation,
                         uptime: ProcessInfo.processInfo.systemUptime, clock: er_continuous_seconds(), managed: true)
@@ -100,13 +103,18 @@ private actor RouteOwner {
             stop()
             return false
         }
-        lease?.poll()
+        let now = ContinuousClock.now, count = changes.count
+        if reviews.due(at: now, count: count) {
+            lease?.poll()
+            reviews.reviewed(at: now, count: count)
+        } else { lease?.watch() }
         if let lease, lease.state != .active { stop(); return false }
         return true
     }
 
     @discardableResult func stop() -> Bool {
         stopped = true
+        changes.stop()
         guard let lease else { return true }
         lease.stop()
         self.lease = nil

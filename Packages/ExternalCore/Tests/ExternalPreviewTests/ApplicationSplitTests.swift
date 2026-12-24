@@ -57,6 +57,17 @@ private final class FakeApplicationPort: ApplicationProxyPort {
     }
 }
 
+private final class FakeChanges: ExternalChangeCounting, @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: UInt64?
+    private var log: [Bool] = []
+    var count: UInt64? { lock.withLock { value } }
+    var runs: [Bool] { lock.withLock { log } }
+    func start() { lock.withLock { value = 0; log.append(true) } }
+    func stop() { lock.withLock { value = nil; log.append(false) } }
+    func note() { lock.withLock { value = value.map { $0 + 1 } } }
+}
+
 @MainActor
 private final class ApplicationFixture {
     static let id = "org.example.chat"
@@ -97,8 +108,13 @@ private final class ApplicationFixture {
     let document = workspace([rule])
     lazy var defaults = UserDefaults(suiteName: suite)!
     var index: UInt32 = 7
+    let changes = FakeChanges()
+    var captures = 0
     func make() -> ApplicationSplit {
-        .init(port: port, defaults: defaults, path: { [unowned self] in try Self.path(self.index) },
+        .init(port: port, defaults: defaults, changes: changes, path: { [unowned self] in
+                  self.captures += 1
+                  return try Self.path(self.index)
+              },
               resolve: { try ApplicationReview(selection: $0, installed: [Self.app]) })
     }
     func authorize(_ session: ApplicationSplit) async throws {
@@ -421,6 +437,37 @@ final class ApplicationSplitTests: XCTestCase {
         XCTAssertTrue(session.components.isEmpty)
         XCTAssertNil(f.port.owner)
         XCTAssertEqual(f.make().phase, .idle)
+    }
+
+    // ADR-EX-INT-17
+    @MainActor func testRunningSessionReadsTheNetworkOnlyAfterAChange() async throws {
+        let f = ApplicationFixture()
+        defer { f.cleanup() }
+        let session = f.make()
+        try await f.authorize(session)
+        XCTAssertTrue(f.changes.runs.isEmpty)
+        f.begin(session)
+        try await f.wait(session, .running)
+        let started = f.captures
+        func round() async throws {
+            let calls = f.port.calls
+            for _ in 0..<700 where f.port.calls == calls { try await Task.sleep(for: .milliseconds(5)) }
+            XCTAssertEqual(f.port.calls, calls + 1)
+        }
+        try await round()
+        XCTAssertEqual(f.captures, started)
+        XCTAssertEqual(f.port.checks.count, f.port.calls + 1) // The cheap path check still runs every round.
+        f.changes.note()
+        try await round()
+        XCTAssertEqual(f.captures, started + 1)
+        // A change that matters ends the session as before.
+        f.index = 9
+        f.changes.note()
+        for _ in 0..<700 where session.phase != .idle { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertEqual(session.phase, .idle)
+        XCTAssertEqual(session.feedback, ApplicationSplitFailure.network.message)
+        XCTAssertEqual(f.changes.runs, [true, false])
+        XCTAssertNil(f.port.owner)
     }
 
     @MainActor func testCancellationDuringSystemStartNeverArmsAndUnwinds() async throws {

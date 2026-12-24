@@ -685,6 +685,26 @@ final class ExternalLeaseBatchTests: XCTestCase {
         XCTAssertFalse(d.rows.contains { $0.flags.contains("2") })
     }
 
+    // ADR-EX-INT-17: between two full reads only receipts, time and cancellation are checked.
+    func testWatchReadsNoTableAndStillEndsTheLease() throws {
+        let ends: [(ExternalLeaseFailure, (Driver, Clock) -> Void)] = [
+            (.networkChanged, { d, _ in d.live.remove(5) }), (.networkChanged, { d, _ in d.eventFailure = true }),
+            (.cancelled, { _, c in c.cancelled = true }), (.expired, { _, c in c.now -= 1 })
+        ]
+        for (failure, change) in ends {
+            let d = try Driver(), j = Journal(), clock = Clock(), t = try application(d, j, clock)
+            try t.requireHosts(hosts(0..<8))
+            d.observeCount = 0
+            for _ in 0..<50 { clock.now += 1; t.watch() }
+            XCTAssertEqual(d.observeCount, 0)
+            XCTAssertEqual(t.state, .active)
+            change(d, clock)
+            t.watch()
+            XCTAssertEqual(t.failure, failure)
+            XCTAssertEqual(t.state, failure == .networkChanged ? .recoveryRequired : .closed)
+        }
+    }
+
     func testCleanupReadFailures() throws {
         // Nothing written yet: go on one at a time instead of leaving nine routes behind.
         var d = try Driver(), j = Journal(), t = try application(d, j)

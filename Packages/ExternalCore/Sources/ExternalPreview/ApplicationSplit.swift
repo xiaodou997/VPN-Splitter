@@ -230,7 +230,9 @@ final class ApplicationSplit: ObservableObject {
     private let defaults: UserDefaults
     private let path: @MainActor () async throws -> ApplicationPath
     private let resolve: @MainActor (ApplicationSelection) async throws -> ApplicationReview
+    private let changes: (any ExternalChangeCounting)?
     private var sleepSubscription: AnyCancellable?
+    private var launchSubscription: AnyCancellable?
     private var activity: NSObjectProtocol?
     private var job: Task<Void, Never>?
     private var pending: UUID? {
@@ -281,7 +283,8 @@ final class ApplicationSplit: ObservableObject {
         let driver: (any ApplicationProxyPort)? = nil
         #endif
         let reader = ExternalSystemReader()
-        self.init(port: driver, defaults: .standard, path: {
+        let changes = driver == nil ? nil : ExternalNetworkChanges()
+        self.init(port: driver, defaults: .standard, changes: changes, path: {
             let base = "io.github.xiaodou997.VPNSplitter"
             guard [base, base + ".ExternalControl", base + ".FlowProbe"].allSatisfy({ identifier in
                 NSRunningApplication.runningApplications(withBundleIdentifier: identifier)
@@ -296,14 +299,21 @@ final class ApplicationSplit: ObservableObject {
         if driver != nil {
             sleepSubscription = NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.willSleepNotification)
                 .sink { [weak self] _ in Task { @MainActor in self?.stop() } }
+            // Another version of this app is part of what a review looks for.
+            launchSubscription = NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didLaunchApplicationNotification)
+                .sink { [weak changes] note in
+                    let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+                    if app?.bundleIdentifier?.hasPrefix("io.github.xiaodou997.VPNSplitter") == true { changes?.note() }
+                }
         }
     }
 
-    init(port: (any ApplicationProxyPort)?, defaults: UserDefaults,
+    init(port: (any ApplicationProxyPort)?, defaults: UserDefaults, changes: (any ExternalChangeCounting)? = nil,
          path: @escaping @MainActor () async throws -> ApplicationPath,
          resolve: @escaping @MainActor (ApplicationSelection) async throws -> ApplicationReview) {
         self.port = port
         self.defaults = defaults
+        self.changes = changes
         self.path = path
         self.resolve = resolve
         if port != nil && pending != nil { phase = .recovery }
@@ -388,6 +398,7 @@ final class ApplicationSplit: ObservableObject {
             }
         }
         phase = .starting
+        changes?.start()
         feedback = nil
         failed = false
         report = nil
@@ -440,18 +451,22 @@ final class ApplicationSplit: ObservableObject {
                 try await port.start(id)
                 var sequence: UInt64 = 0
                 var batch: [UInt32] = []
-                var nextReview = ContinuousClock.now
+                var reviews = ExternalReviewSchedule(interval: .seconds(1))
                 while true {
                     try Task.checkCancellation()
                     if scopeCount != granted.count { scopeCount = granted.count }
-                    if sequence == 0 || !batch.isEmpty || ContinuousClock.now >= nextReview {
+                    let now = ContinuousClock.now, seen = changes?.count
+                    // The route service has just read the table back for a new batch.
+                    // Read it here only after a change, or now and then without one.
+                    if reviews.due(at: now, count: seen) {
                         guard try await current() == selection else { throw ApplicationSplitFailure.changed }
                         guard try await path().matches(initial, granted: granted) else { throw ApplicationSplitFailure.network }
-                        guard plan.scoped != ApplicationScopeClient.markerAbsent else { throw ApplicationSplitFailure.scopeRecovery }
-                        try Task.checkCancellation()
-                        try await port.checkDirectPath(initial, scoped: plan.scoped, handshake: false)
-                        nextReview = .now + .seconds(1)
+                        reviews.reviewed(at: now, count: seen)
                     }
+                    // A few system calls: cheap enough for every round.
+                    guard plan.scoped != ApplicationScopeClient.markerAbsent else { throw ApplicationSplitFailure.scopeRecovery }
+                    try Task.checkCancellation()
+                    try await port.checkDirectPath(initial, scoped: plan.scoped, handshake: false)
                     try Task.checkCancellation()
                     // The extension keeps this message until a connection needs an
                     // address, so a new one does not wait for the next round.
@@ -460,10 +475,7 @@ final class ApplicationSplit: ObservableObject {
                     let asked = ContinuousClock.now
                     let response = try await port.exchange(request)
                     try Task.checkCancellation()
-                    report = try response.verified(for: request, plan: plan)
-                    sourceHits = response.sourceHits
-                    respondingFlows = response.respondingFlows
-                    unverifiedSources = response.unverifiedSources
+                    show(try response.verified(for: request, plan: plan), response)
                     if response.stoppedForFailures { throw ApplicationSplitFailure.repeatedFailures }
                     batch = response.requested
                     if let scope {
@@ -473,10 +485,9 @@ final class ApplicationSplit: ObservableObject {
                         guard next.count <= 48 else { throw RouteServiceError.capacity }
                         try await scope.update(batch, release: response.released)
                         granted = next
-                        if !response.released.isEmpty { nextReview = .now }
                         try Task.checkCancellation()
                     }
-                    phase = .running
+                    if phase != .running { phase = .running }
                     sequence += 1
                     if batch.isEmpty && response.released.isEmpty {
                         // Only an answer that came back early leaves anything to wait for.
@@ -491,6 +502,14 @@ final class ApplicationSplit: ObservableObject {
             // Cleanup starts in an uncancelled task even on quit / sleep.
             finish(failure: failure)
         }
+    }
+
+    /// Every write redraws the views that observe this object, also with an equal value.
+    private func show(_ latest: ExternalFlowProbeReport, _ response: ApplicationFlowReply) {
+        if report != latest { report = latest }
+        if sourceHits != response.sourceHits { sourceHits = response.sourceHits }
+        if respondingFlows != response.respondingFlows { respondingFlows = response.respondingFlows }
+        if unverifiedSources != response.unverifiedSources { unverifiedSources = response.unverifiedSources }
     }
 
     func stop() {
@@ -515,6 +534,7 @@ final class ApplicationSplit: ObservableObject {
     private func finish(failure: String?, audit: Bool = false) {
         guard let port else { return }
         phase = .stopping
+        changes?.stop()
         let id = pending
         job = Task {
             defer {
