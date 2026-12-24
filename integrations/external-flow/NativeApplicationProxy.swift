@@ -3,6 +3,7 @@
 import Foundation
 import ExternalFlowWire
 import PolicyCore
+import ProviderConfiguration
 @preconcurrency import NetworkExtension
 @preconcurrency import SystemExtensions
 
@@ -150,7 +151,10 @@ final class NativeApplicationProxy: NSObject, ApplicationProxyPort, @preconcurre
     /// Never adopt the first manager, an existing probe, or an on-demand profile.
     private func load() async throws -> (id: UUID, manager: NETransparentProxyManager)? {
         try requireInstall()
-        let managers = try await NETransparentProxyManager.loadAllFromPreferences()
+        let managers = try await NETransparentProxyManager.loadAllFromPreferences().filter {
+            // The WireGuard connection has a configuration of its own for the same extension.
+            ($0.protocolConfiguration as? NETunnelProviderProtocol)?.providerConfiguration?[ManagedLaunchContract.profileKey] == nil
+        }
         if managers.isEmpty { return nil }
         guard managers.count == 1, let manager = managers.first,
               !manager.isOnDemandEnabled, manager.onDemandRules?.isEmpty != false,

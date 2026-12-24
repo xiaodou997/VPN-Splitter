@@ -25,7 +25,7 @@ struct ManagedDeliveryAuthorization: Sendable {
 
 /// A single selected formal configuration, not LocalDev's workspace. The Keychain
 /// record is immutable; preferences contain only its descriptor and opaque reference.
-/// Older records are retained, not swept. A crash can leave an orphan, never an
+/// A replaced record is removed after the new one is confirmed. A crash can leave an orphan, never an
 /// authorization: only the subsequently re-loaded selected reference may be delivered.
 @MainActor
 final class ManagedSelectionTransaction {
@@ -96,6 +96,9 @@ final class ManagedSelectionTransaction {
             guard try await store.read() == candidate else { throw ManagedTransferError.publicationUnconfirmed }
             // Even cancellation after save must retain the now-published credential.
             selected = candidate; loaded = true
+            // Nothing refers to the replaced record any more. A failure leaves an unused
+            // item in the App's own Keychain and changes nothing for this connection.
+            if let previous, previous != candidate { try? await vault.revoke(previous) }
             try check(mark)
             return candidate
         } catch {

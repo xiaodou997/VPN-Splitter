@@ -327,6 +327,16 @@ final class ApplicationSplit: ObservableObject {
         feedback = nil
     }
 
+    /// WireGuard runs in the same extension and needs nothing else from this part.
+    func requireExtension(_ asking: @MainActor () -> Void) async throws {
+        guard let port, phase == .idle else { throw ApplicationSplitFailure.approval }
+        if (try? await port.extensionStatus()) != .enabled {
+            asking()
+            try await port.activate()
+        }
+        extensionStatus = .enabled
+    }
+
     func activate(_ workspace: ExternalProfileWorkspace, consent: Bool) {
         guard let port, consent, !changingService, !checkingExtension, phase == .idle, pending == nil else { return }
         let selection: ApplicationSelection

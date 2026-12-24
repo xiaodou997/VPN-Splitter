@@ -46,7 +46,17 @@ final class ManagedAppKeychainQueryTests: XCTestCase {
         XCTAssertEqual(query[kSecReturnAttributes as String] as? Bool, true)
         XCTAssertEqual(query[kSecAttrSynchronizable as String] as? String, kSecAttrSynchronizableAny as String)
     }
+    func testFileQueryNamesOneItemOfItsOwnService() {
+        let query = ManagedAppKeychain(service: "files", accessGroup: "TEAM.app").valueQuery(account: "id")
+        XCTAssertEqual(query[kSecAttrService as String] as? String, "files")
+        XCTAssertEqual(query[kSecAttrAccessGroup as String] as? String, "TEAM.app")
+        XCTAssertEqual(query[kSecAttrAccount as String] as? String, "id")
+        XCTAssertEqual(query[kSecAttrSynchronizable as String] as? Bool, false)
+        XCTAssertEqual(query[kSecReturnData as String] as? Bool, true)
+        XCTAssertNil(query[kSecValuePersistentRef as String])
+    }
     func testEmptyAppIdentityRejectedWithoutKeychainOperation() {
+        XCTAssertThrowsError(try ManagedConfigurationFiles.forContainingApp(expectedBundleIdentifier: ""))
         XCTAssertThrowsError(try ManagedCredentialVault.forContainingApp(expectedBundleIdentifier: "")) { error in
             XCTAssertEqual((error as? ManagedCredentialError)?.reason, .invalidAppContext)
         }

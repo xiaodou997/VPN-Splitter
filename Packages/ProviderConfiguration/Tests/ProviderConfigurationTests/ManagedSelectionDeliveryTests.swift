@@ -100,13 +100,16 @@ final class ManagedSelectionDeliveryTests: XCTestCase {
         XCTAssertEqual(tx.selected, store.current); XCTAssertEqual(tx.selected?.profile.generation, 1)
         XCTAssertEqual(backend.count, 1); XCTAssertGreaterThanOrEqual(store.reads, 4)
     }
-    func testReplaceRetainsOldImmutableRecord() async throws {
+    func testReplaceRemovesTheOldRecordOnlyAfterConfirmation() async throws {
         let (tx, store, backend) = try await saved(); let old = try XCTUnwrap(store.current)
         let new = try await tx.save(material("NEW"))
         XCTAssertEqual(new.profile.profileID, old.profile.profileID); XCTAssertEqual(new.profile.generation, 2)
         XCTAssertNotEqual(new.profile.credentialID, old.profile.credentialID)
         XCTAssertNotEqual(new.profile.policyRevision, old.profile.policyRevision)
-        XCTAssertEqual(backend.count, 2); XCTAssertEqual(store.current, new)
+        XCTAssertEqual(backend.count, 1); XCTAssertEqual(store.current, new)
+        let grant = try await tx.authorizeDelivery()
+        let loaded = try await tx.material(for: grant)
+        XCTAssertEqual(loaded, try material("NEW"))
     }
     func testFreshSelectionMismatchRejectsBeforeKeychainWrite() async throws {
         let (tx, store, backend) = try await saved(); store.current = nil
@@ -139,7 +142,7 @@ final class ManagedSelectionDeliveryTests: XCTestCase {
     func testCancelDuringSaveDoesNotDeletePublishedItem() async throws {
         let (tx, store, backend) = try await saved(); store.onPublish = { tx.cancel() }
         await expect(.publicationUnconfirmed) { _ = try await tx.save(material()) }
-        XCTAssertEqual(backend.count, 2); XCTAssertEqual(store.current?.profile.generation, 2)
+        XCTAssertEqual(backend.count, 1); XCTAssertEqual(store.current?.profile.generation, 2)
     }
     func testChangedReadbackDoesNotRollbackOtherWriter() async throws {
         let (tx, store, backend) = try await saved(); store.onPublish = { store.current = nil }

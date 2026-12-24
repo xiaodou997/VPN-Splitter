@@ -111,6 +111,11 @@ public struct CheckedManagedLaunch: Sendable, CustomStringConvertible,
 /// perform that check again. Attempt UUIDs are correlation IDs, not replay tokens.
 public enum ManagedLaunchContract {
     public static let profileKey = "VPNSplitterManagedProfile"
+    /// The application split and WireGuard share one extension. Each leaves the other's
+    /// system configuration alone.
+    static func isApplicationSplit(_ configuration: [String: Any]?) -> Bool {
+        configuration?.keys.contains { $0.hasPrefix("VPNSplitterApplications") } == true
+    }
     public static let startKey = "VPNSplitterManagedStart"
     public static let maximumReferenceBytes = 4096
 

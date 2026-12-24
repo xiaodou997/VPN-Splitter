@@ -73,11 +73,11 @@ final class ConsumerExperienceTests: XCTestCase {
         try ManagedWireGuardInput.validateDraftScope(valid)
         XCTAssertEqual(try ManagedWireGuardInput.reviewDraft(valid, targets: "10.20.1.7/32"), 1)
         XCTAssertThrowsError(try ManagedWireGuardInput.reviewDraft(valid, targets: "10.21.1.7/32"))
-        let unsupported = try WireGuardImport.parse(Data(config.replacingOccurrences(
+        let withDNS = try WireGuardImport.parse(Data(config.replacingOccurrences(
             of: "[Peer]", with: "DNS = 192.0.2.55\n[Peer]").utf8))
-        XCTAssertThrowsError(try ManagedWireGuardInput.validateDraftScope(unsupported)) { error in
-            XCTAssertEqual(error as? ManagedWireGuardInputError, .dnsNotSupported)
-        }
+        try ManagedWireGuardInput.validateDraftScope(withDNS)
+        XCTAssertTrue(try ManagedIPv4Part(withDNS).ignoresDNS)
+        XCTAssertFalse(try ManagedIPv4Part(valid).ignoresDNS)
     }
 
     @MainActor

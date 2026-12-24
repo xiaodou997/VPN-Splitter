@@ -27,6 +27,7 @@ struct ExternalSettingsView: View {
     @ObservedObject var connections: ConnectionSelection
     @ObservedObject var split: ApplicationSplit
     @ObservedObject var sites: SiteSplit
+    @ObservedObject var wireGuard: WireGuardConnection
     @Binding var section: ExternalSidebarSection
     @State var tab = ConsumerTab.general
     @AppStorage("automaticVPNDetection") private var automatic = ExternalDetection.defaultOn
@@ -35,7 +36,7 @@ struct ExternalSettingsView: View {
     @State private var scope = false
     private var current: ExternalProfilesModel { connections.selected?.rules ?? profiles }
     private var editingLocked: Bool {
-        split.locked || sites.locked || helper.locksRules || tunnel.locked || connections.locked || profiles.busy || profiles.hasUnsavedChanges
+        split.locked || sites.locked || helper.locksRules || tunnel.locked || wireGuard.locked || connections.locked || profiles.busy || profiles.hasUnsavedChanges
     }
 
     var body: some View {
@@ -169,7 +170,7 @@ struct ExternalSettingsView: View {
                 }
             }
             Divider()
-            row("lock", "VPN 扩展", tunnel.trial ? "连接 WireGuard 时按提示申请权限。" : "当前版本未开放 WireGuard 连接。") {
+            row("lock", "VPN 扩展", wireGuard.enabled ? "和应用分流使用同一个网络扩展，不用另外授权。" : tunnel.trial ? "连接 WireGuard 时按提示申请权限。" : "当前版本未开放 WireGuard 连接。") {
                 Button("连接方式") { tab = .connections }
             }
         }
@@ -277,6 +278,7 @@ struct ConsumerDiagnostics: View {
     @ObservedObject var helper: ExternalHelperModel
     @ObservedObject var tunnel: UnifiedTunnel
     let managed: Bool
+    var wireGuard: String? = nil
     var applicationStatus: String? = nil
     var applicationRecovery = false
     @State private var feedback: String?
@@ -284,7 +286,7 @@ struct ConsumerDiagnostics: View {
     // Allow-list categorical fields only. Never export network snapshots or raw failure text.
     var summary: [(String, String)] {
         [("连接方式", managed ? "WireGuard" : "已有 VPN"),
-         ("当前会话", applicationStatus ?? (helper.active ? "分流已开启" : helper.prepared ? "等待确认" :
+         ("当前会话", applicationStatus ?? wireGuard ?? (helper.active ? "分流已开启" : helper.prepared ? "等待确认" :
             tunnel.submitted ? "系统处理中" : "未在运行或尚未确认")),
          ("待检查的更改", applicationRecovery || helper.needsRecovery || tunnel.recovery ? "需要核对" : "暂无提示"),
          ("分流范围", "仅指定 IPv4"), ("实际出口", "未核实")]

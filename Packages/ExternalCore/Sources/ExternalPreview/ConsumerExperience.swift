@@ -41,12 +41,12 @@ final class ConsumerPreferences: ObservableObject {
         remind = store.object(forKey: "splitQuitReminder") as? Bool ?? true
     }
 
-    func confirmQuit(wireGuard: Bool) -> Bool {
+    func confirmQuit(wireGuard: Bool, endsConnection: Bool = false) -> Bool {
         guard remind else { return true }
         let alert = NSAlert()
-        alert.messageText = wireGuard ? "先停止 VPN 连接？" : "退出 VPN Splitter？"
-        alert.informativeText = wireGuard ? "我们将请求断开连接。请检查网络恢复结果后再退出。" : "原 VPN 仍由原应用管理。"
-        alert.addButton(withTitle: wireGuard ? "停止连接" : "退出")
+        alert.messageText = endsConnection ? "退出并断开 VPN？" : wireGuard ? "先停止 VPN 连接？" : "退出 VPN Splitter？"
+        alert.informativeText = endsConnection ? "WireGuard 连接会一起断开，网络恢复为直接连接。" : wireGuard ? "我们将请求断开连接。请检查网络恢复结果后再退出。" : "原 VPN 仍由原应用管理。"
+        alert.addButton(withTitle: endsConnection ? "退出" : wireGuard ? "停止连接" : "退出")
         alert.addButton(withTitle: "取消")
         return alert.runModal() == .alertFirstButtonReturn
     }
@@ -150,13 +150,14 @@ struct ConsumerMenu: View {
     @ObservedObject var tunnel: UnifiedTunnel
     @ObservedObject var split: ApplicationSplit
     @ObservedObject var sites: SiteSplit
+    @ObservedObject var wireGuard: WireGuardConnection
     private var parts: SplitParts { .init(apps: split, sites: sites) }
     @Environment(\.openWindow) private var openWindow
     @Environment(\.openSettings) private var openSettings
     @Binding var section: ExternalSidebarSection
 
     var body: some View {
-        Text(parts.locked ? parts.status : helper.active ? "分流已开启" : helper.needsRecovery ? "网络需要检查" :
+        Text(parts.locked ? parts.status : wireGuard.enabled && connections.managed ? wireGuard.status : helper.active ? "分流已开启" : helper.needsRecovery ? "网络需要检查" :
              tunnel.locked || connections.managed ? tunnel.status : helper.prepared ? "等待确认" : "分流未开启")
         Text(connections.managed ? "WireGuard · 仅指定 IPv4" : ApplicationSplit.available ? "已有 VPN · 选中的不走 VPN" : "已有 VPN · 仅指定 IPv4")
         Divider()
@@ -168,13 +169,15 @@ struct ConsumerMenu: View {
                 if parts.canStop { parts.stop() } else if managed { tunnel.stop() } else if helper.active { helper.stop() }
                 show(.rules)
             }
+        } else if wireGuard.locked {
+            Button(wireGuard.title) { wireGuard.stop() }.disabled(wireGuard.phase == .stopping)
         } else if split.phase == .authorizing {
             Button("取消等待授权") { split.stop() }
         } else if parts.recovery || helper.needsRecovery || tunnel.recovery {
             Button("检查网络…") { show(.recovery) }
         } else {
-            Button(connections.managed ? (tunnel.trial ? "连接 VPN…" : "检查分流范围…") : (ApplicationSplit.available ? "开启分流…" : ExternalDetection.hasEmbeddedHelper ? "开启分流…" : "预览规则…")) { show(.start) }
-                .disabled(parts.locked || tunnel.locked || helper.locksRules || connections.busy)
+            Button(connections.managed ? (tunnel.trial || wireGuard.enabled ? "连接 VPN…" : "检查分流范围…") : (ApplicationSplit.available ? "开启分流…" : ExternalDetection.hasEmbeddedHelper ? "开启分流…" : "预览规则…")) { show(.start) }
+                .disabled(parts.locked || tunnel.locked || wireGuard.locked || helper.locksRules || connections.busy)
         }
         Button("设置…") { NSApp.activate(); openSettings() }
         Divider()

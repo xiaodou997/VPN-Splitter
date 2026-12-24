@@ -2,6 +2,8 @@
 
 按应用直连的正式入口是 [VPN Splitter](evidence/ex-flow-11-single-product.md)，应用包内含后台服务和扩展。开发使用 `external-flow-build --applications --sign` 及现有签名参数，生成 VPN Splitter.app。使用 `python3 -B tools/external/product-dmg.py --app "$APP" --identity "$IDENTITY"` 构建签名 DMG。脚本不自动提交公证、安装、注册或授权。
 
+要在同一个应用里连接 WireGuard，构建时再加 `--wireguard`。需要 Go，首次另加 `--fetch` 下载固定版本的引擎并核对哈希。签名描述文件须允许 packet-tunnel，缺少权限或引擎时构建失败，不产出安装包。见 [WG-INT-12](evidence/wg-int-12-wireguard-product.md)。
+
 以下是开发和历史子系统说明。external-run 仍只提供预览和本机编辑，网站与 IPv4 地址直连的独立实现见[原路由 Helper](external-helper.md)。不并行运行两个版本。
 
 ## 更新和运行

@@ -18,6 +18,7 @@ private final class ManagedSystemPreferences: ManagedPreferenceStore {
     private var cachedHandle: ManagedCredentialHandle?
     private var pendingWrite: UUID?
     private var submitted: NETunnelProviderManager?
+    private var following: (any NSObjectProtocol)?
     init(providerID: String, ownerUID: UInt32) { self.providerID = providerID; self.ownerUID = ownerUID }
 
     private func manager() async throws -> NETunnelProviderManager? {
@@ -34,7 +35,9 @@ private final class ManagedSystemPreferences: ManagedPreferenceStore {
         }
         guard pendingWrite == nil else { throw ManagedTransferError.publicationUnconfirmed }
         let candidates = result.values.filter {
-            ($0.protocolConfiguration as? NETunnelProviderProtocol)?.providerBundleIdentifier == providerID
+            // The application split has a configuration of its own for the same extension.
+            guard let p = $0.protocolConfiguration as? NETunnelProviderProtocol else { return false }
+            return p.providerBundleIdentifier == providerID && !ManagedLaunchContract.isApplicationSplit(p.providerConfiguration)
         }
         guard candidates.count <= 1 else { throw ManagedTransferError.selectionChanged }
         return candidates.first
@@ -44,15 +47,16 @@ private final class ManagedSystemPreferences: ManagedPreferenceStore {
         switch current.connection.status {
         case .disconnected: return .idle
         case .connected: return .connected
-        case .connecting, .reasserting: return .connecting
+        case .connecting: return .connecting
+        case .reasserting: return .waiting
         case .disconnecting: return .stopping
         default: throw ManagedTransferError.unavailable
         }
     }
     func read() async throws -> ManagedCredentialHandle? {
         guard let manager = try await manager() else { cached = nil; cachedHandle = nil; return nil }
+        // Another VPN app can switch ours off in the system. enable() turns it on again.
         guard terminal(manager), !manager.isOnDemandEnabled, (manager.onDemandRules ?? []).isEmpty,
-              manager.isEnabled,
               let p = manager.protocolConfiguration as? NETunnelProviderProtocol,
               p.username == String(ownerUID), !p.includeAllNetworks, !p.enforceRoutes,
               let fields = p.providerConfiguration, fields.count == 1,
@@ -71,13 +75,23 @@ private final class ManagedSystemPreferences: ManagedPreferenceStore {
         let configuration = NETunnelProviderProtocol()
         configuration.providerBundleIdentifier = providerID
         configuration.username = String(ownerUID) // Public owner binding, NOT an authentication claim.
-        configuration.serverAddress = "managed.invalid" // Display-only. The authenticated configuration supplies the real endpoint.
+        configuration.serverAddress = "WireGuard" // Shown by the system only. The server comes with the delivered configuration.
         configuration.providerConfiguration = ManagedLaunchContract.providerConfiguration(for: new.profile)
         configuration.passwordReference = new.persistentReference
         configuration.includeAllNetworks = false; configuration.enforceRoutes = false
         manager.protocolConfiguration = configuration
-        manager.localizedDescription = "VPN-Splitter Managed · IPv4 preview"
+        manager.localizedDescription = "VPN Splitter"
         manager.isEnabled = true; manager.isOnDemandEnabled = false; manager.onDemandRules = []
+        try await write(manager)
+    }
+    /// Nothing is written while the configuration is still switched on.
+    func enable(_ handle: ManagedCredentialHandle) async throws {
+        guard try await read() == handle, let manager = cached else { throw ManagedTransferError.selectionChanged }
+        guard !manager.isEnabled else { return }
+        manager.isEnabled = true
+        try await write(manager)
+    }
+    private func write(_ manager: NETunnelProviderManager) async throws {
         let write = UUID(); pendingWrite = write
         // A timeout leaves pendingWrite set until the real callback settles. No read,
         // retry, or deletion can race a known in-flight system preference write.
@@ -111,6 +125,21 @@ private final class ManagedSystemPreferences: ManagedPreferenceStore {
         // Keep the manager for status observation; a request is not restoration.
     }
     var submittedStatus: NEVPNStatus { submitted?.connection.status ?? .invalid }
+    /// The system announces every change of a VPN's status. Nil ends it.
+    func follow(_ changed: (@MainActor () -> Void)?) {
+        if let following { NotificationCenter.default.removeObserver(following) }
+        following = changed.map { changed in
+            NotificationCenter.default.addObserver(forName: .NEVPNStatusDidChange, object: nil, queue: .main) { _ in
+                MainActor.assumeIsolated { changed() }
+            }
+        }
+    }
+    func lastFailure() async -> ManagedRunFailure? {
+        guard let connection = submitted?.connection else { return nil }
+        return await withCheckedContinuation { done in
+            connection.fetchLastDisconnectError { @Sendable error in done.resume(returning: ManagedRunFailure(reported: error)) }
+        }
+    }
     private func terminal(_ manager: NETunnelProviderManager) -> Bool {
         manager.connection.status == .invalid || manager.connection.status == .disconnected
     }
@@ -120,7 +149,8 @@ private final class ManagedSystemPreferences: ManagedPreferenceStore {
 @MainActor
 private final class ManagedClientSlot { var client: ManagedXPCClient? }
 
-public enum ManagedTunnelState: Sendable { case idle, connecting, connected, stopping }
+/// `waiting`: the connection is up, but the Mac has no usable network at the moment.
+public enum ManagedTunnelState: Sendable { case idle, connecting, connected, waiting, stopping }
 
 /// Formal App entry point used by the new explicit UI actions. Creating this object
 /// checks signed role and takes the user-level writer lease; no Keychain/NE save occurs.
@@ -133,6 +163,10 @@ public final class ManagedAppWorkflow {
     private let store: ManagedSystemPreferences
     private let transaction: ManagedSelectionTransaction
     private let slot: ManagedClientSlot
+    private var deadline: Task<Void, Never>?
+    /// The submitted connection as the system reports it.
+    public private(set) var state: ManagedTunnelState = .idle
+    public var changed: (@MainActor () -> Void)?
     private init(identity: ManagedNativeIdentity, lease: ManagedAppLease, vault: ManagedCredentialVault) {
         self.identity = identity; self.lease = lease
         let store = ManagedSystemPreferences(providerID: identity.peers.providerID, ownerUID: getuid())
@@ -176,7 +210,7 @@ public final class ManagedAppWorkflow {
         case .connected: return "系统显示已连接；VPN 和分流尚未验证成功"
         case .connecting: return "正在连接，请稍候"
         case .disconnecting: return "正在断开；请等待网络恢复"
-        case .reasserting: return "连接状态发生变化；本版本不会自动重连"
+        case .reasserting: return "网络已断开，恢复后自动继续"
         default: return "尚未连接；停止后请确认网络已经恢复"
         }
     }
@@ -211,31 +245,12 @@ public final class ManagedAppWorkflow {
             }
             let envelope = try ManagedDeliveryEnvelope(challenge: challenge, grant: grant, material: material, purpose: purpose)
             try await client.stage(envelope)
+            try await store.enable(grant.handle)
             try await revalidate?()
             try await transaction.validateForStart(grant)
             guard slot.client === client else { throw ManagedTransferError.cancelled }
             try store.submit(grant)
-            // An unconsumed stage still expires server-side. A consumed run keeps the
-            // authenticated channel until explicit cancel/exit or terminal system state.
-            Task { @MainActor [weak self, weak client] in
-                if purpose == .check {
-                    try? await Task.sleep(nanoseconds: 15_000_000_000)
-                } else {
-                    let deadline = ContinuousClock.now.advanced(by: .seconds(25))
-                    var sawActive = false
-                    while let self, self.slot.client === client {
-                        do { try await Task.sleep(for: .milliseconds(250)) } catch { break }
-                        let status = self.store.submittedStatus
-                        if status != .invalid && status != .disconnected { sawActive = true }
-                        if status == .invalid || status == .disconnected {
-                            if sawActive || ContinuousClock.now >= deadline { break }
-                        } else if status != .connected && ContinuousClock.now >= deadline { break }
-                    }
-                }
-                client?.close()
-                if let self, self.slot.client === client { self.slot.client = nil }
-                self?.transaction.finishDelivery(grant)
-            }
+            follow(client, grant, purpose)
             return grant.request.attemptID
         } catch {
             transaction.finishDelivery(grant); client.close()
@@ -244,6 +259,46 @@ public final class ManagedAppWorkflow {
             throw (error as? ManagedTransferError ?? .unavailable)
         }
     }
+    /// The run keeps its authenticated channel until the system reports its end, the
+    /// user stops it or this process exits. An unconsumed delivery expires by itself.
+    private func follow(_ client: ManagedXPCClient, _ grant: ManagedDeliveryAuthorization, _ purpose: ManagedDeliveryPurpose) {
+        state = .connecting
+        var active = false
+        func finish() {
+            deadline?.cancel(); deadline = nil; store.follow(nil)
+            client.close()
+            if slot.client === client { slot.client = nil }
+            transaction.finishDelivery(grant)
+            state = .idle; changed?()
+        }
+        func update() {
+            let next: ManagedTunnelState
+            switch store.submittedStatus {
+            case .connected: next = .connected
+            case .connecting: next = .connecting
+            case .reasserting: next = .waiting
+            case .disconnecting: next = .stopping
+            default:
+                if active { finish() } // Otherwise the start has not reached the system yet.
+                return
+            }
+            active = true
+            if next == .connected { deadline?.cancel(); deadline = nil }
+            guard next != state else { return }
+            state = next; changed?()
+        }
+        store.follow { update() }
+        deadline?.cancel()
+        // The extension gives a start 35 seconds; a check needs far less.
+        deadline = Task { @MainActor [weak self] in
+            do { try await Task.sleep(for: .seconds(purpose == .check ? 15 : 40)) } catch { return }
+            guard let self else { return }
+            if purpose == .run { self.store.stopSubmitted() }
+            finish()
+        }
+        update()
+    }
+    public func lastFailure() async -> ManagedRunFailure? { await store.lastFailure() }
     public func cancel() { transaction.cancel(); store.stopSubmitted() }
 }
 #endif

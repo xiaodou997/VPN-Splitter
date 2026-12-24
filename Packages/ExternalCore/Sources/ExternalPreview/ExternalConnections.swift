@@ -45,6 +45,8 @@ final class ConnectionSelection: ObservableObject {
         let store: ExternalProfileStore
     }
     let drafts: ConnectionDrafts
+    /// Only where WireGuard can connect. Elsewhere the user keeps the file.
+    let files: ManagedConfigurationFiles?
     private let defaults: UserDefaults
     private let preference = "selectedWireGuardDraftID"
     private var observation: AnyCancellable?
@@ -53,8 +55,9 @@ final class ConnectionSelection: ObservableObject {
     @Published private(set) var notice: String?
     @Published private(set) var warning = false
 
-    init(drafts: ConnectionDrafts = ConnectionDrafts(), defaults: UserDefaults = .standard) {
+    init(drafts: ConnectionDrafts = ConnectionDrafts(), files: ManagedConfigurationFiles? = nil, defaults: UserDefaults = .standard) {
         self.drafts = drafts
+        self.files = files
         self.defaults = defaults
         guard let id = defaults.string(forKey: preference).flatMap(UUID.init(uuidString:)) else { return }
         busy = true
@@ -109,11 +112,17 @@ final class ConnectionSelection: ObservableObject {
         defaults.set(draft.id.uuidString, forKey: preference)
     }
 
-    func add(_ draft: ProfileDraft) async throws -> [ProfileDraft] {
+    func add(_ draft: ProfileDraft, file: Data? = nil) async throws -> [ProfileDraft] {
         guard !locked else { throw ExternalProfileError.busy }
         busy = true
         defer { busy = false }
-        let values = try await drafts.update(adding: draft)
+        if let files, let file { try await files.save(file, for: draft.id) }
+        let values: [ProfileDraft]
+        do { values = try await drafts.update(adding: draft) }
+        catch {
+            try? await files?.remove(draft.id)
+            throw error
+        }
         activate(draft)
         return values
     }
@@ -124,6 +133,8 @@ final class ConnectionSelection: ObservableObject {
         defer { busy = false }
         let store = ExternalProfileStore(directory: directory, wireGuardDraftID: id)
         guard try await store.load().profiles.isEmpty else { throw RemovalError.hasRules }
+        // The keys go first: a removed connection must not leave them behind.
+        try await files?.remove(id)
         let values = try await drafts.update(removing: id)
         if selected?.draft.id == id { activate(nil) }
         return values
@@ -165,12 +176,14 @@ struct ExternalConnections: View {
     @ObservedObject var connections: ConnectionSelection
     let locked: Bool
     let trial: Bool
+    private var connects: Bool { connections.files != nil }
     var importOnly = false
     let showRules: () -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var name = ""
     @State private var saved: [ProfileDraft] = []
     @State private var pending: ProfileDraft?
+    @State private var file: Data?
     @State private var removal: ProfileDraft?
     @State private var busy = false
     @State private var error: String?
@@ -222,7 +235,7 @@ struct ExternalConnections: View {
                         Button("导入配置…", systemImage: "square.and.arrow.down") { choose() }
                             .disabled(busy || locked).buttonStyle(.bordered)
                     }
-                    Text(trial ? "仅选中的 IP 走 VPN。请保留原文件，首次连接时需要再次选择。" : "当前版本可保存规则和检查地址范围，暂时不能连接 WireGuard。请保留原始 .conf 文件。")
+                    Text(connects ? "选中的 IP 走 VPN，其他地址直接连接。密钥保存在这台 Mac 的钥匙串里。" : trial ? "仅选中的 IP 走 VPN。请保留原文件，首次连接时需要再次选择。" : "当前版本可保存规则和检查地址范围，暂时不能连接 WireGuard。请保留原始 .conf 文件。")
                         .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     if let error { SplitNotice(text: error, warning: true) }
                     ForEach(saved) { draft in
@@ -265,10 +278,18 @@ struct ExternalConnections: View {
                         SplitFact(title: "连接方式", value: "仅选中的 IP 走 VPN")
                     }
                 }
-                SplitNotice(text: "这里只保存连接信息，不保存原始文件和密钥。请保留原文件，首次连接时仍需选择。")
+                if connects {
+                    if let metadata = draft.wireGuard, let part = try? ManagedIPv4Part(metadata), part.ignoresDNS || part.ignoresIPv6 {
+                        SplitNotice(text: (part.ignoresDNS ? "文件里的 DNS 设置不会使用，域名解析保持原样。" : "") +
+                            (part.ignoresIPv6 ? "IPv6 地址不走 VPN。" : ""))
+                    }
+                    Text("密钥保存在这台 Mac 的钥匙串里，移除连接时一起删除。").font(.callout).foregroundStyle(.secondary)
+                } else {
+                    SplitNotice(text: "这里只保存连接信息，不保存原始文件和密钥。请保留原文件，首次连接时仍需选择。")
+                }
                 HStack {
                     Spacer()
-                    Button("取消") { pending = nil }.keyboardShortcut(.cancelAction)
+                    Button("取消") { pending = nil; file = nil }.keyboardShortcut(.cancelAction)
                     Button("保存连接") {
                         guard !locked else { return }
                         var updated = draft
@@ -284,7 +305,7 @@ struct ExternalConnections: View {
             set: { if !$0 { removal = nil } }), presenting: removal) { item in
             Button("取消", role: .cancel) {}
             Button("移除", role: .destructive) { Task { await refresh(removing: item.id) } }
-        } message: { _ in Text("原始 .conf 文件不受影响。") }
+        } message: { _ in Text(connects ? "钥匙串中的密钥会一起删除。原始 .conf 文件不受影响。" : "原始 .conf 文件不受影响。") }
     }
 
     private func refresh(adding: ProfileDraft? = nil, removing: UUID? = nil) async {
@@ -292,7 +313,9 @@ struct ExternalConnections: View {
         defer { busy = false }
         do {
             if let adding {
-                saved = try await connections.add(adding)
+                let bytes = file
+                file = nil
+                saved = try await connections.add(adding, file: bytes)
                 showRules()
             } else if let removing {
                 saved = try await connections.remove(removing)
@@ -301,6 +324,8 @@ struct ExternalConnections: View {
             }
         } catch ConnectionSelection.RemovalError.hasRules {
             error = "此配置仍有规则方案。请先导出需要保留的规则并删除关联方案。"
+        } catch ManagedTransferError.unavailable {
+            error = "无法使用这台 Mac 的钥匙串，没有保存。请解锁后重试。"
         } catch { self.error = "无法读取或保存配置草稿，请确认其他窗口已退出并保留原文件。" }
     }
 
@@ -313,14 +338,20 @@ struct ExternalConnections: View {
             panel.resolvesAliases = false
             guard await panel.begin() == .OK, let url = panel.url else { return }
             do {
-                let metadata = try await Task.detached {
+                let connects = connects
+                let (metadata, bytes) = try await Task.detached { () -> (WGMetadata, Data?) in
+                    if connects {
+                        let data = try ManagedWireGuardInput.readConfigurationFile(url)
+                        return (try ManagedWireGuardInput.inspectConfiguration(data), data)
+                    }
                     let projection = try WGImportFileReader.read(url)
                     try ManagedWireGuardInput.validateDraftScope(projection)
-                    return projection
+                    return (projection, nil)
                 }.value
                 var draft = ProfileDraft(name: String(url.deletingPathExtension().lastPathComponent.prefix(120)))
                 draft.wireGuard = metadata
                 name = draft.name
+                file = bytes
                 pending = draft
             } catch {
                 self.error = (error as? ManagedWireGuardInputError)?.consumerMessage ?? (error as? WGImportError)?.message ?? "无法读取文件，请选择原始 .conf 配置。"
@@ -334,6 +365,8 @@ extension ManagedWireGuardInputError {
         case .outsideAllowedIPs: "地址超出此配置允许的范围，请检查 IP 地址或网段。"
         case .infrastructureConflict: "规则中有地址属于 VPN 服务器或系统保留地址，不能走 VPN。请移除这条规则。"
         case .endpoint: "文件缺少服务器地址，或服务器只有 IPv6 地址。请向提供方确认。"
+        case .configuration: "文件内容不完整或格式有误。请向提供方重新索取 .conf 文件。"
+        case .file: "请选择 .conf 配置文件，大小不超过 64 KB。"
         case .ipv6: "此文件只含 IPv6 地址，暂不支持。请向提供方索取含 IPv4 的文件。"
         default: message
         }

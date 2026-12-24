@@ -28,6 +28,7 @@ extension ManagedAppWorkflow: TunnelPort {}
 enum UnifiedFailure: Error {
     case notInstalled, helperBusy, networkBusy, changed, recovery, foreignSession, disabled
 
+    var isChanged: Bool { if case .changed = self { true } else { false } }
     var message: String {
         switch self {
         case .notInstalled: "请在隔离测试环境中从「应用程序」打开匹配的签名版本。"
@@ -304,7 +305,7 @@ final class UnifiedTunnel: NSObject, ObservableObject, @preconcurrency OSSystemE
                         try Task.checkCancellation()
                         self.status = observed ? "已观察到握手" : "系统已连接 · 握手待确认"
                         self.message = "系统报告已连接，实际出口仍需核实。"
-                    case .connecting: self.status = "正在连接"
+                    case .connecting, .waiting: self.status = "正在连接"
                     case .stopping: self.status = "正在断开"
                     case .idle: break
                     }

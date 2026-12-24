@@ -1,0 +1,268 @@
+// SPDX-License-Identifier: MIT
+#if os(macOS)
+import SwiftUI
+import AppCore
+import ProviderConfiguration
+
+/// What the product needs from the managed WireGuard layer.
+@MainActor
+protocol WireGuardPort: AnyObject {
+    var selectedProfile: ManagedProfileDescriptor? { get }
+    var state: ManagedTunnelState { get }
+    var changed: (@MainActor () -> Void)? { get set }
+    func refresh() async throws
+    func save(configuration: Data, policyArchive: Data, binding: ManagedDraftBinding?) async throws
+    func deliver(_ purpose: ManagedDeliveryPurpose, binding: ManagedDraftBinding,
+                 revalidate: @escaping @MainActor () async throws -> Void) async throws -> UUID
+    func handshakeObserved() async throws -> Bool
+    func lastFailure() async -> ManagedRunFailure?
+    func cancel()
+}
+extension ManagedAppWorkflow: WireGuardPort {}
+
+/// The WireGuard connection of the product: one press connects, one disconnects. The
+/// extension owns the routes and removes them with the tunnel, also when this app is
+/// gone, so nothing here has to be recovered later. A changed network or a sleeping Mac
+/// does not end the connection either.
+@MainActor
+final class WireGuardConnection: ObservableObject {
+    enum Phase { case idle, preparing, authorizing, connecting, connected, waiting, stopping }
+    enum Failure: Error {
+        case install, otherVPN, foreign, noFile, file, differentFile
+
+        var message: String {
+            switch self {
+            case .install: "请把 VPN Splitter 放进「应用程序」文件夹，再从那里打开。"
+            case .otherVPN: "检测到其他 VPN 正在运行。请先在它的应用里断开，再连接 WireGuard。"
+            case .foreign: "系统里的 VPN 配置被改动过，或属于这台 Mac 的其他用户。请在「系统设置 → VPN」中移除 VPN Splitter 后重试。"
+            case .noFile: "这个连接还缺少密钥。请选择原来的 .conf 文件，只需要一次。"
+            case .file: "无法使用钥匙串中的配置。请解锁这台 Mac 后重试，或重新选择原来的 .conf 文件。"
+            case .differentFile: "这个文件和添加连接时的内容不同。如果配置已更新，请在「连接方式」中重新导入。"
+            }
+        }
+    }
+    static let available: Bool = ApplicationSplit.available &&
+        Bundle.main.object(forInfoDictionaryKey: "VPNPacketFlowRuntime") as? Bool == true
+
+    @Published private(set) var phase = Phase.idle
+    /// The server has answered since this connection started.
+    @Published private(set) var answered = false
+    @Published private var silent = false
+    @Published private(set) var needsFile = false
+    @Published private(set) var feedback: String?
+    @Published private(set) var failed = false
+    let enabled: Bool
+    private let files: ManagedConfigurationFiles?
+    private let openPort: @MainActor () throws -> any WireGuardPort
+    private let otherVPN: @MainActor () async throws -> Bool
+    private let allowExtension: @MainActor (_ asking: @MainActor () -> Void) async throws -> Void
+    private var port: (any WireGuardPort)?
+    private var job: Task<Void, Never>?
+    private var watch: Task<Void, Never>?
+    private var connected = false
+    /// Asked to end by the user, so the end needs no explanation.
+    private var ending = false
+    /// A failed start may come from the saved copy. The next one writes it again.
+    private var saveAgain = false
+
+    init(enabled: Bool, files: ManagedConfigurationFiles?,
+         openPort: @escaping @MainActor () throws -> any WireGuardPort,
+         otherVPN: @escaping @MainActor () async throws -> Bool,
+         allowExtension: @escaping @MainActor (_ asking: @MainActor () -> Void) async throws -> Void) {
+        self.enabled = enabled; self.files = files; self.openPort = openPort
+        self.otherVPN = otherVPN; self.allowExtension = allowExtension
+    }
+
+    convenience init(split: ApplicationSplit, files: ManagedConfigurationFiles?) {
+        let reader = ExternalSystemReader()
+        self.init(enabled: Self.available, files: files, openPort: {
+            guard Bundle.main.bundleURL.resolvingSymlinksInPath().deletingLastPathComponent().path == "/Applications" else {
+                throw Failure.install
+            }
+            return try ManagedAppWorkflow.open()
+        }, otherVPN: {
+            try await reader.capture().interfaces.contains { $0.isUp && $0.isTunnelCandidate && !$0.addresses.isEmpty }
+        }, allowExtension: { asking in try await split.requireExtension(asking) })
+    }
+
+    /// The Keychain is not touched before the first import or connection.
+    static func files() -> ManagedConfigurationFiles? {
+        guard available, let id = Bundle.main.bundleIdentifier else { return nil }
+        return try? ManagedConfigurationFiles.forContainingApp(expectedBundleIdentifier: id)
+    }
+
+    var locked: Bool { phase != .idle }
+    var unanswered: Bool { phase == .connected && !answered && silent }
+    var running: Bool { phase == .connected || phase == .waiting }
+    var title: String {
+        switch phase {
+        case .idle: "连接 VPN"
+        case .preparing, .connecting: "取消连接"
+        case .authorizing: "取消等待授权"
+        case .connected, .waiting: "断开 VPN"
+        case .stopping: "正在断开…"
+        }
+    }
+    var status: String {
+        switch phase {
+        case .idle: "未连接"
+        case .preparing: "正在准备"
+        case .authorizing: "等待系统授权"
+        case .connecting: "正在连接"
+        case .connected: answered ? "已连接" : unanswered ? "服务器没有回应" : "等待服务器回应"
+        case .waiting: "网络中断，恢复后自动继续"
+        case .stopping: "正在断开"
+        }
+    }
+
+    func dismiss() { feedback = nil; failed = false; needsFile = false }
+
+    func connect(_ source: ConnectionSelection) {
+        guard enabled, phase == .idle, source.canReview else { return }
+        dismiss(); phase = .preparing; answered = false; silent = false; ending = false; connected = false
+        job = Task {
+            defer { job = nil }
+            do {
+                let document = try TunnelDocument(source)
+                try await document.verify()
+                guard let files else { throw Failure.install }
+                let file: Data
+                do {
+                    guard let value = try await files.read(document.binding.draft) else { throw Failure.noFile }
+                    file = value
+                } catch { throw error as? Failure ?? .file }
+                guard try await !otherVPN() else { throw Failure.otherVPN }
+                try await allowExtension { self.phase = .authorizing }
+                try Task.checkCancellation()
+                phase = .preparing
+                let port = try control()
+                do { try await port.refresh() }
+                catch ManagedTransferError.selectionChanged { throw Failure.foreign }
+                if saveAgain || !document.binding.matches(port.selectedProfile) {
+                    try await port.save(configuration: file, policyArchive: document.binding.archive, binding: document.binding)
+                }
+                saveAgain = true
+                _ = try await port.deliver(.run, binding: document.binding) { [self] in
+                    // Starting ours would make the system end another VPN.
+                    guard try await !otherVPN() else { throw Failure.otherVPN }
+                    try await document.verify()
+                }
+                if Task.isCancelled { stop() } else { update() }
+            } catch {
+                guard phase != .stopping else { return }
+                phase = .idle
+                guard !Task.isCancelled, !(error is CancellationError) else { return }
+                needsFile = error as? Failure == .noFile || error as? Failure == .file
+                fail(Self.message(error))
+            }
+        }
+    }
+
+    /// For a connection that was added before its file was kept, or after a Keychain loss.
+    func supply(_ url: URL, _ source: ConnectionSelection) {
+        guard enabled, phase == .idle, let files, let draft = source.selected?.draft else { return }
+        phase = .preparing
+        job = Task {
+            do {
+                let file = try await Task.detached { try ManagedWireGuardInput.readConfigurationFile(url) }.value
+                guard try ManagedWireGuardInput.inspectConfiguration(file) == draft.wireGuard else { throw Failure.differentFile }
+                try await files.save(file, for: draft.id)
+                phase = .idle
+                connect(source)
+            } catch {
+                phase = .idle; job = nil
+                fail(Self.message(error))
+            }
+        }
+    }
+
+    func stop() {
+        guard phase != .idle, phase != .stopping else { return }
+        ending = true
+        job?.cancel()
+        guard let port, port.state != .idle else { return } // The cancelled job goes back to idle.
+        phase = .stopping
+        port.cancel()
+        update()
+    }
+
+    private func control() throws -> any WireGuardPort {
+        if let port { return port }
+        let value = try openPort()
+        value.changed = { [weak self] in self?.update() }
+        port = value
+        return value
+    }
+
+    private func update() {
+        guard let port, phase != .idle, phase != .preparing || port.state != .idle else { return }
+        switch port.state {
+        case .connecting: if !ending { phase = .connecting }
+        case .connected:
+            guard !ending else { return }
+            phase = .connected; saveAgain = false; connected = true
+            observeAnswer()
+        case .waiting: if !ending { phase = .waiting }
+        case .stopping: phase = .stopping
+        case .idle:
+            watch?.cancel(); watch = nil
+            let asked = ending
+            phase = .idle; ending = false
+            guard !asked else { return }
+            Task {
+                let reason = await port.lastFailure()
+                guard phase == .idle else { return }
+                if let reason { fail(Self.message(reason)) }
+                else if connected { feedback = "VPN 已断开，网络恢复为直接连接。" }
+                else { fail("没有连接成功，网络设置没有改变。请重试。") }
+            }
+        }
+    }
+
+    private func observeAnswer() {
+        guard !answered, watch == nil, let port else { return }
+        watch = Task {
+            defer { watch = nil }
+            for round in 0... {
+                if (try? await port.handshakeObserved()) == true, !Task.isCancelled {
+                    answered = true; silent = false
+                    return
+                }
+                if round == 12 { silent = true }
+                do { try await Task.sleep(for: .seconds(round < 20 ? 1 : 5)) } catch { return }
+            }
+        }
+    }
+
+    private func fail(_ text: String) { feedback = text; failed = true }
+
+    static func message(_ reason: ManagedRunFailure) -> String {
+        switch reason {
+        case .network: "当前网络不可用。请连接 Wi-Fi 或有线网络后重试。"
+        case .otherVPN: Failure.otherVPN.message
+        case .serverName: "找不到配置里的服务器。请检查网络，或向提供方确认服务器地址。"
+        case .ruleConflict: "有规则和当前网络的地址冲突。请修改规则，或换一个网络再试。"
+        case .configuration: "这份配置无法使用。请向提供方索取新的 .conf 文件，再重新导入。"
+        case .engine: "WireGuard 意外停止，已恢复直接连接。请重新连接。"
+        case .settings: "系统没有接受 VPN 设置。请重新连接；仍不行时重启这台 Mac。"
+        case .cleanup: "VPN 已停止，但系统没有确认设置已撤销。如果上网异常，请重启这台 Mac。"
+        case .unavailable: "连接没有建立。请重新连接。"
+        }
+    }
+    static func message(_ error: any Error) -> String {
+        switch error {
+        case let failure as Failure: return failure.message
+        case let failure as UnifiedFailure where failure.isChanged: return "规则刚刚有改动。请保存后再连接。"
+        case let failure as ManagedWireGuardInputError: return failure.consumerMessage
+        case let failure as ApplicationSplitFailure: return failure.message
+        case ManagedTransferError.publicationUnconfirmed:
+            return "系统没有保存 VPN 配置。请再试一次，并在系统提示中选择「允许」。"
+        case ManagedTransferError.busy: return "已有另一个 VPN Splitter 在使用 WireGuard。请先退出它。"
+        case ManagedTransferError.invalidIdentity: return "此版本的签名不完整，不能连接 WireGuard。请重新安装。"
+        case ManagedTransferError.connectionClosed, ManagedTransferError.unavailable:
+            return "网络扩展没有回应。请稍后重试；仍不行时，在「\(ApplicationSplit.extensionSettingsPath)」中确认已允许。"
+        default: return "没有连接成功，网络设置没有改变。请重试。"
+        }
+    }
+}
+#endif

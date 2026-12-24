@@ -10,6 +10,23 @@ extension ManagedCredentialVault {
     /// The factory pins items to the containing App's OWN signed application identifier,
     /// never the new Mach-service App Group. No login/System Keychain fallback exists.
     public static func forContainingApp(expectedBundleIdentifier: String) throws -> ManagedCredentialVault {
+        let applicationID = try ManagedAppKeychain.containingApp(expectedBundleIdentifier)
+        let backend = ManagedAppKeychain(service: expectedBundleIdentifier + ".managed-credentials.v1", accessGroup: applicationID)
+        return try ManagedCredentialVault(backend: backend, ownerUID: getuid())
+    }
+}
+
+extension ManagedConfigurationFiles {
+    /// The same signed-App rules as the vault, in a service of its own.
+    public static func forContainingApp(expectedBundleIdentifier: String) throws -> ManagedConfigurationFiles {
+        let applicationID = try ManagedAppKeychain.containingApp(expectedBundleIdentifier)
+        return ManagedConfigurationFiles(backend: ManagedAppKeychain(
+            service: expectedBundleIdentifier + ".wireguard-files.v1", accessGroup: applicationID))
+    }
+}
+
+extension ManagedAppKeychain {
+    static func containingApp(_ expectedBundleIdentifier: String) throws -> String {
         guard !expectedBundleIdentifier.isEmpty, expectedBundleIdentifier.utf8.count <= 200,
               Bundle.main.bundleIdentifier == expectedBundleIdentifier,
               Bundle.main.bundleURL.pathExtension == "app",
@@ -29,8 +46,7 @@ extension ManagedCredentialVault {
               applicationID != expectedBundleIdentifier else {
             throw ManagedCredentialError(reason: .invalidAppContext)
         }
-        let backend = ManagedAppKeychain(service: expectedBundleIdentifier + ".managed-credentials.v1", accessGroup: applicationID)
-        return try ManagedCredentialVault(backend: backend, ownerUID: getuid())
+        return applicationID
     }
 }
 
@@ -116,7 +132,7 @@ struct ManagedAppKeychain: ManagedCredentialBackend {
         guard result != nil else { throw ManagedCredentialBackendError.invalidResult }
         return true
     }
-    private func check(_ status: OSStatus) throws {
+    fileprivate func check(_ status: OSStatus) throws {
         switch status {
         case errSecSuccess: return
         case errSecItemNotFound: throw ManagedCredentialBackendError.missing
@@ -125,6 +141,28 @@ struct ManagedAppKeychain: ManagedCredentialBackend {
             throw ManagedCredentialBackendError.denied
         default: throw ManagedCredentialBackendError.unavailable
         }
+    }
+}
+
+extension ManagedAppKeychain: ManagedConfigurationFileBackend {
+    func valueQuery(account: String) -> [String: Any] {
+        var result = query(account: account)
+        result[kSecMatchLimit as String] = kSecMatchLimitOne
+        result[kSecReturnData as String] = true
+        return result
+    }
+    func value(account: String) throws -> Data? {
+        var result: CFTypeRef?
+        let status = SecItemCopyMatching(valueQuery(account: account) as CFDictionary, &result)
+        if status == errSecItemNotFound { return nil }
+        try check(status)
+        guard let value = result as? Data else { throw ManagedCredentialBackendError.invalidResult }
+        return Data(value)
+    }
+    func store(account: String, value: Data) throws { _ = try add(account: account, value: value) }
+    func remove(account: String) throws {
+        let status = SecItemDelete(query(account: account) as CFDictionary)
+        if status != errSecItemNotFound { try check(status) }
     }
 }
 #endif

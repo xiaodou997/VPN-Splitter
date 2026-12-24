@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #if os(macOS)
 import SwiftUI
+import UniformTypeIdentifiers
 import ExternalCore
 import ExternalControl
 
@@ -20,6 +21,7 @@ struct ExternalRootView: View {
     @ObservedObject var preferences: ConsumerPreferences
     @ObservedObject var split: ApplicationSplit
     @ObservedObject var sites: SiteSplit
+    @ObservedObject var wireGuard: WireGuardConnection
     @State private var importing = false
     @State private var missedVPN = false
     @State private var stopped: String?
@@ -34,13 +36,14 @@ struct ExternalRootView: View {
     private var hasApplications: Bool { selectedRules.contains { $0.kind == .application } }
     private var hasSites: Bool { selectedRules.contains { $0.kind != .application } }
     private var switchLocked: Bool {
-        parts.locked || split.phase == .authorizing || tunnel.locked || helper.locksRules || helper.active || profiles.busy || profiles.hasUnsavedChanges || connections.locked
+        parts.locked || split.phase == .authorizing || wireGuard.locked || tunnel.locked || helper.locksRules || helper.active || profiles.busy || profiles.hasUnsavedChanges || connections.locked
     }
     private var selectedRules: [ExternalSavedRule] { profiles.editor.draft?.enabledRules ?? [] }
     private var title: String {
         if parts.recovery { return "检查网络" }
         if parts.canStop { return "关闭分流" }
         if parts.stopping { return "正在关闭…" }
+        if wireGuard.locked { return wireGuard.title }
         if split.phase == .authorizing { return "取消等待授权" }
         if helper.active { return "关闭分流" }
         if helper.prepared { return helper.cleanupUnconfirmed ? "正在开启…" : "请确认规则" }
@@ -52,7 +55,7 @@ struct ExternalRootView: View {
         if connections.busy { return "正在检查…" }
         if let rules = connections.selected?.rules {
             if rules.hasUnsavedChanges { return "完成编辑" }
-            if tunnel.trial && connections.canReview {
+            if (tunnel.trial || wireGuard.enabled) && connections.canReview {
                 return "连接 VPN"
             }
             return connections.canReview ? "检查分流范围" : rules.editor.draft?.rules.contains(where: { $0.kind == .ipCIDR }) == true ? "选择规则" : "添加规则"
@@ -73,6 +76,7 @@ struct ExternalRootView: View {
         if helper.needsRecovery { return "上次清理未确认" }
         if helper.prepared { return "正在核对本次变更" }
         if tunnel.trial && (connections.managed || tunnel.locked) { return tunnel.status }
+        if wireGuard.enabled && connections.managed { return wireGuard.status }
         if connections.managed { return "仅检查范围 · 未连接" }
         if !ExternalDetection.hasEmbeddedHelper { return "只读预览" }
         if profiles.hasUnsavedChanges { return "有未保存的修改" }
@@ -82,6 +86,7 @@ struct ExternalRootView: View {
         if split.phase == .authorizing { return false }
         if split.checkingExtension && !connections.managed { return true }
         if parts.locked { return !parts.canStop && !parts.recovery }
+        if wireGuard.locked { return wireGuard.phase == .stopping }
         if helper.active || helper.needsRecovery { return helper.busy }
         if tunnel.submitted { return false }
         if connections.busy || tunnel.working || tunnel.activating { return true }
@@ -228,6 +233,12 @@ struct ExternalRootView: View {
                             .buttonStyle(.plain).accessibilityLabel("关闭提示")
                     }
                 }
+                if wireGuard.phase == .authorizing {
+                    HStack {
+                        SplitNotice(text: "请在「\(ApplicationSplit.extensionSettingsPath)」中允许 VPN Splitter，然后会自动继续连接。")
+                        Button("打开系统设置") { split.openExtensionSettings() }
+                    }
+                }
                 if split.phase == .authorizing {
                     VStack(alignment: .leading, spacing: 8) {
                         SplitNotice(text: split.preparing ? "正在检查 VPN、应用版本和签名。" :
@@ -258,8 +269,8 @@ struct ExternalRootView: View {
 
     private func sidebar(height: CGFloat, compact: Bool) -> some View {
         let diameter: CGFloat = compact ? 104 : 116
-        let live = parts.running || helper.active || tunnel.submitted
-        let warning = parts.recovery || helper.needsRecovery || (tunnel.recovery && !tunnel.submitted) || tunnel.problem
+        let live = parts.running || helper.active || tunnel.submitted || wireGuard.running
+        let warning = parts.recovery || helper.needsRecovery || (tunnel.recovery && !tunnel.submitted) || tunnel.problem || wireGuard.unanswered
         return VStack(spacing: 0) {
             ZStack(alignment: .top) {
                 SplitLandscape()
@@ -291,7 +302,7 @@ struct ExternalRootView: View {
                 Text(status).foregroundStyle(SplitStyle.muted)
             }.padding(.top, 7)
             if live && !parts.locked {
-                Text("仅指定 IPv4 · 实际出口待核实").font(.caption).foregroundStyle(.secondary).padding(.top, 4)
+                Text(wireGuard.running ? "选中的 IP 走 VPN" : "仅指定 IPv4 · 实际出口待核实").font(.caption).foregroundStyle(.secondary).padding(.top, 4)
             }
             if let reason = model.detectionError, !helper.active, connections.externalSelected {
                 Button(reason == .tunnelUnknown ? "请在原应用连接 VPN 后重新检查" : "检查原 VPN 后重试") {
@@ -372,6 +383,16 @@ struct ExternalRootView: View {
             if tunnel.trial && (tunnel.locked || connections.managed && tunnel.problem) {
                 SplitNotice(text: tunnel.message, warning: tunnel.problem || (tunnel.recovery && !tunnel.submitted))
             }
+            if let feedback = wireGuard.feedback, connections.managed {
+                HStack {
+                    SplitNotice(text: feedback, warning: wireGuard.failed)
+                    if wireGuard.needsFile { Button("选择文件…") { chooseFile() } }
+                    Button("知道了") { wireGuard.dismiss() }
+                }
+            }
+            if wireGuard.unanswered {
+                SplitNotice(text: "服务器还没有回应，选中的 IP 暂时无法访问。请确认配置仍然有效，并且当前网络没有拦截 VPN。", warning: true)
+            }
             if let notice = connections.notice, !tunnel.locked {
                 HStack {
                     SplitNotice(text: notice, warning: connections.warning)
@@ -388,7 +409,7 @@ struct ExternalRootView: View {
                 }.disabled(helper.locksRules || profiles.hasUnsavedChanges || !profiles.canSave)
             }
             if let chosen = connections.selected {
-                ExternalProfilesPanel(profiles: chosen.rules, locked: parts.locked || tunnel.locked || connections.busy || helper.locksRules, metadata: chosen.draft.wireGuard)
+                ExternalProfilesPanel(profiles: chosen.rules, locked: parts.locked || tunnel.locked || wireGuard.locked || connections.busy || helper.locksRules, metadata: chosen.draft.wireGuard)
                     .id(chosen.draft.id)
             } else {
                 ExternalProfilesPanel(profiles: profiles, locked: helper.locksRules || parts.locked, applications: ApplicationSplit.available)
@@ -453,13 +474,15 @@ struct ExternalRootView: View {
         if helper.active { if confirmSplitStop(managed: false), helper.active { helper.stop() }; return }
         if helper.needsRecovery { selection = .recovery; helper.auditRecovery(); return }
         selection = .rules
+        if wireGuard.locked { wireGuard.stop(); return }
         if tunnel.submitted { if confirmSplitStop(managed: true), tunnel.submitted { tunnel.stop() }; return }
         if tunnel.recovery || (connections.managed && tunnel.trial && connections.canReview) {
             showTunnel = true
             return
         }
         if connections.managed {
-            if connections.canReview { connections.review() }
+            if connections.canReview && wireGuard.enabled { wireGuard.connect(connections) }
+            else if connections.canReview { connections.review() }
             else { NotificationCenter.default.post(name: .splitFocusTarget, object: nil) }
             return
         }
@@ -484,6 +507,13 @@ struct ExternalRootView: View {
         helper.refresh()
         guard helper.registration == "enabled" else { selection = .permission; return }
         helper.prepare(profiles)
+    }
+
+    private func chooseFile() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [UTType(filenameExtension: "conf") ?? .data]
+        panel.resolvesAliases = false
+        if panel.runModal() == .OK, let url = panel.url { wireGuard.supply(url, connections) }
     }
 
     private func openApplications(withSites: Bool) {
@@ -533,7 +563,7 @@ struct ExternalRootView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 SplitHeading(symbol: "waveform.path.ecg", title: "诊断摘要")
-                ConsumerDiagnostics(helper: helper, tunnel: tunnel, managed: connections.managed,
+                ConsumerDiagnostics(helper: helper, tunnel: tunnel, managed: connections.managed, wireGuard: wireGuard.locked ? wireGuard.status : nil,
                                     applicationStatus: parts.locked ? parts.status : nil, applicationRecovery: parts.recovery)
                 DisclosureGroup("详细网络信息与监测") {
                     VStack(alignment: .leading, spacing: 14) {
