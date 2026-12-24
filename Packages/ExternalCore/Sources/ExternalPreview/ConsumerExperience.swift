@@ -75,7 +75,7 @@ struct ConsumerWelcome: View {
                     Text("你平时怎么连接 VPN？").font(.system(size: 30, weight: .bold))
                     Text("选一种方式开始。稍后可以随时切换。")
                         .font(.system(size: 15)).foregroundStyle(SplitStyle.muted).padding(.bottom, 16)
-                    choice("我在用其他 VPN 应用", ApplicationSplit.available ? "用原来的 VPN 连接，在这里选择要直连的应用。" : "继续用原来的应用连接，在这里选择哪些网站直接访问。",
+                    choice("我在用其他 VPN 应用", ApplicationSplit.available ? "用原来的 VPN 连接，在这里选择不走 VPN 的应用、网站和 IP。" : "继续用原来的应用连接，在这里选择哪些网站直接访问。",
                            "link", primary: true, action: useExisting)
                     choice("我有 WireGuard 配置文件", "导入 .conf 文件，选择需要通过 VPN 访问的 IP 地址。",
                            "doc.text", primary: false, action: importFile)
@@ -120,7 +120,8 @@ struct SplitScope: View {
         VStack(alignment: .leading, spacing: 18) {
             SplitHeading(symbol: "globe", title: "哪些连接会受影响？")
             if ApplicationSplit.available && !managed {
-                Text("只处理选中应用的新 IPv4 TCP 和 UDP 连接。其他程序、独立子进程和无法识别的来源沿用系统路径。端口 53 不参与。")
+                Text("应用：只处理选中应用的新 IPv4 TCP 和 UDP 连接。其他程序、独立子进程和无法识别的来源沿用系统路径。端口 53 不参与。")
+                Text("网站与 IP：对所有应用生效，每分钟重新解析一次。同一 IP 上的其他网站也会直连。只处理你填写的域名本身，子域名要单独添加。")
             } else {
                 Text(managed ? "只有选中的 IPv4 地址或网段走 WireGuard。其他地址直接连接，网站和应用暂不能用于分流。" :
                     "网站按解析到的 IPv4 地址直接连接。共用这些 IP 的网站也可能直连。域名后缀只处理填写的域名本身，不自动包含子域名。")
@@ -148,30 +149,32 @@ struct ConsumerMenu: View {
     @ObservedObject var helper: ExternalHelperModel
     @ObservedObject var tunnel: UnifiedTunnel
     @ObservedObject var split: ApplicationSplit
+    @ObservedObject var sites: SiteSplit
+    private var parts: SplitParts { .init(apps: split, sites: sites) }
     @Environment(\.openWindow) private var openWindow
     @Environment(\.openSettings) private var openSettings
     @Binding var section: ExternalSidebarSection
 
     var body: some View {
-        Text(split.locked ? split.status : helper.active ? "分流已开启" : helper.needsRecovery ? "网络需要检查" :
+        Text(parts.locked ? parts.status : helper.active ? "分流已开启" : helper.needsRecovery ? "网络需要检查" :
              tunnel.locked || connections.managed ? tunnel.status : helper.prepared ? "等待确认" : "分流未开启")
-        Text(connections.managed ? "WireGuard · 仅指定 IPv4" : "已有 VPN · 仅指定 IPv4")
+        Text(connections.managed ? "WireGuard · 仅指定 IPv4" : ApplicationSplit.available ? "已有 VPN · 选中的不走 VPN" : "已有 VPN · 仅指定 IPv4")
         Divider()
         Button("打开 VPN Splitter") { show(.rules) }
-        if split.canStop || tunnel.submitted || helper.active {
+        if parts.canStop || tunnel.submitted || helper.active {
             Button(tunnel.submitted ? "断开 VPN" : "关闭分流") {
                 let managed = tunnel.submitted
                 guard confirmSplitStop(managed: managed) else { return }
-                if split.canStop { split.stop() } else if managed { tunnel.stop() } else if helper.active { helper.stop() }
+                if parts.canStop { parts.stop() } else if managed { tunnel.stop() } else if helper.active { helper.stop() }
                 show(.rules)
             }
         } else if split.phase == .authorizing {
             Button("取消等待授权") { split.stop() }
-        } else if split.phase == .recovery || helper.needsRecovery || tunnel.recovery {
+        } else if parts.recovery || helper.needsRecovery || tunnel.recovery {
             Button("检查网络…") { show(.recovery) }
         } else {
-            Button(connections.managed ? (tunnel.trial ? "连接 VPN…" : "检查分流范围…") : (ApplicationSplit.available ? "开启应用分流…" : ExternalDetection.hasEmbeddedHelper ? "开启分流…" : "预览规则…")) { show(.start) }
-                .disabled(split.locked || tunnel.locked || helper.locksRules || connections.busy)
+            Button(connections.managed ? (tunnel.trial ? "连接 VPN…" : "检查分流范围…") : (ApplicationSplit.available ? "开启分流…" : ExternalDetection.hasEmbeddedHelper ? "开启分流…" : "预览规则…")) { show(.start) }
+                .disabled(parts.locked || tunnel.locked || helper.locksRules || connections.busy)
         }
         Button("设置…") { NSApp.activate(); openSettings() }
         Divider()

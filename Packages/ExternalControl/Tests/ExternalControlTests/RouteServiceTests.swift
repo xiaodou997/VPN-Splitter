@@ -7,25 +7,51 @@ final class RouteServiceTests: XCTestCase {
     func testBoundedTypedRequests() throws {
         let id = UUID()
         func validate(_ action: RouteRequest.Action, _ index: UInt32 = 7,
-                      _ add: [UInt32] = [], _ release: [UInt32] = []) throws {
-            let input = RouteRequest(action, session: id, sequence: 1, index: index, add: add, release: release)
+                      _ add: [UInt32] = [], _ release: [UInt32] = [], _ sites: [RouteBlock]? = nil) throws {
+            let input = RouteRequest(action, session: id, sequence: 1, index: index, add: add, release: release, sites: sites)
             let bytes = try JSONEncoder().encode(input)
+            XCTAssertLessThanOrEqual(bytes.count, RouteRequest.maximumBytes)
             let copy = try JSONDecoder().decode(RouteRequest.self, from: bytes)
             XCTAssertEqual(copy.session, id)
             XCTAssertEqual(copy.id, input.id)
+            XCTAssertEqual(copy.sites, sites)
             try copy.validate()
         }
         try validate(.hello, 0)
-        try validate(.begin)
+        try validate(.open)
+        try validate(.leave)
         try validate(.update, 7, [1, 2], [3])
         try validate(.stop)
-        XCTAssertThrowsError(try validate(.begin, 0))
+        XCTAssertThrowsError(try validate(.open, 0))
         XCTAssertThrowsError(try validate(.update, 7, [1], [1]))
         XCTAssertThrowsError(try validate(.update, 7, [1, 1]))
         XCTAssertThrowsError(try validate(.update, 7, [], Array(1...9)))
         XCTAssertThrowsError(try validate(.stop, 7, [1]))
         XCTAssertThrowsError(try validate(.audit, 0, [], [2]))
-        XCTAssertThrowsError(try RouteRequest(.begin, session: id, sequence: .max, index: 1).validate())
+        // The largest list with the largest host batch still fits one message.
+        let base = UInt32.max - 255
+        let full = (0..<64).map { RouteBlock(address: base + $0, prefix: 32) }
+        try validate(.update, 7, (1...8).map { UInt32.max - $0 }, (9...16).map { UInt32.max - $0 }, full)
+        try validate(.update, 7, [], [], [])
+        try validate(.update, 7, [], [], [.init(address: 0x08080800, prefix: 24)])
+        XCTAssertThrowsError(try validate(.update, 7, [], [], full + [.init(address: 1, prefix: 32)]))
+        XCTAssertThrowsError(try validate(.update, 7, [], [], [full[0], full[0]]))
+        for bad in [RouteBlock(address: 0x08080801, prefix: 24), .init(address: 0x08080000, prefix: 23), .init(address: 1, prefix: 33),
+                    .init(address: 0, prefix: 0)] {
+            XCTAssertThrowsError(try validate(.update, 7, [], [], [bad]))
+        }
+        for action in [RouteRequest.Action.open, .leave, .stop, .audit] {
+            XCTAssertThrowsError(try validate(action, 7, [], [], []))
+        }
+        XCTAssertThrowsError(try RouteRequest(.open, session: id, sequence: .max, index: 1).validate())
+    }
+
+    // An older service must refuse this app, not run a session without its sites.
+    func testOlderServiceCannotReadTheOpeningRequest() throws {
+        enum Older: String, Codable { case hello, begin, update, stop, audit, quiesce }
+        struct OldRequest: Codable { let action: Older }
+        let bytes = try JSONEncoder().encode(RouteRequest(.open, session: UUID(), sequence: 1, index: 7))
+        XCTAssertThrowsError(try JSONDecoder().decode(OldRequest.self, from: bytes))
     }
 
     #if os(macOS)

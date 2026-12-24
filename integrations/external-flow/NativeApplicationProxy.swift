@@ -2,6 +2,7 @@
 #if VPN_APPLICATION_HOST
 import Foundation
 import ExternalFlowWire
+import PolicyCore
 @preconcurrency import NetworkExtension
 @preconcurrency import SystemExtensions
 
@@ -168,8 +169,8 @@ final class NativeApplicationProxy: NSObject, ApplicationProxyPort, @preconcurre
         return value.manager
     }
 
-    func checkDirectPath(_ path: ApplicationPath, scoped: Bool, handshake: Bool) async throws {
-        try ApplicationDirectPath.verifyRoutes(path, scoped: scoped)
+    func checkDirectPath(_ path: ApplicationPath, scoped: Bool, sites: [IPv4CIDR], handshake: Bool) async throws {
+        try ApplicationDirectPath.verifyRoutes(path, scoped: scoped, sites: sites)
         if handshake { try await ApplicationDirectPath.handshake(path) }
     }
 

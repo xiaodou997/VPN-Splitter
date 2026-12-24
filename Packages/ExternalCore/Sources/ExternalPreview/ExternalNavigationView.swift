@@ -19,6 +19,7 @@ struct ExternalRootView: View {
     @Binding var selection: ExternalSidebarSection
     @ObservedObject var preferences: ConsumerPreferences
     @ObservedObject var split: ApplicationSplit
+    @ObservedObject var sites: SiteSplit
     @State private var importing = false
     @State private var missedVPN = false
     @State private var stopped: String?
@@ -27,15 +28,19 @@ struct ExternalRootView: View {
     @State private var showTunnel = false
     @State private var reviewingApplications = false
     @State private var confirmApplicationAuthorization = false
+    @State private var startsSites = false
 
+    private var parts: SplitParts { .init(apps: split, sites: sites) }
+    private var hasApplications: Bool { selectedRules.contains { $0.kind == .application } }
+    private var hasSites: Bool { selectedRules.contains { $0.kind != .application } }
     private var switchLocked: Bool {
-        split.locked || split.phase == .authorizing || tunnel.locked || helper.locksRules || helper.active || profiles.busy || profiles.hasUnsavedChanges || connections.locked
+        parts.locked || split.phase == .authorizing || tunnel.locked || helper.locksRules || helper.active || profiles.busy || profiles.hasUnsavedChanges || connections.locked
     }
     private var selectedRules: [ExternalSavedRule] { profiles.editor.draft?.enabledRules ?? [] }
     private var title: String {
-        if split.phase == .recovery { return "检查网络" }
-        if split.canStop { return "关闭应用分流" }
-        if split.phase == .stopping { return "正在关闭…" }
+        if parts.recovery { return "检查网络" }
+        if parts.canStop { return "关闭分流" }
+        if parts.stopping { return "正在关闭…" }
         if split.phase == .authorizing { return "取消等待授权" }
         if helper.active { return "关闭分流" }
         if helper.prepared { return helper.cleanupUnconfirmed ? "正在开启…" : "请确认规则" }
@@ -55,7 +60,7 @@ struct ExternalRootView: View {
         if !profiles.batchText.isEmpty { return "完成添加" }
         if ApplicationSplit.available {
             if profiles.hasUnsavedChanges { return "完成编辑" }
-            return selectedRules.isEmpty ? "选择应用" : "开启应用分流"
+            return selectedRules.isEmpty ? "选择应用或网站" : "开启分流"
         }
         if profiles.hasRouteUnsupportedRules { return "检查规则" }
         if profiles.hasUnsavedChanges { return "完成编辑" }
@@ -63,7 +68,7 @@ struct ExternalRootView: View {
         return ExternalDetection.hasEmbeddedHelper ? "开启分流" : "预览规则"
     }
     private var status: String {
-        if split.locked || (ApplicationSplit.available && !connections.managed) { return split.status }
+        if parts.locked || (ApplicationSplit.available && !connections.managed) { return parts.status }
         if helper.active { return "分流已开启" }
         if helper.needsRecovery { return "上次清理未确认" }
         if helper.prepared { return "正在核对本次变更" }
@@ -76,7 +81,7 @@ struct ExternalRootView: View {
     private var disabled: Bool {
         if split.phase == .authorizing { return false }
         if split.checkingExtension && !connections.managed { return true }
-        if split.locked { return !split.canStop && split.phase != .recovery }
+        if parts.locked { return !parts.canStop && !parts.recovery }
         if helper.active || helper.needsRecovery { return helper.busy }
         if tunnel.submitted { return false }
         if connections.busy || tunnel.working || tunnel.activating { return true }
@@ -88,7 +93,7 @@ struct ExternalRootView: View {
     }
 
     private var welcome: Bool {
-        !split.locked && !preferences.welcomed && !connections.managed && connections.notice == nil &&
+        !parts.locked && !preferences.welcomed && !connections.managed && connections.notice == nil &&
         profiles.editor.workspace.profiles.isEmpty && !profiles.hasUnsavedChanges &&
         !helper.locksRules && !tunnel.locked && (selection == .rules || selection == .start)
     }
@@ -127,14 +132,16 @@ struct ExternalRootView: View {
             Button("先添加规则", role: .cancel) {}
             Button("重新检查") { model.detect(previewRules: false) }
         } message: { Text("请在原来的 VPN 应用中连接，再回到这里。你也可以先添加规则。") }
-        .alert("允许 VPN Splitter 管理应用分流？", isPresented: $confirmApplicationAuthorization) {
+        .alert("允许 VPN Splitter 管理分流？", isPresented: $confirmApplicationAuthorization) {
             Button("取消", role: .cancel) {}
             Button("继续授权") {
                 guard !disabled, !connections.managed, !profiles.hasUnsavedChanges else { return }
-                split.activate(profiles.editor.workspace, consent: true)
+                if hasApplications { split.activate(profiles.editor.workspace, consent: true) }
+                else { split.manageService(remove: false) }
             }
         } message: {
-            Text("网络扩展识别所选应用。后台路由服务仅在分流期间管理临时直连地址，关闭后撤销。原 VPN 与 DNS 保持不变。请按 macOS 提示允许这两项权限。")
+            Text(hasApplications ? "网络扩展识别所选应用。后台路由服务仅在分流期间管理临时直连地址，关闭后撤销。原 VPN 与 DNS 保持不变。请按 macOS 提示允许这两项权限。" :
+                "后台路由服务仅在分流期间让你添加的网站和 IP 不走 VPN，关闭后撤销。原 VPN 与 DNS 保持不变。请按 macOS 提示允许。")
         }
         .onChange(of: selection, initial: true) { _, next in
             if next == .start {
@@ -155,13 +162,15 @@ struct ExternalRootView: View {
         }
         .sheet(isPresented: $reviewingApplications) {
             ApplicationReviewPanel(workspace: profiles.editor.workspace) { review in
-                guard !disabled, split.authorized, !connections.managed, !profiles.hasUnsavedChanges,
+                guard !split.locked, split.phase == .idle, split.authorized, !connections.managed, !profiles.hasUnsavedChanges,
                       try ApplicationSelection(profiles.editor.workspace) == review.selection else {
                     throw ApplicationSplitFailure.changed
                 }
                 split.start(profiles.editor.workspace, review: review) {
                     try await ApplicationSelection(profiles.confirmedWorkspace())
                 }
+                // Confirming the applications opens everything that is switched on.
+                if startsSites { startSites() }
             }
         }
         .sheet(isPresented: $showTunnel) {
@@ -183,6 +192,10 @@ struct ExternalRootView: View {
         .onChange(of: split.phase, initial: true) { previous, phase in
             if phase == .recovery { selection = .recovery }
             else if phase == .idle && previous != .authorizing && split.feedback != nil { selection = .rules }
+        }
+        .onChange(of: sites.phase, initial: true) { _, phase in
+            if phase == .recovery { selection = .recovery }
+            else if phase == .idle && sites.feedback != nil { selection = .rules }
         }
         .onChange(of: helper.needsRecovery) { _, value in if value { selection = .recovery } }
         .onChange(of: helper.active) { previous, value in
@@ -228,8 +241,9 @@ struct ExternalRootView: View {
                         }
                     }
                 }
-                if split.selection != nil {
-                    ApplicationSplitPanel(split: split)
+                if split.selection != nil || sites.selection != nil {
+                    SplitSessionPanel(split: split, sites: sites, hasApplications: hasApplications, hasSites: hasSites,
+                                      startApplications: { openApplications(withSites: false) }, startSites: { startSites() })
                 } else if helper.prepared {
                     ExternalHelperSessionPanel(helper: helper, profiles: profiles)
                 } else {
@@ -244,8 +258,8 @@ struct ExternalRootView: View {
 
     private func sidebar(height: CGFloat, compact: Bool) -> some View {
         let diameter: CGFloat = compact ? 104 : 116
-        let live = split.phase == .running || helper.active || tunnel.submitted
-        let warning = split.phase == .recovery || helper.needsRecovery || (tunnel.recovery && !tunnel.submitted) || tunnel.problem
+        let live = parts.running || helper.active || tunnel.submitted
+        let warning = parts.recovery || helper.needsRecovery || (tunnel.recovery && !tunnel.submitted) || tunnel.problem
         return VStack(spacing: 0) {
             ZStack(alignment: .top) {
                 SplitLandscape()
@@ -276,7 +290,7 @@ struct ExternalRootView: View {
                     .frame(width: 7, height: 7)
                 Text(status).foregroundStyle(SplitStyle.muted)
             }.padding(.top, 7)
-            if live && !split.locked {
+            if live && !parts.locked {
                 Text("仅指定 IPv4 · 实际出口待核实").font(.caption).foregroundStyle(.secondary).padding(.top, 4)
             }
             if let reason = model.detectionError, !helper.active, connections.externalSelected {
@@ -309,14 +323,14 @@ struct ExternalRootView: View {
                 }.padding(15).background(SplitStyle.background, in: .rect(cornerRadius: 15))
                     .overlay(RoundedRectangle(cornerRadius: 15).strokeBorder(SplitStyle.separator))
                     .contentShape(.rect)
-            }.buttonStyle(.plain).disabled(helper.prepared || (split.locked && split.phase != .recovery)).padding(.horizontal, compact ? 16 : 23)
+            }.buttonStyle(.plain).disabled(helper.prepared || (parts.locked && !parts.recovery)).padding(.horizontal, compact ? 16 : 23)
                 .accessibilityHint("切换连接方式")
             HStack {
                 Button("设置", systemImage: "gearshape") { openSettings() }
                 Spacer()
                 Button("帮助与恢复", systemImage: "questionmark.circle") { selection = .help }
             }.buttonStyle(.plain).foregroundStyle(SplitStyle.muted).padding(.horizontal, compact ? 22 : 31)
-                .frame(height: compact ? 64 : 75).disabled(helper.prepared || (split.locked && split.phase != .recovery))
+                .frame(height: compact ? 64 : 75).disabled(helper.prepared || (parts.locked && !parts.recovery))
         }.frame(maxHeight: .infinity).background(SplitStyle.paper)
     }
 
@@ -341,6 +355,12 @@ struct ExternalRootView: View {
                 HStack {
                     SplitNotice(text: feedback, warning: split.failed || split.phase == .recovery)
                     if !split.locked { Button("知道了") { split.dismiss() } }
+                }
+            }
+            if let feedback = sites.feedback {
+                HStack {
+                    SplitNotice(text: feedback, warning: sites.failed || sites.phase == .recovery)
+                    if !sites.locked { Button("知道了") { sites.dismiss() } }
                 }
             }
             if let stopped, !helper.active && !tunnel.locked {
@@ -368,10 +388,10 @@ struct ExternalRootView: View {
                 }.disabled(helper.locksRules || profiles.hasUnsavedChanges || !profiles.canSave)
             }
             if let chosen = connections.selected {
-                ExternalProfilesPanel(profiles: chosen.rules, locked: split.locked || tunnel.locked || connections.busy || helper.locksRules, metadata: chosen.draft.wireGuard)
+                ExternalProfilesPanel(profiles: chosen.rules, locked: parts.locked || tunnel.locked || connections.busy || helper.locksRules, metadata: chosen.draft.wireGuard)
                     .id(chosen.draft.id)
             } else {
-                ExternalProfilesPanel(profiles: profiles, locked: helper.locksRules || split.locked, applications: ApplicationSplit.available)
+                ExternalProfilesPanel(profiles: profiles, locked: helper.locksRules || parts.locked, applications: ApplicationSplit.available)
                     .disabled(tunnel.locked || connections.busy)
             }
         case .connections:
@@ -383,8 +403,9 @@ struct ExternalRootView: View {
             Text("核查上次分流是否已清理。只处理本应用添加的例外，不会断开原 VPN。")
                 .foregroundStyle(.secondary)
             if ApplicationSplit.available {
-                SplitNotice(text: split.feedback ?? "仅检查本次应用代理配置，保留系统扩展与规则。", warning: split.phase == .recovery)
-                Button(split.phase == .recovery ? "重试停止并核查" : "检查应用代理") { split.recover() }
+                SplitNotice(text: (sites.phase == .recovery ? sites.feedback : nil) ?? split.feedback ??
+                    "检查本应用留下的代理配置和临时路由，保留系统扩展与规则。", warning: parts.recovery)
+                Button(parts.recovery ? "重试停止并核查" : "检查残留") { parts.recover() }
                     .buttonStyle(SplitPrimaryStyle())
             } else if tunnel.recovery || tunnel.submitted {
                 SplitNotice(text: tunnel.message, warning: true)
@@ -424,11 +445,11 @@ struct ExternalRootView: View {
         guard !disabled else { return }
         stopped = nil
         if split.phase == .authorizing { split.stop(); return }
-        if split.canStop {
-            split.stop()
+        if parts.canStop {
+            parts.stop()
             return
         }
-        if split.phase == .recovery { selection = .recovery; return }
+        if parts.recovery { selection = .recovery; return }
         if helper.active { if confirmSplitStop(managed: false), helper.active { helper.stop() }; return }
         if helper.needsRecovery { selection = .recovery; helper.auditRecovery(); return }
         selection = .rules
@@ -447,11 +468,8 @@ struct ExternalRootView: View {
                 NotificationCenter.default.post(name: .splitFocusTarget, object: nil)
                 return
             }
-            if split.authorized {
-                reviewingApplications = true
-            } else {
-                confirmApplicationAuthorization = true
-            }
+            if hasApplications { openApplications(withSites: hasSites) }
+            else { startSites() }
             return
         }
         if profiles.hasRouteUnsupportedRules && !profiles.hasUnsavedChanges { showBlocked = true; return }
@@ -466,6 +484,18 @@ struct ExternalRootView: View {
         helper.refresh()
         guard helper.registration == "enabled" else { selection = .permission; return }
         helper.prepare(profiles)
+    }
+
+    private func openApplications(withSites: Bool) {
+        guard split.authorized else { confirmApplicationAuthorization = true; return }
+        startsSites = withSites
+        reviewingApplications = true
+    }
+
+    /// Websites and addresses need only the route service, not the extension.
+    private func startSites() {
+        guard split.serviceStatus == .enabled else { confirmApplicationAuthorization = true; return }
+        sites.start(profiles.editor.workspace) { try await SiteSelection(profiles.confirmedWorkspace()) }
     }
 
     private func preview() {
@@ -504,7 +534,7 @@ struct ExternalRootView: View {
             VStack(alignment: .leading, spacing: 14) {
                 SplitHeading(symbol: "waveform.path.ecg", title: "诊断摘要")
                 ConsumerDiagnostics(helper: helper, tunnel: tunnel, managed: connections.managed,
-                                    applicationStatus: split.locked ? split.status : nil, applicationRecovery: split.phase == .recovery)
+                                    applicationStatus: parts.locked ? parts.status : nil, applicationRecovery: parts.recovery)
                 DisclosureGroup("详细网络信息与监测") {
                     VStack(alignment: .leading, spacing: 14) {
                         HStack {

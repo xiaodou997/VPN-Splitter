@@ -171,7 +171,7 @@ class ProfileAppTests(unittest.TestCase):
         for token in ['UserDefaults', 'write(to:', 'applicationIdentifier = app.signingIdentifier']:
             self.assertNotIn(token,catalog)
         combined = app + navigation
-        for token in ['ExternalProfilesPanel(profiles: profiles, locked: helper.locksRules || split.locked, applications: ApplicationSplit.available)', 'model.rules = profiles.enabledRules',
+        for token in ['ExternalProfilesPanel(profiles: profiles, locked: helper.locksRules || parts.locked, applications: ApplicationSplit.available)', 'model.rules = profiles.enabledRules',
                       'if !helper.cleanupUnconfirmed && !helper.busy { helper.invalidate() }',
                       'profiles.hasUnsavedChanges', 'ExternalTerminationDelegate.shouldTerminate']:
             self.assertIn(token,combined)

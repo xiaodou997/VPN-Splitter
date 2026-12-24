@@ -4,10 +4,16 @@ import SwiftUI
 
 struct ApplicationSplitPanel: View {
     @ObservedObject var split: ApplicationSplit
+    /// The main button closes a session with one part.
+    let alone: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            SplitHeading(symbol: "square.grid.2x2", title: split.phase == .running ? "应用分流已开启" : split.status)
+            HStack {
+                SplitHeading(symbol: "square.grid.2x2", title: split.phase == .running ? "应用分流已开启" : split.status)
+                Spacer()
+                if !alone { Button("关闭应用分流") { split.stop() }.disabled(!split.canStop) }
+            }
             Text("仅处理新建 IPv4 连接。原网络组由系统选路，回包次数按连接去重。")
                 .foregroundStyle(SplitStyle.muted).fixedSize(horizontal: false, vertical: true)
             ScrollView {

@@ -1,0 +1,426 @@
+// SPDX-License-Identifier: MIT
+#if os(macOS)
+import XCTest
+import ExternalControl
+import ExternalCore
+import PolicyCore
+@testable import ExternalPreview
+
+/// A Mac with an original VPN and the route service, as far as the app can see them.
+@MainActor final class FakeNetwork {
+    var index: UInt32 = 7
+    var captures = 0
+    var needsService = false
+    /// Answers of the service. A session error closes the connection and undoes its rows.
+    var openError: RouteServiceError?
+    var updateError: RouteServiceError?
+    var refusesSites = false
+    var keepsRowsAtTheEnd = false
+    var foreign: Set<ExternalRoute> = []
+    private(set) var messages: [String] = []
+    private(set) var hosts: Set<UInt32> = []
+    private(set) var sites: [IPv4CIDR] = []
+    private(set) var connected = false
+    var marker: Bool { !hosts.isEmpty || !sites.isEmpty }
+
+    func observation() throws -> ExternalObservation {
+        let table = """
+        Routing tables
+
+        Internet:
+        Destination Gateway Flags Netif Expire
+        default 192.168.50.1 UGScg en7
+        0/1 10.20.0.1 UGSc utun42
+        128.0/1 10.20.0.1 UGSc utun42
+        192.168.50 link#7 UCS en7
+
+        """
+        func row(_ destination: IPv4CIDR, _ flags: String) -> ExternalRoute {
+            .init(destination: destination, gateway: "192.168.50.1", interface: "en7", flags: flags)
+        }
+        let scoped = try hosts.map { try IPv4CIDR(address: IPv4Address(rawValue: $0), prefixLength: 32) }
+            .filter { host in !sites.contains { $0.contains(host.networkAddress) } }
+        let own = scoped.map { row($0, "UGHS2I") } + sites.map { row($0, $0.prefixLength == 32 ? "UGHS2" : "UGS2") }
+        return try ExternalObservation(capturedAtUptime: 7, interfaces: [
+            .init(name: "en7", isUp: true, isTunnelCandidate: false,
+                  addresses: [IPv4Address("192.168.50.9")], linkIndex: index),
+            .init(name: "utun42", isUp: true, isTunnelCandidate: true, addresses: [IPv4Address("10.20.0.2")])
+        ], physicalPaths: [.init(service: "Physical", interface: "en7",
+               gateway: IPv4Address("192.168.50.1"), networks: [IPv4CIDR("192.168.50.0/24")])],
+           routes: ExternalRouteTable.parse(Data(table.utf8)).union(own).union(foreign), observedDNSServers: [])
+    }
+
+    var environment: RouteEnvironment {
+        .init(capture: { [unowned self] in captures += 1; return try observation() }, now: { 7.1 },
+              connect: { [unowned self] _ in FakeRoutePort(self) },
+              prepare: { [unowned self] in messages.append("prepare") },
+              audit: { [unowned self] in messages.append("audit"); end() },
+              markerAbsent: { [unowned self] in !marker },
+              needsScopedHosts: { [unowned self] _, _ in needsService })
+    }
+
+    fileprivate func open() throws {
+        messages.append("open")
+        if let openError { throw openError }
+        connected = true
+    }
+    fileprivate func update(_ add: [UInt32], _ release: [UInt32], _ next: [IPv4CIDR]?) throws {
+        guard connected else { throw RouteServiceError.unavailable }
+        messages.append(next != nil ? "sites" : add.isEmpty && release.isEmpty ? "alive" : "hosts")
+        if let updateError { end(); throw updateError }
+        if refusesSites, let next, !next.isEmpty { throw RouteServiceError.sites }
+        hosts.subtract(release)
+        hosts.formUnion(add)
+        if let next { sites = next }
+    }
+    fileprivate func leave() { messages.append("leave"); hosts = [] }
+    fileprivate func stop() { messages.append("stop"); if !keepsRowsAtTheEnd { end() } }
+    /// Also what the service does when the connection is gone.
+    fileprivate func end() { connected = false; hosts = []; sites = [] }
+    fileprivate func closed() { if connected && !keepsRowsAtTheEnd { end() } }
+}
+
+@MainActor private final class FakeRoutePort: RoutePort {
+    private let network: FakeNetwork
+    init(_ network: FakeNetwork) { self.network = network }
+    func open() async throws { try network.open() }
+    func update(add: [UInt32], release: [UInt32], sites: [IPv4CIDR]?) async throws {
+        try network.update(add, release, sites)
+    }
+    func leave() async throws { network.leave() }
+    func stop() async throws { network.stop() }
+    func close() { network.closed() }
+}
+
+/// ADR-EX-RULE-03: one service session, used by either part or by both.
+final class RouteSessionTests: XCTestCase {
+    @MainActor private var anchor: UInt32 { RouteSession.anchor }
+    private func list(_ texts: String...) throws -> [IPv4CIDR] { try texts.map { try IPv4CIDR($0) } }
+
+    @MainActor func testPartsShareOneConnectionAndTheLastOneEndsIt() async throws {
+        for first in [RouteSession.Part.applications, .sites] {
+            let network = FakeNetwork(), routes = RouteSession(network.environment)
+            let second: RouteSession.Part = first == .sites ? .applications : .sites
+            let initial = try await routes.join(first)
+            let again = try await routes.join(second)
+            XCTAssertEqual(initial, again)
+            try await routes.change(add: [anchor], release: [])
+            try await routes.set(list("8.8.8.0/24", "9.9.9.9/32"))
+            let same = try await routes.matches(initial), original = try await routes.original()
+            XCTAssertTrue(same)
+            XCTAssertEqual(original, initial)
+            XCTAssertTrue(routes.markerAsExpected)
+            try await routes.leave(first)
+            XCTAssertTrue(routes.isOpen)
+            XCTAssertEqual(routes.hosts.isEmpty, first == .applications)
+            XCTAssertEqual(network.hosts, routes.hosts)
+            XCTAssertEqual(network.sites, routes.sites)
+            let still = try await routes.matches(initial)
+            XCTAssertTrue(still)
+            XCTAssertThrowsError(try routes.require(first))
+            XCTAssertNoThrow(try routes.require(second))
+            try await routes.leave(second)
+            XCTAssertFalse(routes.isOpen)
+            XCTAssertFalse(network.marker)
+            XCTAssertEqual(network.messages.filter { $0 == "open" }.count, 1)
+            XCTAssertEqual(network.messages.last, "stop")
+        }
+    }
+
+    @MainActor func testOnlyExactOwnRowsAreAccepted() async throws {
+        let network = FakeNetwork(), routes = RouteSession(network.environment)
+        let initial = try await routes.join(.sites)
+        try await routes.set(list("8.8.8.0/24"))
+        let clean = try await routes.observation()
+        XCTAssertEqual(clean.routes, try FakeNetwork().observation().routes)
+        network.foreign = [.init(destination: try IPv4CIDR("9.9.9.9/32"), gateway: "192.168.50.1", interface: "en7", flags: "UGHS2")]
+        let changed = try await routes.matches(initial)
+        XCTAssertFalse(changed)
+        do { _ = try await routes.original(); XCTFail("Foreign row accepted") }
+        catch { XCTAssertEqual(error as? ApplicationSplitFailure, .network) }
+    }
+
+    /// A host that a site covers has no row of its own on either side.
+    @MainActor func testCoveredHostsAreNotExpectedInTheTable() async throws {
+        let network = FakeNetwork(), routes = RouteSession(network.environment)
+        let initial = try await routes.join(.applications), host = try IPv4Address("8.8.8.8").rawValue
+        try await routes.change(add: [anchor], release: [])
+        try await routes.change(add: [host], release: [])
+        try await routes.join(.sites)
+        try await routes.set(list("8.8.8.0/24"))
+        XCTAssertEqual(routes.scopedHosts, [anchor])
+        var same = try await routes.matches(initial)
+        XCTAssertTrue(same)
+        try await routes.leave(.sites)
+        XCTAssertEqual(routes.scopedHosts, [anchor, host])
+        same = try await routes.matches(initial)
+        XCTAssertTrue(same)
+    }
+
+    @MainActor func testARefusedListKeepsTheSessionAndAnyOtherErrorEndsBothParts() async throws {
+        let network = FakeNetwork(), routes = RouteSession(network.environment)
+        try await routes.join(.applications)
+        try await routes.change(add: [anchor], release: [])
+        try await routes.join(.sites)
+        try await routes.set(list("9.9.9.9/32"))
+        network.refusesSites = true
+        do { try await routes.set(list("8.8.8.8/32")); XCTFail("Refusal lost") }
+        catch { XCTAssertEqual(error as? RouteServiceError, .sites) }
+        XCTAssertTrue(routes.isOpen)
+        XCTAssertEqual(routes.sites, try list("9.9.9.9/32"))
+        XCTAssertNoThrow(try routes.require(.applications))
+        network.updateError = .changed
+        do { try await routes.change(add: [1], release: []); XCTFail("Error lost") }
+        catch { XCTAssertEqual(error as? RouteServiceError, .changed) }
+        XCTAssertFalse(routes.isOpen)
+        for part in [RouteSession.Part.applications, .sites] {
+            XCTAssertThrowsError(try routes.require(part)) { XCTAssertEqual($0 as? RouteServiceError, .changed) }
+            try await routes.leave(part) // Nothing left to undo.
+        }
+    }
+
+    @MainActor func testRowsLeftBehindAreReportedAndAudited() async throws {
+        let network = FakeNetwork(), routes = RouteSession(network.environment)
+        try await routes.join(.sites)
+        try await routes.set(list("9.9.9.9/32"))
+        network.keepsRowsAtTheEnd = true
+        do { try await routes.leave(.sites); XCTFail("Residue ignored") }
+        catch { XCTAssertEqual(error as? ApplicationSplitFailure, .scopeRecovery) }
+        XCTAssertFalse(routes.markerAsExpected)
+        do { try await routes.join(.sites); XCTFail("Started over residue") }
+        catch { XCTAssertEqual(error as? ApplicationSplitFailure, .scopeRecovery) }
+        try await routes.audit()
+        XCTAssertTrue(routes.markerAsExpected)
+        network.keepsRowsAtTheEnd = false
+        try await routes.join(.sites)
+        try await routes.leave(.sites)
+    }
+
+    @MainActor func testAFailedOpeningLeavesNoSession() async throws {
+        let network = FakeNetwork(), routes = RouteSession(network.environment)
+        network.openError = .outdated
+        do { try await routes.join(.sites); XCTFail("Opened") }
+        catch { XCTAssertEqual(error as? RouteServiceError, .outdated) }
+        XCTAssertFalse(routes.isOpen)
+        XCTAssertEqual(network.messages, ["prepare", "open"])
+        try await routes.leave(.sites)
+    }
+}
+
+@MainActor private final class SiteFixture {
+    let network = FakeNetwork()
+    let changes = FakeChanges()
+    var time: TimeInterval = 0
+    let names = FakeResolver()
+    lazy var routes = RouteSession(network.environment)
+    lazy var sites = SiteSplit(routes: routes, changes: changes, pace: .milliseconds(5),
+                               clock: { [unowned self] in time }, resolve: { [names] in try names.answer($0) })
+
+    static func workspace(_ rules: [ExternalSavedRule]) -> ExternalProfileWorkspace { ApplicationFixture.workspace(rules) }
+    func start(_ rules: [ExternalSavedRule]) {
+        let document = Self.workspace(rules)
+        sites.start(document) { try SiteSelection(document) }
+    }
+    func wait(_ phase: SiteSplit.Phase) async throws {
+        for _ in 0..<900 where sites.phase != phase { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertEqual(sites.phase, phase, sites.feedback ?? "")
+    }
+    func wait(until done: () -> Bool) async throws {
+        for _ in 0..<900 where !done() { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertTrue(done())
+    }
+}
+
+@MainActor private final class Saved {
+    var workspace: ExternalProfileWorkspace
+    init(_ workspace: ExternalProfileWorkspace) { self.workspace = workspace }
+}
+
+private final class FakeResolver: @unchecked Sendable {
+    private let lock = NSLock()
+    private var table: [String: [String]] = [:]
+    private var log: [String] = []
+    var asked: [String] { lock.withLock { log } }
+    func set(_ name: String, _ addresses: [String]?) { lock.withLock { table[name] = addresses } }
+    func answer(_ name: String) throws -> [IPv4Address] {
+        let found = lock.withLock { log.append(name); return table[name] }
+        guard let found else { throw ExternalError.domainResolutionFailed }
+        return try found.map { try IPv4Address($0) }
+    }
+}
+
+final class SiteSplitTests: XCTestCase {
+    private let name = ExternalSavedRule(kind: .domain, target: "a.example")
+    private let block = ExternalSavedRule(target: "8.8.8.0/24")
+
+    @MainActor func testSitesRunAloneAndCloseWithNothingLeft() async throws {
+        let f = SiteFixture()
+        f.names.set("a.example", ["9.9.9.9"])
+        f.start([name, block, .init(kind: .domain, target: "off.example", enabled: false), ApplicationFixture.rule])
+        XCTAssertTrue(f.sites.locked)
+        try await f.wait(.running)
+        XCTAssertEqual(f.network.sites.map(\.shortText), ["8.8.8.0/24", "9.9.9.9"])
+        XCTAssertTrue(f.network.hosts.isEmpty)
+        XCTAssertEqual(f.names.asked, ["a.example"])
+        XCTAssertEqual(f.sites.choice.addresses["a.example"]?.map(\.description), ["9.9.9.9"])
+        f.sites.stop()
+        try await f.wait(.idle)
+        XCTAssertFalse(f.sites.failed)
+        XCTAssertFalse(f.network.marker)
+        XCTAssertNil(f.sites.selection)
+        XCTAssertEqual(f.changes.runs, [true, false])
+    }
+
+    @MainActor func testRulesThatCannotRunAreNamedBeforeAnythingOpens() async throws {
+        for (rules, message) in [([], ExternalSites.Problem.none.message),
+                                 ([name, .init(kind: .domainKeyword, target: "word")], ExternalSites.Problem.unsupported("word").message),
+                                 ([.init(target: "8.0.0.0/8")], ExternalSites.Problem.tooWide("8.0.0.0/8").message),
+                                 ([name], ExternalSites.Problem.unanswered("a.example").message)] as [([ExternalSavedRule], String)] {
+            let f = SiteFixture()
+            f.start(rules)
+            try await f.wait(.idle)
+            XCTAssertTrue(f.sites.failed)
+            XCTAssertEqual(f.sites.feedback, message)
+            XCTAssertTrue(f.network.messages.isEmpty)
+        }
+        let f = SiteFixture()
+        f.start([.init(target: "192.168.50.77")]) // The user's own network is judged with an open session.
+        try await f.wait(.idle)
+        XCTAssertEqual(f.sites.feedback, ExternalSites.Problem.refused("192.168.50.77", .protectedRange).message)
+        XCTAssertFalse(f.network.marker)
+    }
+
+    @MainActor func testAnswersAreFollowedAndAFailedLookupKeepsThem() async throws {
+        let f = SiteFixture()
+        f.names.set("a.example", ["9.9.9.1"])
+        f.start([name])
+        try await f.wait(.running)
+        f.names.set("a.example", ["9.9.9.2"])
+        f.time = 60
+        try await f.wait { f.network.sites.count == 2 }
+        f.names.set("a.example", nil)
+        f.time = 120
+        try await f.wait { f.names.asked.count == 3 }
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(f.network.sites.map(\.shortText), ["9.9.9.1", "9.9.9.2"])
+        // The old address goes once nothing has named it for ten minutes.
+        f.names.set("a.example", ["9.9.9.2"])
+        f.time = 661
+        try await f.wait { f.network.sites.map(\.shortText) == ["9.9.9.2"] }
+        // A list the service does not accept keeps the previous one.
+        f.names.set("a.example", ["9.9.9.3"])
+        f.network.refusesSites = true
+        f.time = 721
+        let asked = f.names.asked.count
+        try await f.wait { f.names.asked.count > asked }
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(f.sites.phase, .running)
+        XCTAssertEqual(f.network.sites.map(\.shortText), ["9.9.9.2"])
+        f.sites.stop()
+        try await f.wait(.idle)
+    }
+
+    @MainActor func testANetworkOrRuleChangeEndsTheSession() async throws {
+        let f = SiteFixture()
+        f.start([block])
+        try await f.wait(.running)
+        f.network.index = 9
+        f.changes.note()
+        try await f.wait(.idle)
+        XCTAssertEqual(f.sites.feedback, ApplicationSplitFailure.network.message)
+        XCTAssertFalse(f.network.marker)
+
+        let g = SiteFixture(), document = SiteFixture.workspace([block]), edited = SiteFixture.workspace([block])
+        let saved = Saved(document)
+        g.sites.start(document) { try SiteSelection(saved.workspace) }
+        try await g.wait(.running)
+        saved.workspace = edited
+        g.changes.note()
+        try await g.wait(.idle)
+        XCTAssertEqual(g.sites.feedback, ApplicationSplitFailure.changed.message)
+        XCTAssertFalse(g.network.marker)
+    }
+
+    @MainActor func testResidueWaitsForAConfirmedCheck() async throws {
+        let f = SiteFixture()
+        f.start([block])
+        try await f.wait(.running)
+        f.network.keepsRowsAtTheEnd = true
+        f.sites.stop()
+        try await f.wait(.recovery)
+        XCTAssertTrue(f.sites.locked)
+        f.start([block])
+        XCTAssertEqual(f.sites.phase, .recovery)
+        f.sites.recover()
+        try await f.wait(.idle)
+        XCTAssertFalse(f.network.marker)
+        XCTAssertFalse(f.sites.failed)
+    }
+
+    /// Selected applications and sites at the same time, closed in either order.
+    @MainActor func testBothPartsRunTogetherAndCloseSeparately() async throws {
+        for applicationsFirst in [true, false] {
+            let f = SiteFixture(), app = ApplicationFixture()
+            defer { app.cleanup() }
+            f.network.needsService = true
+            let host = try IPv4Address("1.0.0.1").rawValue
+            app.port.asks = [[host]]
+            app.routes = f.routes
+            let split = app.make()
+            try await app.authorize(split)
+            f.start([block])
+            app.begin(split)
+            try await f.wait(.running)
+            try await app.wait(split, .running)
+            try await f.wait { f.network.hosts == [RouteSession.anchor, host] && app.port.granted == [[host]] }
+            XCTAssertEqual(f.network.messages.filter { $0 == "open" }.count, 1)
+            let parts = SplitParts(apps: split, sites: f.sites)
+            XCTAssertTrue(parts.running)
+            if applicationsFirst {
+                split.stop()
+                try await app.wait(split, .idle)
+                XCTAssertFalse(split.failed)
+                XCTAssertTrue(f.network.hosts.isEmpty)
+                XCTAssertEqual(f.network.sites.map(\.shortText), ["8.8.8.0/24"])
+                try await Task.sleep(for: .milliseconds(50))
+                XCTAssertEqual(f.sites.phase, .running)
+                parts.stop()
+                try await f.wait(.idle)
+            } else {
+                f.sites.stop()
+                try await f.wait(.idle)
+                XCTAssertFalse(f.sites.failed)
+                XCTAssertTrue(f.network.sites.isEmpty)
+                XCTAssertEqual(f.network.hosts, [RouteSession.anchor, host])
+                try await Task.sleep(for: .milliseconds(50))
+                XCTAssertEqual(split.phase, .running)
+                parts.stop()
+                try await app.wait(split, .idle)
+            }
+            XCTAssertFalse(parts.locked)
+            XCTAssertFalse(f.network.marker)
+            XCTAssertNil(app.port.owner)
+        }
+    }
+
+    /// Whichever part notices first, both end, and each says why.
+    @MainActor func testAServiceErrorEndsBothParts() async throws {
+        let f = SiteFixture(), app = ApplicationFixture()
+        defer { app.cleanup() }
+        f.network.needsService = true
+        app.routes = f.routes
+        let split = app.make()
+        try await app.authorize(split)
+        f.start([block])
+        app.begin(split)
+        try await f.wait(.running)
+        try await app.wait(split, .running)
+        f.network.updateError = .changed
+        try await f.wait(.idle)
+        try await app.wait(split, .idle)
+        XCTAssertEqual(split.feedback, ApplicationSplit.message(RouteServiceError.changed))
+        XCTAssertEqual(f.sites.feedback, split.feedback)
+        XCTAssertFalse(f.network.marker)
+    }
+}
+#endif

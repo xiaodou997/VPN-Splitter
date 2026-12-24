@@ -7,14 +7,17 @@ import PolicyCore
 @testable import ExternalPreview
 
 @MainActor
-private final class FakeApplicationPort: ApplicationProxyPort {
+final class FakeApplicationPort: ApplicationProxyPort {
     var owner: UUID?
     var failCleanup = false
     var wrongReply = false
     var checks: [Bool] = []
     var pathFailure: ApplicationSplitFailure?
     var trip = false
-    func checkDirectPath(_ path: ApplicationPath, scoped: Bool, handshake: Bool) async throws {
+    /// What the extension asks for with each answer, once.
+    var asks: [[UInt32]] = []
+    private(set) var granted: [[UInt32]] = []
+    func checkDirectPath(_ path: ApplicationPath, scoped: Bool, sites: [IPv4CIDR], handshake: Bool) async throws {
         checks.append(handshake)
         if let pathFailure { throw pathFailure }
     }
@@ -37,6 +40,7 @@ private final class FakeApplicationPort: ApplicationProxyPort {
     func exchange(_ request: ApplicationFlowRequest) async throws -> ApplicationFlowReply {
         calls += 1
         try lease?.accept(request, now: .now)
+        if !request.granted.isEmpty { granted.append(request.granted) }
         var report = ExternalFlowProbeReport()
         report.rulesLoaded = lease?.plan?.applications.count ?? 0
         report.record(transport: .tcp, category: .other, hasSource: true, hasHostname: false, applicationMatched: true)
@@ -48,7 +52,8 @@ private final class FakeApplicationPort: ApplicationProxyPort {
             report.relayFailed = 5
         }
         return .init(request: wrongReply ? .init(session: UUID(), sequence: request.sequence) : request,
-                     report: report, sourceHits: [trip ? 5 : 1], respondingFlows: [0], stoppedForFailures: trip)
+                     report: report, sourceHits: [trip ? 5 : 1], respondingFlows: [0], stoppedForFailures: trip,
+                     requested: asks.isEmpty ? [] : asks.removeFirst())
     }
     func remove(_ id: UUID) async throws {
         guard !failCleanup, owner == id else { throw ApplicationSplitFailure.ownership }
@@ -57,7 +62,7 @@ private final class FakeApplicationPort: ApplicationProxyPort {
     }
 }
 
-private final class FakeChanges: ExternalChangeCounting, @unchecked Sendable {
+final class FakeChanges: ExternalChangeCounting, @unchecked Sendable {
     private let lock = NSLock()
     private var value: UInt64?
     private var log: [Bool] = []
@@ -69,7 +74,7 @@ private final class FakeChanges: ExternalChangeCounting, @unchecked Sendable {
 }
 
 @MainActor
-private final class ApplicationFixture {
+final class ApplicationFixture {
     static let id = "org.example.chat"
     static let rule = ExternalSavedRule(kind: .application, target: "Chat", applicationIdentifier: id)
     static let app = ExternalInstalledApplication(displayName: "Chat", signingIdentifier: id,
@@ -82,39 +87,22 @@ private final class ApplicationFixture {
     }
 
     static func path(_ index: UInt32 = 7) throws -> ApplicationPath {
-        let table = """
-        Routing tables
-
-        Internet:
-        Destination Gateway Flags Netif Expire
-        default 192.168.50.1 UGScg en7
-        0/1 10.20.0.1 UGSc utun42
-        128.0/1 10.20.0.1 UGSc utun42
-        192.168.50 link#7 UCS en7
-
-        """
-        let observation = try ExternalObservation(capturedAtUptime: 7, interfaces: [
-            .init(name: "en7", isUp: true, isTunnelCandidate: false,
-                  addresses: [IPv4Address("192.168.50.9")], linkIndex: index),
-            .init(name: "utun42", isUp: true, isTunnelCandidate: true, addresses: [IPv4Address("10.20.0.2")])
-        ], physicalPaths: [.init(service: "Physical", interface: "en7",
-               gateway: IPv4Address("192.168.50.1"), networks: [IPv4CIDR("192.168.50.0/24")])],
-           routes: ExternalRouteTable.parse(Data(table.utf8)), observedDNSServers: [])
-        return try ApplicationPath(observation, now: 7.1)
+        let network = FakeNetwork()
+        network.index = index
+        return try ApplicationPath(network.observation(), now: 7.1)
     }
 
     let port = FakeApplicationPort()
     let suite = UUID().uuidString
     let document = workspace([rule])
     lazy var defaults = UserDefaults(suiteName: suite)!
-    var index: UInt32 = 7
+    let network = FakeNetwork()
+    var index: UInt32 { get { network.index } set { network.index = newValue } }
+    var captures: Int { network.captures }
     let changes = FakeChanges()
-    var captures = 0
+    lazy var routes = RouteSession(network.environment)
     func make() -> ApplicationSplit {
-        .init(port: port, defaults: defaults, changes: changes, path: { [unowned self] in
-                  self.captures += 1
-                  return try Self.path(self.index)
-              },
+        .init(port: port, defaults: defaults, changes: changes, routes: routes,
               resolve: { try ApplicationReview(selection: $0, installed: [Self.app]) })
     }
     func authorize(_ session: ApplicationSplit) async throws {
@@ -137,13 +125,14 @@ private final class ApplicationFixture {
 }
 
 final class ApplicationSplitTests: XCTestCase {
-    @MainActor func testNoImplicitEnablingOrSilentMixedSelection() async throws {
+    @MainActor func testNoImplicitEnablingAndOnlyApplicationsAreSelected() async throws {
         typealias F = ApplicationFixture
         var off = F.rule
         off.enabled = false
         XCTAssertThrowsError(try ApplicationSelection(F.workspace([off])))
         let mixed = F.workspace([F.rule, .init(target: "192.0.2.1")])
-        XCTAssertThrowsError(try ApplicationSelection(mixed))
+        XCTAssertEqual(try ApplicationSelection(mixed).rules, [F.rule]) // The address belongs to the other part.
+        XCTAssertThrowsError(try ApplicationSelection(F.workspace([.init(target: "192.0.2.1")])))
         XCTAssertThrowsError(try mixed.selected?.routeExecutionRulesText())
         XCTAssertThrowsError(try ApplicationSelection(F.workspace([F.rule,
             .init(kind: .application, target: "Copy", applicationIdentifier: F.id)])))
@@ -357,21 +346,34 @@ final class ApplicationSplitTests: XCTestCase {
         }
     }
 
+    @MainActor func testSamplesInsideTheUsersSitesAreExpectedToLeaveDirectly() throws {
+        let path = try ApplicationFixture.path(), sites = [try IPv4CIDR("223.5.5.0/24")]
+        let lan = try IPv4Address("192.168.50.9").rawValue, vpn = try IPv4Address("10.20.0.2").rawValue
+        try ApplicationDirectPath.verifyRoutes(path, scoped: true, sites: sites) { _, _ in lan }
+        try ApplicationDirectPath.verifyRoutes(path, sites: sites) { $1 == nil && $0 == .lower ? vpn : lan }
+        // Everything else must still use the original VPN.
+        XCTAssertThrowsError(try ApplicationDirectPath.verifyRoutes(path, sites: sites) { _, _ in lan })
+        XCTAssertThrowsError(try ApplicationDirectPath.verifyRoutes(path, sites: sites) { $1 == nil ? vpn : lan })
+    }
+
     @MainActor func testApplicationRouteReadbackRequiresOnlyAcknowledgedScopedHosts() throws {
         let path = try ApplicationFixture.path()
         let address = try IPv4Address("223.5.5.5")
         let row = ExternalRoute(destination: try IPv4CIDR("223.5.5.5/32"),
                                 gateway: path.physical.gateway.description, interface: path.link.name, flags: "UGHS2I")
+        XCTAssertTrue(path.matches(path, hosts: [], sites: []))
         for flags in ["UGHS2I", "UGHS2", "UGHSI", "UGHS2IW"] {
             let next = ExternalRoute(destination: row.destination, gateway: row.gateway, interface: row.interface, flags: flags)
             let snapshot = try ExternalObservation(capturedAtUptime: 7, interfaces: [path.link, path.vpn],
                 physicalPaths: [path.physical], routes: path.routes.union([next]), observedDNSServers: [])
             let actual = try ApplicationPath(snapshot, now: 7.1)
-            XCTAssertEqual(actual.matches(path, granted: [address.rawValue]), flags == "UGHS2I")
-            XCTAssertFalse(actual.matches(path, granted: []))
-            XCTAssertFalse(actual.matches(path, granted: [address.rawValue + 1]))
+            XCTAssertEqual(actual.matches(path, hosts: [address.rawValue], sites: []), flags == "UGHS2I")
+            XCTAssertEqual(actual.matches(path, hosts: [], sites: [row.destination]), flags == "UGHS2")
+            XCTAssertFalse(actual.matches(path, hosts: [], sites: []))
+            XCTAssertFalse(actual.matches(path, hosts: [address.rawValue + 1], sites: []))
+            XCTAssertFalse(actual.matches(path, hosts: [address.rawValue], sites: [row.destination]))
         }
-        XCTAssertFalse(path.matches(path, granted: [address.rawValue]))
+        XCTAssertFalse(path.matches(path, hosts: [address.rawValue], sites: []))
     }
 
     @MainActor func testBlockedRouteAndFailedHandshakeNeverCreateProxy() async throws {

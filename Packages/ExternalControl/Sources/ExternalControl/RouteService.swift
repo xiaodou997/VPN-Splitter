@@ -3,10 +3,30 @@ import Foundation
 
 public enum RouteServiceError: String, Error, Codable, Sendable {
     case permission, notInstalled, registration, unavailable, identity, timedOut, rejected, busy, changed, capacity, cleanup
+    /// The website and address list was not accepted. The session goes on unchanged.
+    case sites
+    /// The running service does not know this app's requests.
+    case outdated
 }
 
+/// One website address or network, /24 to /32.
+public struct RouteBlock: Codable, Hashable, Sendable {
+    public let address: UInt32
+    public let prefix: UInt8
+    public init(address: UInt32, prefix: UInt8) { self.address = address; self.prefix = prefix }
+    var valid: Bool { (24...32).contains(prefix) && address & ~(UInt32.max << (32 - UInt32(prefix))) == 0 }
+}
+
+/// One session per connection (ADR-EX-RULE-03). `open` prepares it without writing a
+/// route. `update` changes what it holds: single hosts of selected applications, and
+/// the complete list of websites and addresses. `leave` gives all hosts back while
+/// the sites stay; `stop` ends everything.
 public struct RouteRequest: Codable, Sendable {
-    public enum Action: String, Codable, Sendable { case hello, begin, update, stop, audit, quiesce }
+    // `open` is new on purpose: a service that is still an older version refuses it
+    // instead of accepting a session whose site list it would ignore.
+    public enum Action: String, Codable, Sendable { case hello, open, update, leave, stop, audit, quiesce }
+    public static let maximumBytes = 4096
+    public static let maximumSites = 64
     public let id: UUID
     public let session: UUID
     public let sequence: UInt64
@@ -14,8 +34,11 @@ public struct RouteRequest: Codable, Sendable {
     public let action: Action
     public let add: [UInt32]
     public let release: [UInt32]
+    /// The complete list. Nil keeps the current one.
+    public let sites: [RouteBlock]?
     public init(_ action: Action, session: UUID, sequence: UInt64, index: UInt32,
-                add: [UInt32] = [], release: [UInt32] = []) {
+                add: [UInt32] = [], release: [UInt32] = [], sites: [RouteBlock]? = nil) {
+        self.sites = sites
         self.id = UUID()
         self.action = action
         self.session = session
@@ -27,7 +50,8 @@ public struct RouteRequest: Codable, Sendable {
     public func validate() throws {
         guard sequence < .max, add.count <= 8, release.count <= 8,
               Set(add).count == add.count, Set(release).count == release.count, Set(add).isDisjoint(with: release),
-              action == .update || (add.isEmpty && release.isEmpty),
+              action == .update || (add.isEmpty && release.isEmpty && sites == nil),
+              sites.map({ $0.count <= Self.maximumSites && Set($0).count == $0.count && $0.allSatisfy(\.valid) }) ?? true,
               index > 0 || [.hello, .audit, .quiesce].contains(action) else { throw RouteServiceError.rejected }
     }
 }
@@ -189,7 +213,8 @@ public enum RouteServiceIdentity {
 
     public init(session: UUID, index: UInt32) { self.session = session; self.index = index }
 
-    public func send(_ action: RouteRequest.Action, add: [UInt32] = [], release: [UInt32] = []) async throws {
+    public func send(_ action: RouteRequest.Action, add: [UInt32] = [], release: [UInt32] = [],
+                     sites: [RouteBlock]? = nil) async throws {
         guard !closed else { throw RouteServiceError.unavailable }
         if connection == nil {
             guard Self.status == .enabled else { throw RouteServiceError.permission }
@@ -205,7 +230,7 @@ public enum RouteServiceIdentity {
             try await exchange(.init(.hello, session: session, sequence: 0, index: index))
             guard channel.effectiveUserIdentifier == 0 else { close(); throw RouteServiceError.identity }
         }
-        try await exchange(.init(action, session: session, sequence: sequence, index: index, add: add, release: release))
+        try await exchange(.init(action, session: session, sequence: sequence, index: index, add: add, release: release, sites: sites))
     }
 
     private func exchange(_ request: RouteRequest) async throws {
@@ -229,8 +254,16 @@ public enum RouteServiceIdentity {
             }
         }
         guard data.count <= 512, let reply = try? JSONDecoder().decode(RouteResponse.self, from: data),
-              reply.id == request.id else { close(); throw RouteServiceError.rejected }
-        if let error = reply.error { close(); throw error }
+              reply.id == request.id else {
+            close()
+            // A service that cannot read the request answers with nothing.
+            throw data.isEmpty && request.action == .open ? RouteServiceError.outdated : .rejected
+        }
+        if let error = reply.error {
+            guard error == .sites else { close(); throw error }
+            sequence += 1
+            throw error
+        }
         sequence += 1
     }
 

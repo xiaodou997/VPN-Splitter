@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-import ast, json, subprocess, sys, unittest
+import ast, json, re, subprocess, sys, unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -241,15 +241,42 @@ class ExternalFlowContracts(unittest.TestCase):
 
     def test_an_updated_app_replaces_the_running_service_before_a_session(self):
         ui = ROOT / 'Packages/ExternalCore/Sources/ExternalPreview'
-        split = (ui / 'ApplicationSplit.swift').read_text()
-        self.assertLess(split.index('useInstalledService()\n                    try Task.checkCancellation()'),
-                        split.index('try await client.begin()'))
-        scope = (ui / 'ApplicationScopeClient.swift').read_text().split('func useInstalledService()')[1].split('static func audit')[0]
-        self.assertLess(scope.index('guard markerAbsent'), scope.index('registerAgainIfUpdated()'))
+        session = (ui / 'RouteSession.swift').read_text()
+        join = session.split('func join(_ part: Part)')[1].split('/// Throws what ended the session')[0]
+        self.assertLess(join.index('environment.markerAbsent()'), join.index('environment.prepare()'))
+        self.assertLess(join.index('environment.prepare()'), join.index('port.open()'))
+        self.assertIn('prepare: { try await RouteServiceClient.registerAgainIfUpdated() }', session)
         client = (ROOT / 'Packages/ExternalControl/Sources/ExternalControl/RouteService.swift').read_text()
         update = client.split('func registerAgainIfUpdated()')[1].split('public static func checkConnection')[0]
         self.assertLess(update.index('unregister()'), update.index('return try register()'))
         self.assertIn('kSecCodeInfoUnique', client)
+
+    def test_sites_and_applications_share_one_bounded_service_session(self):
+        # ADR-EX-RULE-03
+        ui = ROOT / 'Packages/ExternalCore/Sources/ExternalPreview'
+        service = (ROOT / 'Packages/ExternalExecution/Sources/RouteService/RouteServiceMain.swift').read_text()
+        lease = (ROOT / 'Packages/ExternalExecution/Sources/ExternalExecution/ExternalLease.swift').read_text()
+        wire = (ROOT / 'Packages/ExternalControl/Sources/ExternalControl/RouteService.swift').read_text()
+        kernel = (ROOT / 'Packages/ExternalExecution/Sources/CExternalRoute/external_route.c').read_text()
+        # The root service never resolves a name; it only gets addresses and networks.
+        for token in ['getaddrinfo', 'ExternalSystemResolver', 'String(contentsOf', 'Process()']:
+            self.assertNotIn(token, service)
+        self.assertEqual(re.findall(r'public let sites: (.*)', wire), ['[RouteBlock]?'])
+        # Both kinds keep the same limit in every layer.
+        self.assertIn('public static let hostLimit = 48', lease)
+        self.assertIn('public static let siteLimit = 64', lease)
+        self.assertIn('public static let maximumSites = 64', wire)
+        self.assertRegex(kernel, r'ER_SCOPED_LIMIT 48\b')
+        self.assertRegex(kernel, r'ER_SESSION_LIMIT 112\b')
+        self.assertIn('static let hostLimit = 48', (ui / 'RouteSession.swift').read_text())
+        sites = (ROOT / 'Packages/ExternalCore/Sources/ExternalCore/ExternalSites.swift').read_text()
+        self.assertIn('public static let maximumRoutes = 64', sites)
+        # Only one place in the app opens a session, and names stay out of logs and storage.
+        opened = [f.name for f in ui.glob('*.swift') if 'send(.open)' in f.read_text()]
+        self.assertEqual(opened, ['RouteSession.swift'])
+        split = (ui / 'SiteSplit.swift').read_text()
+        for token in ['Logger(', 'print(', 'UserDefaults', 'write(to:', 'URLSession']:
+            self.assertNotIn(token, split + sites)
 
     def test_native_app_rule_comparison_is_in_memory_only(self):
         ui = ROOT / 'Packages/ExternalCore/Sources/ExternalPreview'

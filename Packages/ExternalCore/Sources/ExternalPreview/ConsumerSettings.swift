@@ -26,6 +26,7 @@ struct ExternalSettingsView: View {
     @ObservedObject var profiles: ExternalProfilesModel
     @ObservedObject var connections: ConnectionSelection
     @ObservedObject var split: ApplicationSplit
+    @ObservedObject var sites: SiteSplit
     @Binding var section: ExternalSidebarSection
     @State var tab = ConsumerTab.general
     @AppStorage("automaticVPNDetection") private var automatic = ExternalDetection.defaultOn
@@ -34,7 +35,7 @@ struct ExternalSettingsView: View {
     @State private var scope = false
     private var current: ExternalProfilesModel { connections.selected?.rules ?? profiles }
     private var editingLocked: Bool {
-        split.locked || helper.locksRules || tunnel.locked || connections.locked || profiles.busy || profiles.hasUnsavedChanges
+        split.locked || sites.locked || helper.locksRules || tunnel.locked || connections.locked || profiles.busy || profiles.hasUnsavedChanges
     }
 
     var body: some View {
@@ -70,7 +71,7 @@ struct ExternalSettingsView: View {
                     case .rules:
                         group("当前方案") {
                             row("square.3.layers.3d", current.editor.draft?.name ?? "日常使用",
-                                connections.managed ? "选中的 IP 走 VPN，其他地址直接连接。" : "选中的网站和 IP 直接连接，其他流量跟随原 VPN。") {
+                                connections.managed ? "选中的 IP 走 VPN，其他地址直接连接。" : ApplicationSplit.available ? "选中的应用、网站和 IP 不走 VPN，其他流量跟随原 VPN。" : "选中的网站和 IP 直接连接，其他流量跟随原 VPN。") {
                                 Button("管理") { show(.rules) }
                             }
                         }
@@ -79,7 +80,7 @@ struct ExternalSettingsView: View {
                                 Button("前往规则") { show(.rules) }
                             }
                         }
-                        SplitNotice(text: ApplicationSplit.available && !connections.managed ? "仅直连组尝试直连，原网络组只统计命中。网站与 IP 规则须先停用。" : "应用目前只能保存，暂时不能按应用分流。")
+                        SplitNotice(text: ApplicationSplit.available && !connections.managed ? "应用、网站和 IP 可以一起开启，也可以只开一种。域名关键字暂时不能执行。" : "应用目前只能保存，暂时不能按应用分流。")
                     case .network:
                         security
                     case .about:

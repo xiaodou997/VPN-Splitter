@@ -8,6 +8,7 @@ import ExternalControl
 import ExternalCore
 import ExternalExecution
 import CExternalRoute
+import PolicyCore
 
 private func consoleUser(_ uid: uid_t) -> Bool {
     var current: uid_t = 0
@@ -44,24 +45,23 @@ private actor RouteOwner {
                     let journal = try ExternalLeaseFileJournal.scopeTrialHost()
                     let routes = try journal.auditCandidates()
                     if !routes.isEmpty {
-                        guard message.action == .audit, routes.allSatisfy({ $0.destination.prefixLength == 32 }) else {
+                        guard message.action == .audit, routes.allSatisfy({ (24...32).contains($0.destination.prefixLength) }) else {
                             throw RouteServiceError.cleanup
                         }
                         try journal.clearAuditedAbsence(routes: routes, observation: ExternalSystemSnapshotReader().capture(),
                                                         uptime: ProcessInfo.processInfo.systemUptime)
                     }
                     stopped = true
-                case .begin:
+                case .open:
                     guard expected == 1, lease == nil else { throw RouteServiceError.rejected }
                     let journal = try ExternalLeaseFileJournal.scopeTrialHost()
                     guard try journal.auditCandidates().isEmpty else { throw RouteServiceError.cleanup }
                     changes.start()
                     let observation = try ExternalSystemSnapshotReader().capture()
-                    let plan = try ExternalLeasePlan.applicationSession(observation: observation,
-                        uptime: ProcessInfo.processInfo.systemUptime, clock: er_continuous_seconds(), managed: true)
+                    let plan = try ExternalLeasePlan.session(observation: observation,
+                        uptime: ProcessInfo.processInfo.systemUptime, clock: er_continuous_seconds())
                     let topology = plan.preview.topology
-                    guard observation.interfaces.first(where: { $0.name == topology.physical.interface })?.linkIndex == index,
-                          ExternalIPv4PathProbe.source(.upper, index) == .unreachable else {
+                    guard observation.interfaces.first(where: { $0.name == topology.physical.interface })?.linkIndex == index else {
                         throw RouteServiceError.changed
                     }
                     let driver = try NativeExternalRouteDriver(applicationTunnel: topology.tunnelInterface)
@@ -69,13 +69,17 @@ private actor RouteOwner {
                         now: { er_continuous_seconds() }, cancelled: { peer.cancellation.isCancelled || !consoleUser(peer.uid) })
                     lease = transaction
                     transaction.start(consent: true)
-                    try transaction.confirmApplicationPaths()
+                    guard transaction.state == .active else { throw transaction.failure ?? .invalidState }
                 case .update:
                     guard let lease, lease.state == .active else { throw RouteServiceError.changed }
-                    if !message.release.isEmpty || !message.add.isEmpty {
-                        try lease.updateHosts(release: message.release, add: message.add)
-                        try lease.confirmApplicationPaths()
-                    }
+                    let sites = try message.sites.map { list in
+                        try Set(list.map { try IPv4CIDR(address: IPv4Address(rawValue: $0.address), prefixLength: Int($0.prefix)) })
+                    } ?? lease.sites
+                    guard lease.hosts.isSuperset(of: message.release) else { throw RouteServiceError.rejected }
+                    try hold(lease, hosts: lease.hosts.subtracting(message.release).union(message.add), sites: sites)
+                case .leave:
+                    guard let lease, lease.state == .active else { throw RouteServiceError.changed }
+                    try hold(lease, hosts: [], sites: lease.sites)
                 case .stop:
                     guard lease != nil else { throw RouteServiceError.rejected }
                     guard stop() else { throw RouteServiceError.cleanup }
@@ -84,6 +88,11 @@ private actor RouteOwner {
             expected += 1
             deadline = .now + .seconds(10)
             return .init(message.id)
+        } catch ExternalLeaseFailure.siteRejected where lease?.state == .active {
+            // Refused before the first change: the session and its other rows stay.
+            expected += 1
+            deadline = .now + .seconds(10)
+            return .init(message.id, error: .sites)
         } catch {
             report(message.action.rawValue, error)
             let reason: RouteServiceError
@@ -98,6 +107,16 @@ private actor RouteOwner {
             } else { reason = .changed }
             return .init(message.id, error: reason)
         }
+    }
+
+    private func hold(_ lease: ExternalLeaseTransaction, hosts: Set<UInt32>, sites: Set<IPv4CIDR>) throws {
+        guard hosts != lease.hosts || sites != lease.sites else { return }
+        // Interface-scoped hosts are only for a system that refuses bound connections.
+        if lease.hosts.isEmpty, !hosts.isEmpty, !ExternalIPv4PathProbe.needsScopedHosts(index, sites: sites) {
+            throw RouteServiceError.changed
+        }
+        try lease.hold(hosts: hosts, sites: sites)
+        try lease.confirmPaths()
     }
 
     func tick(_ peer: ExternalControlPeer) -> Bool {
@@ -146,7 +165,7 @@ private final class RouteEndpoint: NSObject, ExternalHelperXPC, @unchecked Senda
     init(uid: uid_t) { peer = ExternalControlPeer(uid: uid) }
 
     func request(_ data: Data, reply: @escaping @Sendable (Data) -> Void) {
-        guard data.count <= 1024, let message = try? JSONDecoder().decode(RouteRequest.self, from: data),
+        guard data.count <= RouteRequest.maximumBytes, let message = try? JSONDecoder().decode(RouteRequest.self, from: data),
               lock.withLock({ if active { return false }; active = true; return true }) else {
             peer.cancellation.cancel()
             reply(Data())

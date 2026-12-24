@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #if os(macOS)
 import SwiftUI
+import PolicyCore
 import ExternalCore
 import AppCore
 import ProviderConfiguration
@@ -64,7 +65,7 @@ struct ExternalProfilesPanel: View {
                 }
                 Group {
                     if appTrial {
-                        Text("开启应用开关后，可将它分配到直连组或原网络组。仅限新建 IPv4 连接。")
+                        Text("开启后，打开的应用、网站和 IP \(Text("不走 VPN").foregroundStyle(SplitStyle.tint).bold())，其他流量继续走原 VPN。")
                     } else if managed {
                         Text("开启后，选中的 IP \(Text("走 VPN").foregroundStyle(SplitStyle.tint).bold())，其他地址直接连接。")
                     } else {
@@ -94,8 +95,8 @@ struct ExternalProfilesPanel: View {
                 }
             }
             if appTrial {
-                if draft?.enabledRules.contains(where: { $0.kind != .application }) == true {
-                    SplitNotice(text: "请先停用网站、IP 和关键字规则，或新建一套应用方案。", warning: true)
+                if draft?.enabledRules.contains(where: { $0.kind == .domainKeyword }) == true {
+                    SplitNotice(text: "域名关键字无法对应到固定地址，不能执行。请先停用，或改填完整域名。", warning: true)
                 } else if applications && !locked && !all.isEmpty {
                     HStack {
                         Text("可分组、筛选组件或交换两组。").foregroundStyle(SplitStyle.muted)
@@ -103,8 +104,8 @@ struct ExternalProfilesPanel: View {
                         Button("分组与组件…") { reviewingComponents = true }
                             .disabled(disabled || profiles.hasUnsavedChanges || draft?.enabledRules.isEmpty != false)
                     }
-                } else if !locked && !applications {
-                    SplitNotice(text: "此构建仅验证应用分流。这里可以编辑地址规则。")
+                } else if !locked && !applications && !all.isEmpty {
+                    Text("对所有应用生效。同一 IP 上的其他网站也会直连，子域名要单独添加。").foregroundStyle(SplitStyle.muted)
                 }
             } else if applications && !managed && !all.isEmpty && !locked {
                 HStack {
@@ -161,10 +162,11 @@ struct ExternalProfilesPanel: View {
         .onChange(of: profiles.editor.draft?.id) { clearSearch(); error = nil }
         .onReceive(NotificationCenter.default.publisher(for: .splitFocusTarget)) { _ in
             guard !disabled, sheet == nil else { return }
-            applications = appTrial; clearSearch()
+            if !appTrial { applications = false }
+            clearSearch()
             if appTrial {
-                if all.isEmpty && !profiles.hasUnsavedChanges { sheet = .application(nil) }
-                else { error = "请打开要分组的应用开关，再点击「开启应用分流」。" }
+                if draft?.rules.isEmpty != false && !profiles.hasUnsavedChanges { startAdding() }
+                else { error = "请至少打开一个应用、网站或 IP 的开关，再点击「开启分流」。" }
                 return
             }
             if !profiles.hasUnsavedChanges {
@@ -290,7 +292,7 @@ struct ExternalProfilesPanel: View {
         let type = switch rule.kind {
         case .ipCIDR: rule.target.hasSuffix("/32") ? "IP 地址" : "IP 网段"
         case .domain: "网站"
-        case .domainSuffix: "域名后缀 · 仅根域"
+        case .domainSuffix: "域名后缀 · 仅域名本身"
         case .domainKeyword: "域名关键字 · 仅实验"
         case .application: rule.applicationIdentifier == nil ? "尚未绑定应用" : ""
         }
@@ -355,7 +357,15 @@ struct ExternalProfilesPanel: View {
     }
 
     private func checkRange(_ targets: [String]) throws {
-        guard managed, !targets.isEmpty else { return }
+        guard managed else {
+            for target in targets {
+                if let block = try? IPv4CIDR(target), block.prefixLength < ExternalSites.widestPrefix {
+                    throw ExternalSites.Problem.tooWide(target)
+                }
+            }
+            return
+        }
+        guard !targets.isEmpty else { return }
         guard let metadata else { throw ExternalProfileError.wireGuardRules }
         _ = try ManagedWireGuardInput.reviewDraft(metadata, targets: targets.joined(separator: "\n"))
     }
@@ -363,7 +373,7 @@ struct ExternalProfilesPanel: View {
         draft?.rules.contains { $0.id != excluding && $0.kind == rule.kind && $0.target == rule.target } ?? false
     }
     private func describe(_ error: any Error) -> String {
-        (error as? ManagedWireGuardInputError)?.consumerMessage ?? (error as? RuleInputError)?.message ?? (error as? ExternalProfileError)?.message ?? "文件处理失败，原方案未更改。"
+        (error as? ExternalSites.Problem)?.message ?? (error as? ManagedWireGuardInputError)?.consumerMessage ?? (error as? RuleInputError)?.message ?? (error as? ExternalProfileError)?.message ?? "文件处理失败，原方案未更改。"
     }
     private func transfer(importing: Bool) {
         guard !transferring else { return }
@@ -438,11 +448,13 @@ struct ExternalProfilesPanel: View {
                         Text(rule.kind.displayName).foregroundStyle(.secondary)
                         Text(rule.target).lineLimit(1).truncationMode(.middle)
                         Spacer()
-                        Text(!rule.enabled ? "停用" : managed ? "走 VPN" : (appTrial ? rule.kind == .application : rule.kind.routeResolvable) ? "直连" : "不支持")
+                        Text(!rule.enabled ? "停用" : managed ? "走 VPN" : (rule.kind.routeResolvable || appTrial && rule.kind == .application) ? "直连" : "不支持")
                     }
                 }.frame(height: 210)
                 if appTrial {
-                    Text("仅支持已绑定的应用，其他启用项会阻止启动。")
+                    if incoming.enabledRules.contains(where: { $0.kind == .domainKeyword }) {
+                        SplitNotice(text: "包含域名关键字规则。导入后需停用它们才能开启。", warning: true)
+                    }
                 } else if incoming.hasEnabledRouteUnsupportedRules {
                     SplitNotice(text: "包含暂不支持的应用或域名关键字规则。导入后需停用这些规则才能开启。", warning: true)
                 }
@@ -490,7 +502,7 @@ private struct RuleEditorSheet: View {
                     Divider()
                     SplitFact(title: "保存到", value: profile)
                 }
-                SplitNotice(text: detail == "走 VPN" ? "只可添加配置允许的 IPv4 地址或网段。" : "网站只匹配填写的域名。共用同一 IP 的网站也可能直连。")
+                SplitNotice(text: detail == "走 VPN" ? "只可添加配置允许的 IPv4 地址或网段。" : "只处理填写的域名，子域名（如 www）要单独添加。同一 IP 上的其他网站也会直连。")
             }
             if let error { SplitNotice(text: error, warning: true) }
             HStack {
@@ -498,7 +510,7 @@ private struct RuleEditorSheet: View {
                 Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
                 Button("保存") {
                     do { try commit(text); dismiss() }
-                    catch { self.error = (error as? ManagedWireGuardInputError)?.consumerMessage ?? (error as? RuleInputError)?.message ?? (error as? ExternalProfileError)?.message ?? "无法保存" }
+                    catch { self.error = (error as? ExternalSites.Problem)?.message ?? (error as? ManagedWireGuardInputError)?.consumerMessage ?? (error as? RuleInputError)?.message ?? (error as? ExternalProfileError)?.message ?? "无法保存" }
                 }.buttonStyle(SplitPrimaryStyle()).keyboardShortcut(.defaultAction).disabled(text.isEmpty)
             }
         }.frame(width: 410).padding(24).onAppear { text = initial }

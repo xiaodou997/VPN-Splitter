@@ -2,13 +2,15 @@
 #if os(macOS)
 import ExternalCore
 import Foundation
+import PolicyCore
 
 /// No resolver or payload. UDP connect only asks the kernel to select a source.
 /// The TCP handshake is exclusive to an explicitly confirmed application start.
 enum ApplicationDirectPath {
-    static let samples = ExternalIPv4PathProbe.Sample.allCases
+    typealias Sample = ExternalIPv4PathProbe.Sample
+    static let samples = Sample.allCases
 
-    static func verifyRoutes(_ path: ApplicationPath, scoped: Bool = false,
+    static func verifyRoutes(_ path: ApplicationPath, scoped: Bool = false, sites: [IPv4CIDR] = [],
                              lookup: (ExternalIPv4PathProbe.Sample, UInt32?) -> UInt32? = { ExternalIPv4PathProbe.source($0, $1).address }) throws {
         guard let index = path.link.linkIndex, index > 0 else { throw ApplicationSplitFailure.network }
         let physical = Set(path.link.addresses.map(\.rawValue))
@@ -16,8 +18,11 @@ enum ApplicationDirectPath {
         guard !physical.isEmpty, !tunnel.isEmpty, physical.isDisjoint(with: tunnel) else {
             throw ApplicationSplitFailure.network
         }
+        // A sample inside the user's own sites leaves directly on purpose. It still
+        // shows the bound path, but nothing about where other connections go.
+        let original = Set(ExternalIPv4PathProbe.samples(outside: sites))
         for host in scoped ? [.upper] : samples {
-            guard let normal = lookup(host, nil), tunnel.contains(normal) else {
+            guard let normal = lookup(host, nil), (original.contains(host) ? tunnel : physical).contains(normal) else {
                 throw ApplicationSplitFailure.originalRoute
             }
             guard let bound = lookup(host, index), physical.contains(bound) else {
