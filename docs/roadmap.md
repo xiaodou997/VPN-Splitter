@@ -2,6 +2,8 @@
 
 ## 当前交付与下一步
 
+2026-12-24 · S4-04 P3 [EX-RULE-03 正式版的网站与 IP 分流](evidence/ex-rule-03-sites.md)，决策见 [ADR-EX-RULE-03](adr/ADR-EX-RULE-03-sites-in-the-service-session.md)。网站、IP 和应用可以一起开启、分别关闭。代码在独立分支上，基于 EX-INT-18，尚未合入 main。Swift 代码没有编译过，真机未执行。
+
 2026-12-24 · S4-04 P3 [EX-INT-18 更新应用后换用新的后台服务](adr/ADR-EX-INT-18-service-after-update.md)，并修正原生路由读取过严和停止原因不可见。在独立分支上，尚未合入 main，未在 macOS 编译。
 
 2026-12-24 · S4-04 P3 [EX-FLOW-15 停止前先确认直连路径](evidence/ex-flow-15-idle-path-check.md)。安静时段的连续失败先经同一地址确认直连，不通才停止分流。已合入 main，真机功能待验。源码和 Linux 离线测试完成，macOS 编译与真机未执行。
