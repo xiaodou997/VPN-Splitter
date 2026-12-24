@@ -123,7 +123,7 @@ struct ExternalRootView: View {
         .frame(minWidth: 832, minHeight: 570)
         .background(SplitStyle.paper).tint(SplitStyle.tint)
         .sheet(isPresented: $importing) {
-            ExternalConnections(model: model, connections: connections, locked: switchLocked,
+            ExternalConnections(detected: model.detectionTitle, connections: connections, locked: switchLocked,
                                 trial: tunnel.trial, importOnly: true) {
                 preferences.welcomed = true
                 importing = false
@@ -418,7 +418,7 @@ struct ExternalRootView: View {
                     .disabled(tunnel.locked || connections.busy)
             }
         case .connections:
-            ExternalConnections(model: model, connections: connections, locked: switchLocked, trial: tunnel.trial) { selection = .rules }
+            ExternalConnections(detected: model.detectionTitle, connections: connections, locked: switchLocked, trial: tunnel.trial) { selection = .rules }
         case .diagnostics:
             diagnostics
         case .recovery:

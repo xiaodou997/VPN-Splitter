@@ -79,7 +79,6 @@ final class ExternalModel: ObservableObject {
     }
 }
 
-@main
 struct ExternalPreviewApp: App {
     @NSApplicationDelegateAdaptor(ExternalTerminationDelegate.self) private var delegate
     @StateObject private var split: ApplicationSplit
@@ -258,7 +257,7 @@ struct ExternalPreviewApp: App {
 /// origin, unreadable AX tree). Wake resets any window that shrank below a usable
 /// size or landed outside every visible screen back to the default frame.
 @MainActor
-private func healDegeneratedWindows() {
+func healDegeneratedWindows() {
     let fallback = NSRect(x: 100, y: 100, width: 1080, height: 720)
     for window in NSApplication.shared.windows {
         let frame = window.frame

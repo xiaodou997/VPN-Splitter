@@ -1,0 +1,149 @@
+// SPDX-License-Identifier: MIT
+#if os(macOS)
+import XCTest
+import AppCore
+import ExternalCore
+@testable import ExternalPreview
+
+@MainActor private final class House {
+    let base = ApplicationFixture()
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("split-product-" + UUID().uuidString)
+    let lists: ExternalProfilesModel
+    let product: SplitProduct
+
+    init() {
+        lists = ExternalProfilesModel(store: ExternalProfileStore(directory: root))
+        let split = base.make(), profiles = lists
+        let sites = SiteSplit(routes: base.routes, changes: nil, pace: .milliseconds(5), clock: { 0 }, resolve: { _ in [] })
+        let pace = SplitSwitch.Pace(retries: [.milliseconds(20)], settle: .milliseconds(1), look: .milliseconds(50),
+                                    approval: .milliseconds(5), approvalLimit: .milliseconds(200))
+        let power = SplitSwitch(split: split, sites: sites, pace: pace, workspace: { try await profiles.confirmedWorkspace() }, watch: { _ in })
+        profiles.onSaved = { [weak power] in power?.listSaved() }
+        struct Closed: Error {}
+        let tunnel = WireGuardConnection(enabled: false, files: nil, openPort: { throw Closed() }, otherVPN: { false },
+                                         allowExtension: { _ in }, defaults: base.defaults)
+        product = SplitProduct(split: split, sites: sites, power: power, wireGuard: tunnel,
+            connections: ConnectionSelection(drafts: ConnectionDrafts(directory: root.appendingPathComponent("drafts")), defaults: base.defaults),
+            external: profiles)
+    }
+    func cleanup() { base.cleanup(); try? FileManager.default.removeItem(at: root) }
+    func until(_ line: UInt = #line, _ done: () -> Bool) async throws {
+        for _ in 0..<800 where !done() { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertTrue(done(), product.summary.title, line: line)
+    }
+    func saved(_ line: UInt = #line) async throws { try await until(line) { !lists.busy && lists.editor.loaded } }
+}
+
+final class SplitProductTests: XCTestCase {
+    /// First use to a running split, an edit while it runs, and leaving.
+    @MainActor func testFromAnEmptyListToARunningSplit() async throws {
+        let house = House(); defer { house.cleanup() }
+        let product = house.product
+        try await house.saved()
+        XCTAssertTrue(product.isNew); XCTAssertEqual(product.summary.press, .none); XCTAssertFalse(product.managed)
+        try product.editor.add([ApplicationFixture.app])
+        try await house.saved()
+        XCTAssertTrue(product.rules[0].enabled); XCTAssertFalse(product.isNew)
+        XCTAssertEqual(product.summary, .init(title: "未开启", detail: "开启后，1 个应用不走 VPN。", press: .turnOn))
+        product.press(); XCTAssertTrue(product.summary.isOn); XCTAssertFalse(product.switchable)
+        try await house.until { product.power.state == .on }
+        XCTAssertEqual(product.summary.tone, .on); XCTAssertNil(product.notice); XCTAssertTrue(product.editable)
+        XCTAssertEqual(product.status(product.rules[0]).tone, .quiet) // Connected, not yet answered.
+
+        try product.editor.add("9.9.9.9\n9.9.9.9")
+        try await house.until { product.sites.phase == .running && product.power.state == .on }
+        XCTAssertEqual(product.rules.count, 2)
+        XCTAssertEqual(product.summary.detail, "1 个应用、1 个 IP 或网站不走 VPN。")
+        XCTAssertEqual(product.status(product.rules[1]), .init(text: "正在直接连接", tone: .good))
+        XCTAssertEqual(house.base.port.starts, 1) // The application went on meanwhile.
+
+        var asked = 0, left = false
+        XCTAssertFalse(product.mayQuit(ask: { asked += 1; return false }, go: { left = true }))
+        XCTAssertEqual(product.power.state, .on)
+        XCTAssertFalse(product.mayQuit(ask: { asked += 1; return true }, go: { left = true }))
+        XCTAssertFalse(product.mayQuit(ask: { asked += 1; return true }, go: {})) // Still cleaning up.
+        try await house.until { left }
+        XCTAssertEqual(asked, 2); XCTAssertFalse(house.base.network.marker); XCTAssertNil(house.base.port.owner)
+        XCTAssertTrue(product.mayQuit(ask: { false }, go: {}))
+    }
+
+    @MainActor func testAReasonIsShownWithWhatHelpsAndAClosedAppLeavesAtOnce() async throws {
+        let house = House(); defer { house.cleanup() }
+        let product = house.product
+        try await house.saved()
+        try product.editor.add([ApplicationFixture.app]); try await house.saved()
+        house.base.port.onActivate = { throw ApplicationSplitFailure.restricted }
+        product.press()
+        try await house.until { product.power.state == .off }
+        XCTAssertEqual(product.notice, .init(text: ApplicationSplitFailure.restricted.message, action: .permissions))
+        XCTAssertEqual(product.summary.press, .turnOn)
+        product.dismissNotice(); XCTAssertNil(product.notice)
+        XCTAssertTrue(product.mayQuit(ask: { XCTFail(); return false }, go: {}))
+    }
+
+    @MainActor func testListActionsKeepTheListWhenTheInputIsWrong() async throws {
+        let house = House(); defer { house.cleanup() }
+        try await house.saved()
+        let editor = house.product.editor
+        XCTAssertThrowsError(try editor.add("8.0.0.0/8"))
+        XCTAssertThrowsError(try editor.add("not a name"))
+        XCTAssertTrue(house.lists.editor.workspace.profiles.isEmpty)
+        try editor.add("example.com\n9.9.9.9\nexample.com"); try await house.saved()
+        XCTAssertEqual(house.product.rules.map(\.target), ["example.com", "9.9.9.9/32"])
+        XCTAssertThrowsError(try editor.add("example.com")) { XCTAssertEqual($0 as? RuleInputError, .duplicate) }
+        let site = house.product.rules[0]
+        XCTAssertThrowsError(try editor.edit(site, "9.9.9.9"))
+        try editor.edit(site, "www.example.com"); try await house.saved()
+        XCTAssertEqual(house.product.rules[0].target, "www.example.com"); XCTAssertEqual(house.product.rules[0].id, site.id)
+        try editor.enable(house.product.rules[0], false); try await house.saved()
+        try editor.enable(house.product.rules[1], false); try await house.saved()
+        XCTAssertEqual(house.product.summary.press, .none)
+        XCTAssertEqual(house.product.summary.detail, "清单里的项目都关着，请至少打开一个。")
+        editor.remove(house.product.rules[0]); try await house.saved()
+        XCTAssertEqual(house.product.rules.count, 1)
+        // What was saved is what the next start of the app reads.
+        let again = ExternalProfilesModel(store: ExternalProfileStore(directory: house.root))
+        for _ in 0..<400 where again.busy { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertEqual(again.editor.draft?.rules, house.product.rules)
+    }
+
+    func testEveryStateHasWordsAndOnlySafePresses() {
+        let some = SplitCounts(applications: 2, targets: 1, total: 4)
+        let states: [SplitSwitch.State] = [.off, .asking, .opening, .on, .paused(.sleep), .paused(.vpn), .paused(.network),
+                                           .paused(.applying), .closing, .recovery]
+        for state in states {
+            let summary = SplitSummary.external(state, some)
+            XCTAssertFalse(summary.title.isEmpty || summary.detail.isEmpty)
+            let press: SplitSummary.Press = switch state { case .off: .turnOn; case .closing, .recovery: .none; default: .turnOff }
+            XCTAssertEqual(summary.press, press); XCTAssertEqual(summary.recovers, state == .recovery)
+        }
+        XCTAssertEqual(SplitSummary.external(.off, some, ready: false).press, .none)
+        for phase in [WireGuardConnection.Phase.idle, .preparing, .authorizing, .connecting, .connected, .waiting, .stopping] {
+            for mode in SplitRuleMode.connection {
+                let summary = SplitSummary.wireGuard(phase, mode, some, answered: true, unanswered: false, ready: true)
+                XCTAssertEqual(summary.press, phase == .idle ? .turnOn : phase == .stopping ? .none : .turnOff)
+                XCTAssertFalse(summary.title.isEmpty || summary.detail.isEmpty)
+            }
+        }
+        XCTAssertEqual(SplitSummary.wireGuard(.connected, .wireGuard, some, answered: false, unanswered: true, ready: true).tone, .attention)
+        XCTAssertEqual(SplitSummary.wireGuard(.idle, .wireGuardApplications, .init(), answered: false, unanswered: false, ready: false).title,
+                       "先添加要走 VPN 的应用")
+    }
+
+    @MainActor func testRowsSayWhatHappensToThem() throws {
+        typealias Live = RuleRowStatus.Live
+        let app = ApplicationFixture.rule
+        let name = ExternalSavedRule(kind: .domain, target: "example.com"), word = ExternalSavedRule(kind: .domainKeyword, target: "video")
+        XCTAssertEqual(RuleRowStatus.external(app, Live()), .init())
+        XCTAssertEqual(RuleRowStatus.external(app, Live(state: .on)).tone, .attention) // The other half runs alone.
+        XCTAssertEqual(RuleRowStatus.external(app, Live(state: .on, running: true, connections: 3)).tone, .quiet)
+        XCTAssertEqual(RuleRowStatus.external(app, Live(state: .on, running: true, connections: 3, answers: 1)).tone, .good)
+        XCTAssertTrue(RuleRowStatus.external(app, Live(state: .on, running: true, followsVPN: true)).text.contains("原 VPN"))
+        XCTAssertEqual(RuleRowStatus.external(name, Live(state: .on, running: true, addresses: 0)).tone, .attention)
+        XCTAssertEqual(RuleRowStatus.external(word, Live()).tone, .attention)
+        XCTAssertEqual(RuleRowStatus.wireGuard(app, .wireGuard, connected: true).tone, .quiet) // A list of addresses.
+        XCTAssertEqual(RuleRowStatus.wireGuard(app, .wireGuardApplications, connected: true), .init(text: "走 VPN", tone: .good))
+        XCTAssertFalse(SplitHelp.answers(.external).isEmpty)
+    }
+}
+#endif

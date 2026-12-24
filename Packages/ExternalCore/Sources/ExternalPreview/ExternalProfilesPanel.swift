@@ -510,7 +510,7 @@ struct ExternalProfilesPanel: View {
     }
 }
 
-private struct RuleEditorSheet: View {
+struct RuleEditorSheet: View {
     let title: String
     let hint: String
     var initial = ""
@@ -538,8 +538,8 @@ private struct RuleEditorSheet: View {
                     Divider()
                     SplitFact(title: "保存到", value: profile)
                 }
-                SplitNotice(text: note)
             }
+            if !note.isEmpty { SplitNotice(text: note) }
             if let error { SplitNotice(text: error, warning: true) }
             HStack {
                 Spacer()

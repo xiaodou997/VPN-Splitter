@@ -17,6 +17,8 @@ import PolicyCore
     var refusesSites = false
     var keepsRowsAtTheEnd = false
     var foreign: Set<ExternalRoute> = []
+    /// The original VPN is connected.
+    var vpn = true
     private(set) var messages: [String] = []
     private(set) var hosts: Set<UInt32> = []
     private(set) var sites: [IPv4CIDR] = []
@@ -30,8 +32,7 @@ import PolicyCore
         Internet:
         Destination Gateway Flags Netif Expire
         default 192.168.50.1 UGScg en7
-        0/1 10.20.0.1 UGSc utun42
-        128.0/1 10.20.0.1 UGSc utun42
+        \(vpn ? "0/1 10.20.0.1 UGSc utun42\n128.0/1 10.20.0.1 UGSc utun42" : "169.254 link#7 UCS en7")
         192.168.50 link#7 UCS en7
 
         """
@@ -44,7 +45,7 @@ import PolicyCore
         return try ExternalObservation(capturedAtUptime: 7, interfaces: [
             .init(name: "en7", isUp: true, isTunnelCandidate: false,
                   addresses: [IPv4Address("192.168.50.9")], linkIndex: index),
-            .init(name: "utun42", isUp: true, isTunnelCandidate: true, addresses: [IPv4Address("10.20.0.2")])
+            .init(name: "utun42", isUp: vpn, isTunnelCandidate: true, addresses: [IPv4Address("10.20.0.2")])
         ], physicalPaths: [.init(service: "Physical", interface: "en7",
                gateway: IPv4Address("192.168.50.1"), networks: [IPv4CIDR("192.168.50.0/24")])],
            routes: ExternalRouteTable.parse(Data(table.utf8)).union(own).union(foreign), observedDNSServers: [])
@@ -236,7 +237,7 @@ final class RouteSessionTests: XCTestCase {
     init(_ workspace: ExternalProfileWorkspace) { self.workspace = workspace }
 }
 
-private final class FakeResolver: @unchecked Sendable {
+final class FakeResolver: @unchecked Sendable {
     private let lock = NSLock()
     private var table: [String: [String]] = [:]
     private var log: [String] = []

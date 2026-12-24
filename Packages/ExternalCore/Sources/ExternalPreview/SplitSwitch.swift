@@ -1,0 +1,422 @@
+// SPDX-License-Identifier: MIT
+#if os(macOS)
+import AppKit
+import Combine
+import ExternalControl
+import ExternalCore
+
+/// Something happened. One task waits for it; a call without a waiter is remembered.
+@MainActor
+final class SplitSignal {
+    private var waiter: CheckedContinuation<Void, Never>?
+    private var pending = false
+
+    func poke() {
+        guard let waiter else { pending = true; return }
+        self.waiter = nil
+        waiter.resume()
+    }
+    /// Can return early. Callers look at the state again, never at the reason.
+    func wait(_ limit: Duration? = nil) async {
+        guard !pending else { pending = false; return }
+        let timer = limit.map { limit in
+            Task {
+                do { try await Task.sleep(for: limit) } catch { return }
+                poke()
+            }
+        }
+        await withCheckedContinuation { waiter = $0 }
+        timer?.cancel()
+    }
+}
+
+/// The one switch for everything that should not use an existing VPN: applications,
+/// websites and addresses of one saved list (ADR-EX-UI-02).
+///
+/// Turning it on is the user's consent for that list. While it stays on, sleep, another
+/// network or a reconnected VPN only pause it: each new start repeats every check of the
+/// first one, signatures included, and nothing is asked again. It turns itself off, with
+/// a reason, when the list cannot run or keeps failing.
+@MainActor
+final class SplitSwitch: ObservableObject {
+    enum State: Equatable { case off, asking, opening, on, paused(Pause), closing, recovery }
+    enum Pause: Equatable { case sleep, vpn, network, applying }
+    struct Problem: Equatable {
+        enum Remedy: Equatable { case permissions, advanced }
+        let text: String
+        var remedy: Remedy?
+    }
+    struct Pace {
+        /// Between failed starts on a network that looked fine. After the last one it gives up.
+        var retries: [Duration] = [.seconds(2), .seconds(5), .seconds(15), .seconds(30), .seconds(60)]
+        /// A run this long proves that the network was fine.
+        var proven: Duration = .seconds(30)
+        /// A VPN writes its routes one after another.
+        var settle: Duration = .milliseconds(1500)
+        /// Not every VPN announces itself to the system.
+        var look: Duration = .seconds(30)
+        var approval: Duration = .seconds(2)
+        var approvalLimit: Duration = .seconds(600)
+    }
+
+    @Published private var stage = State.off
+    @Published private(set) var problem: Problem?
+    var state: State { parts.recovery ? .recovery : stage == .off && parts.stopping ? .closing : stage }
+    var isOn: Bool { wanted }
+    var parts: SplitParts { .init(apps: split, sites: sites) }
+
+    let split: ApplicationSplit
+    let sites: SiteSplit
+    private let workspace: @MainActor () async throws -> ExternalProfileWorkspace
+    private let watch: (_ changed: (@MainActor () -> Void)?) -> Void
+    private let pace: Pace
+    private let signal = SplitSignal()
+    private var subscriptions: [AnyCancellable] = []
+    private var wanted = false
+    private var asleep = false
+    private var edited = false
+    private var moved = false
+    private var ranBefore = false
+    /// Other components were chosen for the same applications.
+    private var renewed = false
+    /// What the system already allowed while it was on.
+    private var allowedApps = false, allowedService = false
+    private var job: Task<Void, Never>?
+    private var whenOff: (() -> Void)?
+
+    /// `workspace` is the saved list as it is on disk. `watch` reports network changes
+    /// until it is called with nil.
+    init(split: ApplicationSplit, sites: SiteSplit, pace: Pace = .init(),
+         workspace: @escaping @MainActor () async throws -> ExternalProfileWorkspace,
+         watch: @escaping (_ changed: (@MainActor () -> Void)?) -> Void) {
+        self.split = split; self.sites = sites; self.pace = pace
+        self.workspace = workspace; self.watch = watch
+        split.onChange = { [weak self] in self?.partChanged() }
+        sites.onChange = { [weak self] in self?.partChanged() }
+    }
+
+    convenience init(split: ApplicationSplit, sites: SiteSplit, profiles: ExternalProfilesModel) {
+        let events = ExternalNetworkEvents()
+        var observer: AnyCancellable?
+        self.init(split: split, sites: sites, workspace: { try await profiles.confirmedWorkspace() }, watch: { changed in
+            observer = nil
+            guard let changed else { events.stop(); return }
+            observer = NotificationCenter.default.publisher(for: .splitNetworkChanged).sink { _ in
+                Task { @MainActor in changed() }
+            }
+            events.subscribe()
+        })
+        profiles.onSaved = { [weak self] in self?.listSaved() }
+        guard ApplicationSplit.available else { return }
+        let system = NSWorkspace.shared.notificationCenter
+        subscriptions = [
+            system.publisher(for: NSWorkspace.willSleepNotification).sink { [weak self] _ in
+                Task { @MainActor in self?.sleeps(true) }
+            },
+            system.publisher(for: NSWorkspace.didWakeNotification).sink { [weak self] _ in
+                Task { @MainActor in self?.sleeps(false) }
+            }
+        ]
+    }
+
+    // MARK: What happens outside
+
+    func turnOn() {
+        guard !wanted, job == nil, !parts.recovery, !parts.locked else { return }
+        problem = nil; wanted = true; edited = false; renewed = false; ranBefore = false
+        allowedApps = false; allowedService = false
+        stage = .opening
+        job = Task {
+            await run()
+            watch(nil)
+            wanted = false; stage = .off; job = nil
+            let next = whenOff
+            whenOff = nil
+            next?()
+        }
+    }
+
+    func turnOff() {
+        guard wanted else { return }
+        wanted = false
+        stage = .closing
+        if split.phase == .authorizing { split.stop() }
+        signal.poke()
+    }
+    /// True when it takes a moment, and `done` follows.
+    func turnOff(then done: @escaping () -> Void) -> Bool {
+        turnOff()
+        guard job != nil else { return false }
+        whenOff = done
+        return true
+    }
+
+    func sleeps(_ value: Bool) {
+        asleep = value
+        if value, wanted { parts.stop() }
+        if !value { moved = true }
+        signal.poke()
+    }
+    /// The user changed the list in this app, which is their consent to the new one.
+    func listSaved() {
+        guard wanted else { return }
+        edited = true
+        signal.poke()
+    }
+    func componentsSaved() {
+        renewed = true
+        listSaved()
+    }
+    func recover() {
+        guard parts.recovery else { return }
+        problem = nil
+        parts.recover()
+    }
+    /// Looks for anything a run left, also when nothing is known to be left.
+    func audit() {
+        guard !wanted, job == nil else { return }
+        problem = nil
+        parts.recover()
+    }
+    func dismiss() { problem = nil }
+
+    private func partChanged() {
+        objectWillChange.send()
+        signal.poke()
+    }
+
+    // MARK: Staying on
+
+    private enum Outcome { case again, retry(any Error), ended(Problem) }
+
+    private func run() async {
+        var failures = 0
+        while wanted {
+            guard await quiet() else { return } // Needs the recovery check first.
+            guard wanted else { return }
+            guard !asleep else {
+                stage = .paused(.sleep)
+                await signal.wait()
+                continue
+            }
+            edited = false; renewed = false
+            let list: ExternalProfileWorkspace
+            do { list = try await saved() } catch { return end(.init(text: "清单没有保存成功，请检查后重新开启。")) }
+            let apps = !Self.half(list, apps: true).isEmpty, targets = !Self.half(list, apps: false).isEmpty
+            guard apps || targets else { return end(.init(text: "清单里没有打开的项目，已关闭。")) }
+            if let obstacle = await obstacle() {
+                guard case .paused = obstacle else { return }
+                stage = obstacle
+                await rest(pace.look)
+                continue
+            }
+            if let refusal = await permit(list, apps: apps) { return end(refusal) }
+            guard wanted, !asleep, !edited else { continue }
+
+            stage = .opening
+            watch(nil)
+            let began = ContinuousClock.now
+            switch await hold(list, apps: apps, targets: targets, patient: ranBefore && failures < pace.retries.count) {
+            case .again: failures = 0
+            case .ended(let problem): return end(problem)
+            case .retry(let reason):
+                if ContinuousClock.now - began >= pace.proven { failures = 0 }
+                guard failures < pace.retries.count, ranBefore || failures < 1 else { return end(Self.explain(reason)) }
+                guard wanted else { return }
+                stage = .paused(.network)
+                await rest(pace.retries[failures])
+                failures += 1
+            }
+        }
+        _ = await quiet()
+    }
+
+    private func end(_ problem: Problem) {
+        guard wanted else { return }
+        self.problem = problem
+        wanted = false
+    }
+
+    /// Both parts have ended and cleaned up. False when one of them could not.
+    private func quiet() async -> Bool {
+        while parts.locked && !parts.recovery {
+            if parts.canStop { parts.stop() }
+            await signal.wait()
+        }
+        return !parts.recovery
+    }
+
+    /// A save that is under way ends soon.
+    private func saved() async throws -> ExternalProfileWorkspace {
+        for _ in 0..<30 {
+            if let list = try? await workspace() { return list }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        return try await workspace()
+    }
+
+    /// Until something changes on the network, or `limit` has passed.
+    private func rest(_ limit: Duration) async {
+        moved = false
+        watch { [weak self] in self?.moved = true; self?.signal.poke() }
+        let until = ContinuousClock.now + limit
+        while wanted, !asleep, !edited, !moved, ContinuousClock.now < until {
+            await signal.wait(until - ContinuousClock.now)
+        }
+        if moved { try? await Task.sleep(for: pace.settle) }
+    }
+
+    /// Nil when a VPN and one direct path are there. A first start with an unclear network
+    /// says so; later the same network may just be on its way.
+    private func obstacle() async -> State? {
+        do { _ = try await split.routes.original(); return nil }
+        catch ApplicationSplitFailure.vpnMissing { return .paused(.vpn) }
+        catch {
+            if !ranBefore { end(Self.explain(error)); return .off }
+            return .paused(.network)
+        }
+    }
+
+    /// Nil when the system allows what the list needs. Asks for it only on the first start.
+    private func permit(_ list: ExternalProfileWorkspace, apps: Bool) async -> Problem? {
+        func allowed() -> Bool { apps ? split.authorized : split.serviceAllowed }
+        while split.checkingExtension { try? await Task.sleep(for: .milliseconds(50)) } // The window asks too.
+        await split.refreshExtensionStatus()
+        defer { if allowed() { if apps { allowedApps = true }; allowedService = true } }
+        if allowed() { return nil }
+        guard apps ? !allowedApps : !allowedService else {
+            return .init(text: "系统权限已被关闭，分流已停止。重新允许后再开启。", remedy: .permissions)
+        }
+        stage = .asking
+        if apps { split.activate(list, consent: true) } else { split.manageService(remove: false) }
+        let limit = ContinuousClock.now + pace.approvalLimit
+        while wanted {
+            if split.phase == .idle, !split.changingService {
+                if allowed() { return nil }
+                if let reason = split.reason, reason as? RouteServiceError != .permission { return Self.explain(reason) }
+                await split.refreshExtensionStatus()
+                if allowed() { return nil }
+                guard ContinuousClock.now < limit else {
+                    return .init(text: "没有等到系统授权，尚未开启。允许后再点一次即可。", remedy: .permissions)
+                }
+            }
+            await signal.wait(pace.approval)
+        }
+        return nil
+    }
+
+    /// `patient` after a run that worked: a name that has no answer now had one before.
+    private func hold(_ list: ExternalProfileWorkspace, apps: Bool, targets: Bool, patient: Bool) async -> Outcome {
+        while split.checkingExtension || split.changingService { try? await Task.sleep(for: .milliseconds(50)) }
+        problem = nil
+        var list = list, apps = apps, targets = targets
+        func start(apps: Bool, targets: Bool) {
+            if apps { split.start(list, current: following(try? ApplicationSelection(list), \.rules) { try ApplicationSelection($0) }) }
+            if targets { sites.start(list, current: following(try? SiteSelection(list), \.rules) { try SiteSelection($0) }) }
+        }
+        start(apps: apps, targets: targets)
+        while true {
+            if parts.recovery { return .again }
+            guard wanted, !asleep else {
+                _ = await quiet()
+                return .again
+            }
+            if edited {
+                edited = false
+                // One half can go on with the new list when nothing in it has changed.
+                guard stage == .on, let next = try? await saved(),
+                      let half = Self.changed(from: list, to: next, renewed: renewed), wanted, !asleep,
+                      half == .sites || Self.half(next, apps: true).isEmpty || split.authorized else {
+                    stage = .paused(.applying)
+                    _ = await quiet()
+                    return .again
+                }
+                renewed = false; list = next
+                if half == .none { continue }
+                stage = .paused(.applying)
+                let isApps = half == .apps
+                if isApps { split.stop() } else { sites.stop() }
+                while isApps ? split.locked && split.phase != .recovery : sites.locked && sites.phase != .recovery { await signal.wait() }
+                if parts.recovery { return .again }
+                problem = nil
+                let runs = !Self.half(list, apps: isApps).isEmpty
+                if isApps { apps = runs } else { targets = runs }
+                guard apps || targets else { return .again }
+                if runs { start(apps: isApps, targets: !isApps) }
+            }
+            for (part, active, reason) in [(true, apps && split.phase == .idle, split.reason),
+                                           (false, targets && sites.phase == .idle, sites.reason)] where active {
+                // Without a reason it was stopped by something other than this switch.
+                let reason = reason ?? ApplicationSplitFailure.network
+                if Self.passing(reason), patient || !(reason is ExternalSites.Problem) {
+                    _ = await quiet()
+                    return edited || asleep ? .again : .retry(reason)
+                }
+                if part { apps = false } else { targets = false }
+                guard apps || targets else { return .ended(Self.explain(reason)) }
+                // The other half does what the user asked for. It goes on.
+                problem = .init(text: (part ? "应用没有开启。" : "网站和 IP 没有开启。") + Self.explain(reason).text,
+                                remedy: Self.explain(reason).remedy)
+            }
+            let opening = apps && split.phase != .running || targets && sites.phase != .running
+            stage = opening ? .opening : .on
+            if !opening { ranBefore = true }
+            await signal.wait()
+        }
+    }
+
+    private enum Half { case none, apps, sites }
+    private static func half(_ list: ExternalProfileWorkspace, apps: Bool) -> [ExternalSavedRule] {
+        list.selected?.enabledRules.filter { ($0.kind == .application) == apps } ?? []
+    }
+    /// Nil when both halves have to start again.
+    private static func changed(from old: ExternalProfileWorkspace, to new: ExternalProfileWorkspace, renewed: Bool) -> Half? {
+        guard old.selectedID == new.selectedID else { return nil }
+        let apps = renewed || half(old, apps: true) != half(new, apps: true)
+        switch (apps, half(old, apps: false) != half(new, apps: false)) {
+        case (false, false): return Half.none
+        case (true, false): return .apps
+        case (false, true): return .sites
+        case (true, true): return nil
+        }
+    }
+    /// The saved list as a half checks it while it runs. Another revision with the same
+    /// entries for that half is the list it was started with.
+    private func following<Selection, Rules: Equatable>(_ first: Selection?, _ rules: KeyPath<Selection, Rules>,
+            _ read: @escaping (ExternalProfileWorkspace) throws -> Selection) -> @MainActor () async throws -> Selection {
+        { [weak self] in
+            guard let self else { throw CancellationError() }
+            let now = try await read(saved())
+            guard let first, first[keyPath: rules] == now[keyPath: rules] else { return now }
+            return first
+        }
+    }
+
+    // MARK: Reasons
+
+    /// Comes from the network or its timing, and can pass without the user.
+    static func passing(_ reason: any Error) -> Bool {
+        switch reason {
+        case let reason as ApplicationSplitFailure:
+            switch reason {
+            case .network, .originalRoute, .noDirectRoute, .vpnMissing, .ambiguous, .interfaceMissing, .handshake,
+                 .changed, .response, .timeout: true
+            default: false
+            }
+        case let reason as RouteServiceError: [.changed, .unavailable, .timedOut].contains(reason)
+        case is ExternalError, is ExternalProfileError: true
+        case let reason as ExternalSites.Problem: if case .unanswered = reason { true } else { false }
+        default: false
+        }
+    }
+    static func explain(_ reason: any Error) -> Problem {
+        let remedy: Problem.Remedy? = switch reason {
+        case ApplicationSplitFailure.approval, ApplicationSplitFailure.restricted, RouteServiceError.permission,
+             RouteServiceError.registration, RouteServiceError.unavailable: .permissions
+        case ApplicationSplitFailure.bindings, ApplicationSplitFailure.capacity: .advanced
+        default: nil
+        }
+        return .init(text: SiteSplit.message(reason), remedy: remedy)
+    }
+}
+#endif

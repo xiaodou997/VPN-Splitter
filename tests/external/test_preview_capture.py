@@ -216,7 +216,7 @@ SCENARIOS = (
 
 def actual_model(source: str) -> str:
     start = '@MainActor\nfinal class ExternalModel: ObservableObject {'
-    end = '\n@main\nstruct ExternalPreviewApp: App {'
+    end = '\nstruct ExternalPreviewApp: App {'
     if source.count(start) != 1 or source.count(end) != 1:
         raise AssertionError('ExternalModel boundary changed; review extraction')
     return source[source.index(start):source.index(end)]

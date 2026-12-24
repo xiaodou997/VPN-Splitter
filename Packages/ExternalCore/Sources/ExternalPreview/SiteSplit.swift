@@ -58,7 +58,10 @@ struct SiteSelection: Equatable, Sendable {
 @MainActor final class SiteSplit: ObservableObject {
     enum Phase { case idle, starting, running, stopping, recovery }
 
-    @Published private(set) var phase: Phase = .idle
+    @Published private(set) var phase: Phase = .idle { didSet { onChange?() } }
+    var onChange: (() -> Void)?
+    /// Why the last run ended by itself; nil when it was asked to.
+    private(set) var reason: (any Error)?
     @Published private(set) var feedback: String?
     @Published private(set) var failed = false
     @Published private(set) var selection: SiteSelection?
@@ -110,7 +113,8 @@ struct SiteSelection: Equatable, Sendable {
         do {
             selection = try SiteSelection(workspace)
             sites = try ExternalSites(selection.rules)
-        } catch { failed = true; feedback = Self.message(error); return }
+        } catch { failed = true; reason = error; feedback = Self.message(error); return }
+        reason = nil
         self.selection = selection
         choice = .init()
         phase = .starting
@@ -118,9 +122,9 @@ struct SiteSelection: Equatable, Sendable {
         failed = false
         changes?.start()
         job = Task {
-            var failure: String?
+            var failure: (any Error)?
             do { try await run(selection, sites, current) }
-            catch { if !Task.isCancelled { failure = Self.message(error) } }
+            catch { if !Task.isCancelled { failure = error } }
             // Cleanup is not cancelled with the run, also on quit and sleep.
             finish(failure)
         }
@@ -204,7 +208,8 @@ struct SiteSelection: Equatable, Sendable {
         }
     }
 
-    private func finish(_ failure: String?) {
+    private func finish(_ failure: (any Error)?) {
+        reason = failure
         phase = .stopping
         changes?.stop()
         job = Task {
@@ -217,7 +222,7 @@ struct SiteSelection: Equatable, Sendable {
             do {
                 try await routes.leave(.sites)
                 failed = failure != nil
-                feedback = failure ?? "网站与 IP 分流已关闭，这些地址沿用原 VPN。"
+                feedback = failure.map { Self.message($0) } ?? "网站与 IP 分流已关闭，这些地址沿用原 VPN。"
                 phase = .idle
             } catch {
                 failed = true
@@ -227,7 +232,7 @@ struct SiteSelection: Equatable, Sendable {
         }
     }
 
-    private static func message(_ error: any Error) -> String {
+    static func message(_ error: any Error) -> String {
         if let problem = error as? ExternalSites.Problem { return problem.message }
         if let reason = error as? ExternalError { return reason.message }
         return ApplicationSplit.message(error)

@@ -14,6 +14,8 @@ final class ExternalProfilesModel: ObservableObject {
     @Published var batchText = ""
     private var store: ExternalProfileStore?
     private var operation: Task<Void, Never>?
+    /// Another list is on disk now, and in this editor.
+    var onSaved: (() -> Void)?
     var mode: SplitRuleMode { store?.mode ?? .external }
     var hasUnsavedChanges: Bool { editor.isDirty || !batchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     /// Read-only overview preview input: literal IPv4 rules only; domain rows resolve in the Helper.
@@ -49,6 +51,7 @@ final class ExternalProfilesModel: ObservableObject {
         alert.addButton(withTitle: "继续编辑"); alert.addButton(withTitle: "放弃修改")
         return alert.runModal() == .alertSecondButtonReturn
     }
+    func forgetFailure() { failure = nil }
     func reload() {
         guard !busy, confirmDiscard() else { return }
         transact { store, _ in try await store.load() }
@@ -204,7 +207,9 @@ final class ExternalProfilesModel: ObservableObject {
             defer { busy = false; operation = nil }
             do {
                 let value = try await work(store, before)
+                let changed = value.revision != before.workspace.revision
                 try editor.saved(value); batchText = ""; changeID = UUID()
+                defer { if changed { Task { @MainActor in onSaved?() } } }
                 message = "本机方案已载入 / 保存。没有读取凭据、修改网络或执行分流。"
             } catch { report(error) }
         }

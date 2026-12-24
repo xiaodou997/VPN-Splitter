@@ -134,6 +134,22 @@ struct ApplicationReview: Sendable {
         }
     }
 
+    /// The choice a start uses when nobody reviews it: what the user saved, as far as this
+    /// version of the application still has it, and otherwise the suggestion. Another
+    /// signer is another program and never inherits a choice.
+    mutating func settle(from defaults: UserDefaults) throws {
+        let preferences = try preferences(in: defaults)
+        for index in groups.indices {
+            let group = groups[index]
+            guard let saved = preferences.first(where: { $0.rule == group.id }) else { continue }
+            guard saved.owner == group.owner, saved.team == group.team else { throw ApplicationSplitFailure.signer }
+            groups[index].recall(saved)
+            guard groups[index].chosen.isEmpty else { continue }
+            groups[index].chosen = group.chosen.union(group.candidates.filter { saved.components.contains(Key($0)) })
+            groups[index].delivery = saved.delivery ?? .direct
+        }
+    }
+
     func remember(in defaults: UserDefaults) throws {
         guard ready else { throw ApplicationSplitFailure.unsupported }
         let previous = try preferences(in: defaults)

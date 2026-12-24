@@ -66,7 +66,7 @@ struct ExternalSettingsView: View {
                     case .general:
                         general
                     case .connections:
-                        ExternalConnections(model: model, connections: connections,
+                        ExternalConnections(detected: model.detectionTitle, connections: connections,
                                             locked: editingLocked, trial: tunnel.trial) { show(.rules) }
                             .frame(minHeight: 420)
                     case .rules:

@@ -41,11 +41,11 @@ final class ConsumerPreferences: ObservableObject {
         remind = store.object(forKey: "splitQuitReminder") as? Bool ?? true
     }
 
-    func confirmQuit(wireGuard: Bool, endsConnection: Bool = false) -> Bool {
+    func confirmQuit(wireGuard: Bool, endsConnection: Bool = false, endsSplit: Bool = false) -> Bool {
         guard remind else { return true }
         let alert = NSAlert()
-        alert.messageText = endsConnection ? "退出并断开 VPN？" : wireGuard ? "先停止 VPN 连接？" : "退出 VPN Splitter？"
-        alert.informativeText = endsConnection ? "WireGuard 连接会一起断开，网络恢复为直接连接。" : wireGuard ? "我们将请求断开连接。请检查网络恢复结果后再退出。" : "原 VPN 仍由原应用管理。"
+        alert.messageText = endsConnection ? "退出并断开 VPN？" : endsSplit ? "退出并关闭分流？" : wireGuard ? "先停止 VPN 连接？" : "退出 VPN Splitter？"
+        alert.informativeText = endsConnection ? "WireGuard 连接会一起断开，网络恢复为直接连接。" : endsSplit ? "清单里的应用和网站会重新走原来的 VPN。" : wireGuard ? "我们将请求断开连接。请检查网络恢复结果后再退出。" : "原 VPN 仍由原应用管理。"
         alert.addButton(withTitle: endsConnection ? "退出" : wireGuard ? "停止连接" : "退出")
         alert.addButton(withTitle: "取消")
         return alert.runModal() == .alertFirstButtonReturn
@@ -77,7 +77,7 @@ struct ConsumerWelcome: View {
                         .font(.system(size: 15)).foregroundStyle(SplitStyle.muted).padding(.bottom, 16)
                     choice("我在用其他 VPN 应用", ApplicationSplit.available ? "用原来的 VPN 连接，在这里选择不走 VPN 的应用、网站和 IP。" : "继续用原来的应用连接，在这里选择哪些网站直接访问。",
                            "link", primary: true, action: useExisting)
-                    choice("我有 WireGuard 配置文件", "导入 .conf 文件，选择哪些 IP 地址走 VPN。",
+                    choice("我有 WireGuard 配置文件", "导入 .conf 文件，再选择哪些应用或 IP 走 VPN。",
                            "doc.text", primary: false, action: importFile)
                     Button("不确定怎么选？", systemImage: "questionmark.circle") { help = true }
                         .buttonStyle(.borderless).padding(.top, 12)
@@ -122,8 +122,9 @@ struct SplitScope: View {
             if mode.managed {
                 Text(mode.scopeDetail)
             } else if ApplicationSplit.available {
-                Text("应用：只处理选中应用的新 IPv4 TCP 和 UDP 连接。其他程序、独立子进程和无法识别的来源沿用系统路径。端口 53 不参与。")
-                Text("网站与 IP：对所有应用生效，每分钟重新解析一次。同一 IP 上的其他网站也会直连。只处理你填写的域名本身，子域名要单独添加。")
+                Text("应用：只处理选中应用新建的 IPv4 连接，已经建立的不变。它启动的其他工具，以及无法确认身份的程序，继续走原来的 VPN。查询域名（DNS）不受影响。")
+                Text("开启应用前，会试着连接 223.5.5.5，确认能直接上网。对方能看到你的公网 IP。需要时会添加临时设置，主动使用同一网卡的其他程序也可能用到，关闭后撤销。")
+                Text("网站和 IP：对所有应用生效，每分钟更新一次地址。同一 IP 上的其他网站也会直接连接。只处理你填写的域名，子域名要单独添加。")
             } else {
                 Text("网站按解析到的 IPv4 地址直接连接。共用这些 IP 的网站也可能直连。域名后缀只处理填写的域名本身，不自动包含子域名。")
             }

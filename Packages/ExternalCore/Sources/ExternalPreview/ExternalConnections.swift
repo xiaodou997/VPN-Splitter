@@ -207,7 +207,8 @@ final class ConnectionSelection: ObservableObject {
 }
 
 struct ExternalConnections: View {
-    @ObservedObject var model: ExternalModel
+    /// What is known about the existing VPN.
+    let detected: String
     @ObservedObject var connections: ConnectionSelection
     let locked: Bool
     let trial: Bool
@@ -250,7 +251,7 @@ struct ExternalConnections: View {
                             SplitIcon(symbol: "link")
                             VStack(alignment: .leading, spacing: 4) {
                                 Text("已有 VPN").font(.headline)
-                                Text(connections.managed ? "由原客户端管理" : model.detectionTitle).foregroundStyle(.secondary)
+                                Text(connections.managed ? "由原客户端管理" : detected).foregroundStyle(.secondary)
                             }
                             Spacer()
                             Button(connections.managed ? "切换" : "当前选择") {

@@ -8,6 +8,9 @@ struct ApplicationReviewPanel: View {
     let workspace: ExternalProfileWorkspace
     let start: ((ApplicationReview) throws -> Void)?
     var inspectionOnly = false
+    /// The product has a real way for "only these applications use the VPN".
+    var offersInspection = true
+    var saved: (() -> Void)?
     @StateObject private var inspection = ApplicationInspectionModel()
     @Environment(\.dismiss) private var dismiss
     @State private var review: ApplicationReview?
@@ -17,7 +20,7 @@ struct ApplicationReviewPanel: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            SplitHeading(symbol: "square.stack.3d.up", title: inspectionOnly ? "反向分流检查" : "分配应用与组件")
+            SplitHeading(symbol: "square.stack.3d.up", title: inspectionOnly ? "反向分流检查" : "选择组件")
             if let binding = Binding($review) {
                 editor(binding)
             } else {
@@ -34,7 +37,7 @@ struct ApplicationReviewPanel: View {
             HStack {
                 if let review {
                     if review.direction == .bypass {
-                        Text("直连 \(review.directCount) · 原网络 \(review.groups.count - review.directCount) · \(review.total) 个组件")
+                        Text("不走 VPN \(review.directCount) · 跟随原 VPN \(review.groups.count - review.directCount) · 共 \(review.total) 个组件")
                             .foregroundStyle(.secondary)
                     } else {
                         Text("已选 \(review.total) 个组件").foregroundStyle(.secondary)
@@ -54,7 +57,7 @@ struct ApplicationReviewPanel: View {
                         }.buttonStyle(SplitPrimaryStyle()).disabled(!review.complete)
                     }
                 } else if !inspectionOnly {
-                    Button(start == nil ? "记住分组" : "确认开启分流") { confirm() }
+                    Button(start == nil ? "保存" : "确认开启分流") { confirm() }
                         .buttonStyle(SplitPrimaryStyle()).disabled(review?.ready != true)
                 }
             }
@@ -86,10 +89,10 @@ struct ApplicationReviewPanel: View {
     @ViewBuilder private func editor(_ draft: Binding<ApplicationReview>) -> some View {
         if !inspectionOnly {
             HStack {
-                Picker("分流方向", selection: draft.direction) {
+                if offersInspection { Picker("分流方向", selection: draft.direction) {
                     Text("清单内分流").tag(ApplicationReview.Direction.bypass)
                     Text("全局反向 · 仅检查").tag(ApplicationReview.Direction.include)
-                }.pickerStyle(.segmented).labelsHidden()
+                }.pickerStyle(.segmented).labelsHidden() }
                 Spacer()
                 if draft.wrappedValue.direction == .bypass && draft.wrappedValue.groups.count > 1 {
                     Button("交换两组", systemImage: "arrow.left.arrow.right") {
@@ -99,7 +102,7 @@ struct ApplicationReviewPanel: View {
             }
         }
         if draft.wrappedValue.direction.available {
-            Text("直连组尝试绕过 VPN。原网络组只统计命中，仍由系统选路。未勾选的组件和清单外应用不变。")
+            Text("勾选的组件不走 VPN。没有勾选的组件和清单以外的应用不变。")
                 .foregroundStyle(SplitStyle.muted).fixedSize(horizontal: false, vertical: true)
             if start != nil {
                 Text("开启前和连续失败时，会连接 223.5.5.5:443 检查直连，对方可见来源 IP。必要时自动添加临时路由，其他主动绑定同一网卡的程序也可能使用。")
@@ -122,10 +125,10 @@ struct ApplicationReviewPanel: View {
             Text("仅在内存中比较自有 VPN 规则。不会开启分流、修改系统设置或保存此次勾选。")
                 .font(.caption).foregroundStyle(.secondary)
         } else if draft.wrappedValue.directCount == 0 {
-            Text("全部沿用原网络，无需开启分流。至少指定一个直连应用。").foregroundStyle(SplitStyle.amber)
+            Text("至少要有一个应用不走 VPN。").foregroundStyle(SplitStyle.amber)
         } else {
             Text(search.isEmpty
-             ? "每个应用至少选一项。分组只保存在本机，开启前重新核验。仅限新建 IPv4 连接。"
+             ? "每个应用至少选一项。选择只保存在这台 Mac，每次开启都会重新核对签名。"
              : "筛选只改变显示。「仅选匹配项」会替换该应用的选择，其他应用已选的组件仍然保留。")
                 .font(.caption).foregroundStyle(.secondary)
         }
@@ -158,6 +161,7 @@ struct ApplicationReviewPanel: View {
             _ = try review.plan(interfaceIndex: UInt32(Int32.max))
             try review.remember(in: .standard)
             try start?(review)
+            saved?()
             dismiss()
         } catch {
             self.error = (error as? ApplicationSplitFailure)?.message ?? "未能保存本机组件选择。"
@@ -180,8 +184,8 @@ private struct ApplicationComponentGroup: View {
                 Spacer()
                 if assigning {
                     Picker("处理方式", selection: $group.delivery) {
-                        Text("尝试直连").tag(ApplicationFlowPlan.Delivery.direct)
-                        Text("原网络").tag(ApplicationFlowPlan.Delivery.system)
+                        Text("不走 VPN").tag(ApplicationFlowPlan.Delivery.direct)
+                        Text("跟随原 VPN").tag(ApplicationFlowPlan.Delivery.system)
                     }.labelsHidden().pickerStyle(.segmented).fixedSize().accessibilityLabel(group.title + "的处理方式")
                 }
             }

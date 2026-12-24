@@ -2,6 +2,8 @@
 
 ## 当前交付与下一步
 
+2026-12-24 · S4-04 P3 [EX-UI-02 正式版新界面和自动恢复](evidence/ex-ui-02-one-list-one-switch.md)，决策见 [ADR-EX-UI-02](adr/ADR-EX-UI-02-one-list-one-switch.md)。应用、网站和 IP 放在一份清单，一个总开关。开着时遇到睡眠、换网络或原 VPN 重连会自动重新核对并继续。诊断、组件和恢复检查放进“设置 → 高级”。流程测试在 Linux 通过，苹果 SDK 编译和真机界面未执行。后续依次是 OpenVPN、WireGuard 按域名和 IPv6。
+
 2026-12-24 · S4-04 P2.3 [WG-INT-12 正式版直接连接 WireGuard](evidence/wg-int-12-wireguard-product.md)，决策见 [ADR-WG-INT-12](adr/ADR-WG-INT-12-wireguard-in-the-product.md)。导入 .conf 后点一次连接，可以只让选中的 IP 走 VPN、除选中的 IP 外都走 VPN，或只让选中的应用走 VPN，换网络和睡眠后自动继续。与应用分流共用一个扩展，构建时加 `--wireguard`。真实引擎已在 Linux 上跑通，苹果 SDK 编译、签名和真机连接未执行。按应用走 VPN 依靠系统识别应用，能否成立要在真机确认，实验列在证据末尾。后续依次是按域名走 VPN，再到 OpenVPN。
 
 2026-12-24 · S4-04 P3 [EX-RULE-03 正式版的网站与 IP 分流](evidence/ex-rule-03-sites.md)，决策见 [ADR-EX-RULE-03](adr/ADR-EX-RULE-03-sites-in-the-service-session.md)。网站、IP 和应用可以一起开启、分别关闭。用户决定先合入 main，再在本机测试。已在 Linux 编译并通过测试，苹果 SDK 编译和真机未执行。

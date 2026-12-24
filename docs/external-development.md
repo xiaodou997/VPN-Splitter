@@ -26,4 +26,4 @@ git pull --ff-only
 
 本机方案含域名时，开发预览只显示其中的字面 IPv4 项。签名控制版在本次开启前由辅助服务重新采集并解析域名，核对其实际 IPv4 目标。多出口、多个隧道、未知形态或目标冲突继续拒绝。恢复页只按原审计流程处理当前工具记录，不恢复全局路由表。
 
-[只读识别 ADR](adr/ADR-EX-INT-01-external-first.md) · [窗口 ADR](adr/ADR-EX-UI-01-consumer-window.md) · [路线图](roadmap.md)
+[只读识别 ADR](adr/ADR-EX-INT-01-external-first.md) · [开发版窗口 ADR](adr/ADR-EX-UI-01-consumer-window.md) · [正式版窗口 ADR](adr/ADR-EX-UI-02-one-list-one-switch.md) · [路线图](roadmap.md)
