@@ -15,6 +15,29 @@ final class NativeApplicationProxy: NSObject, ApplicationProxyPort, @preconcurre
     private var statusQuery: (request: OSSystemExtensionRequest, version: String,
                               continuation: CheckedContinuation<ApplicationExtensionStatus, Error>)?
     private var outstanding: (UUID, CheckedContinuation<Data, Error>)?
+    /// The configuration of the running session as last read from the system.
+    /// Its connection status stays current; its ownership is read again after
+    /// every configuration change and at the latest after 15 seconds.
+    private var live: (id: UUID, manager: NETransparentProxyManager, read: ContinuousClock.Instant)?
+    private var configurationChanges = 0
+
+    override init() {
+        super.init()
+        _ = NotificationCenter.default.addObserver(forName: .NEVPNConfigurationChange, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.configurationChanges += 1
+                self?.live = nil
+            }
+        }
+    }
+
+    private func running(_ id: UUID) async throws -> NETransparentProxyManager {
+        if let live, live.id == id, ContinuousClock.now - live.read < .seconds(15) { return live.manager }
+        let before = configurationChanges
+        let manager = try await owned(id)
+        live = before == configurationChanges ? (id, manager, .now) : nil
+        return manager
+    }
 
     private func requireInstall() throws {
         guard ApplicationSplit.available,
@@ -176,7 +199,7 @@ final class NativeApplicationProxy: NSObject, ApplicationProxyPort, @preconcurre
     }
 
     func exchange(_ request: ApplicationFlowRequest) async throws -> ApplicationFlowReply {
-        let manager = try await owned(request.session)
+        let manager = try await running(request.session)
         let data = try JSONEncoder().encode(request)
         guard manager.isEnabled, manager.connection.status == .connected, outstanding == nil,
               data.count <= ApplicationFlowRequest.maximumBytes,
@@ -184,18 +207,21 @@ final class NativeApplicationProxy: NSObject, ApplicationProxyPort, @preconcurre
         try Task.checkCancellation()
         let token = UUID()
         let timeout = Task { [weak self] in
-            try await Task.sleep(for: .seconds(3))
+            try await Task.sleep(for: .seconds(3) + .milliseconds(Int64(request.hold ?? 0)))
             self?.finish(token, nil, .timeout)
         }
         defer { timeout.cancel() }
-        let result: Data = try await withCheckedThrowingContinuation { continuation in
-            outstanding = (token, continuation)
-            do {
-                try session.sendProviderMessage(data) { [weak self] response in
-                    Task { @MainActor in self?.finish(token, response, .response) }
-                }
-            } catch { finish(token, nil, .response) }
-        }
+        // A stop does not wait for a held message. Its late reply finds no token.
+        let result: Data = try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                outstanding = (token, continuation)
+                do {
+                    try session.sendProviderMessage(data) { [weak self] response in
+                        Task { @MainActor in self?.finish(token, response, .response) }
+                    }
+                } catch { finish(token, nil, .response) }
+            }
+        } onCancel: { Task { @MainActor [weak self] in self?.finish(token, nil, .response) } }
         return try JSONDecoder().decode(ApplicationFlowReply.self, from: result)
     }
 
@@ -210,6 +236,7 @@ final class NativeApplicationProxy: NSObject, ApplicationProxyPort, @preconcurre
     }
 
     func remove(_ id: UUID) async throws {
+        live = nil
         guard let value = try await load() else { return }
         guard id == value.id else { throw ApplicationSplitFailure.ownership }
         let connection = value.manager.connection

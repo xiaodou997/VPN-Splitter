@@ -129,6 +129,16 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
         }
     }
 
+    /// Answers a message now or, within its own limit, once a flow needs an address.
+    /// `answer(nil)` means that the session has ended.
+    func answer(_ request: ApplicationFlowRequest, _ update: ApplicationRouteQueue.Update, counters: ProbeCounters,
+                _ answer: @escaping @Sendable (ApplicationRouteQueue.Update?) -> Void) {
+        guard update.isEmpty, !counters.stoppedForFailures, let hold = request.hold, hold > 0,
+              let routes = state.withLock({ $0.routes }) else { answer(update); return }
+        routes.hold(for: .milliseconds(Int64(hold)), answer)
+        if counters.stoppedForFailures { routes.wake() }
+    }
+
     @discardableResult
     func stop(expiredGeneration: UUID? = nil) -> Bool {
         let previous: State? = state.withLock { s in
@@ -282,6 +292,7 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
         defer {
             ticket.routes?.finished(id)
             counters.recordRelayEnded(outcome, id: id)
+            if counters.stoppedForFailures { ticket.routes?.wake() }
             state.withLock { _ = $0.relays.removeValue(forKey: id) }
             Task { await registry.release() }
             local.shut()
@@ -343,6 +354,7 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
         var outcome = ExternalFlowRelayOutcome.failed
         defer {
             counters.recordRelayUDPEnded(outcome, id: id)
+            if counters.stoppedForFailures { ticket.routes?.wake() }
             state.withLock { _ = $0.udpRelays.removeValue(forKey: id) }
             Task { await registry.release() }
             Self.close(flow)

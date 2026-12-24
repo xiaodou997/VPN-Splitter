@@ -141,6 +141,8 @@ final class ApplicationSplit: ObservableObject {
         return false
         #endif
     }()
+    /// Well inside the 10 second leases of the extension and the route service.
+    private static let hold: UInt32 = 1_000
     private static let recoveryKey = "applicationSplitPendingV1"
     @Published private(set) var phase: Phase = .idle
     @Published private(set) var feedback: String?
@@ -451,7 +453,11 @@ final class ApplicationSplit: ObservableObject {
                         nextReview = .now + .seconds(1)
                     }
                     try Task.checkCancellation()
-                    let request = ApplicationFlowRequest(session: id, sequence: sequence, plan: sequence == 0 ? plan : nil, granted: batch)
+                    // The extension keeps this message until a connection needs an
+                    // address, so a new one does not wait for the next round.
+                    let request = ApplicationFlowRequest(session: id, sequence: sequence, plan: sequence == 0 ? plan : nil,
+                                                         granted: batch, hold: plan.scoped && sequence > 0 ? Self.hold : nil)
+                    let asked = ContinuousClock.now
                     let response = try await port.exchange(request)
                     try Task.checkCancellation()
                     report = try response.verified(for: request, plan: plan)
@@ -472,7 +478,11 @@ final class ApplicationSplit: ObservableObject {
                     }
                     phase = .running
                     sequence += 1
-                    if batch.isEmpty { try await Task.sleep(for: plan.scoped ? .milliseconds(180) : .seconds(2)) }
+                    if batch.isEmpty && response.released.isEmpty {
+                        // Only an answer that came back early leaves anything to wait for.
+                        let pause = (plan.scoped ? .milliseconds(180) : .seconds(2)) - (ContinuousClock.now - asked)
+                        if pause > .zero { try await Task.sleep(for: pause) }
+                    }
                 }
             } catch {
                 if error as? RouteServiceError == .permission { authorized = false }

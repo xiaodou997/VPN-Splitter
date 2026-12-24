@@ -143,6 +143,12 @@ final class ProbeCounters: @unchecked Sendable {
     func snapshot() -> ExternalFlowProbeReport { lock.lock(); defer { lock.unlock() }; return report }
 }
 
+/// The system's completion handler, called exactly once and possibly from another
+/// queue when the message was held.
+private struct ReplyBox: @unchecked Sendable {
+    let send: ((Data?) -> Void)?
+}
+
 /// Transparent proxy provider. Without a valid DIRECT rules entry in
 /// providerConfiguration it stays a pure pass-through probe (FLOW-01): it
 /// counts metadata and returns false for every flow. With valid rules, TCP
@@ -251,9 +257,11 @@ public final class ExternalTransparentProbeProvider: NETransparentProxyProvider,
         if applicationHost != nil {
             do {
                 let request = try ApplicationFlowRequest.read(messageData)
-                let requested = try engine.accept(request, counters: counters)
-                let reply = counters.reply(request, requested: requested)
-                completionHandler?(try JSONEncoder().encode(reply))
+                let update = try engine.accept(request, counters: counters)
+                let reply = ReplyBox(send: completionHandler)
+                engine.answer(request, update, counters: counters) { update in
+                    reply.send?(update.flatMap { try? JSONEncoder().encode(counters.reply(request, requested: $0)) })
+                }
             } catch { completionHandler?(nil) }
             return
         }

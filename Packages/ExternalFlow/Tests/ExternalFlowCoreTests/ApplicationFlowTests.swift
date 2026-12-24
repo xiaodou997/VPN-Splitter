@@ -208,6 +208,108 @@ final class ApplicationFlowTests: XCTestCase {
         XCTAssertFalse(queue.underPressure)
     }
 
+    private final class Answers: @unchecked Sendable {
+        private let lock = NSLock()
+        private var list: [ApplicationRouteQueue.Update?] = []
+        var all: [ApplicationRouteQueue.Update?] { lock.withLock { list } }
+        func add(_ update: ApplicationRouteQueue.Update?) { lock.withLock { list.append(update) } }
+        func wait(_ count: Int) async -> [ApplicationRouteQueue.Update?] {
+            for _ in 0..<400 where all.count < count { try? await Task.sleep(for: .milliseconds(5)) }
+            return all
+        }
+    }
+
+    // ADR-EX-FLOW-14
+    func testHeldMessageIsAnsweredOnceWhenAnAddressIsNeeded() throws {
+        let queue = ApplicationRouteQueue(), answers = Answers()
+        XCTAssertTrue(try queue.advance(granted: []).isEmpty)
+        queue.hold(for: .seconds(60), answers.add)
+        XCTAssertTrue(answers.all.isEmpty)
+        XCTAssertFalse(try queue.submit(9))
+        // Synchronous: the reply leaves with the request, not with the next poll.
+        XCTAssertEqual(answers.all.map { $0?.requested }, [[9]])
+        XCTAssertFalse(try queue.submit(10))
+        queue.wake()
+        XCTAssertEqual(answers.all.count, 1)
+        // The batch in the answer is the one that must be acknowledged.
+        XCTAssertThrowsError(try queue.advance(granted: [10]))
+        XCTAssertEqual(try queue.advance(granted: [9]).requested, [10])
+    }
+
+    func testAddressThatArrivedBeforeTheHoldIsNotLeftWaiting() throws {
+        let queue = ApplicationRouteQueue(), answers = Answers()
+        _ = try queue.advance(granted: [])
+        XCTAssertFalse(try queue.submit(9))
+        queue.hold(for: .seconds(60), answers.add)
+        XCTAssertEqual(answers.all.map { $0?.requested }, [[9]])
+    }
+
+    func testHeldMessageEndsAtItsLimitOnWakeAndOnStop() async throws {
+        let queue = ApplicationRouteQueue(), answers = Answers()
+        queue.hold(for: .milliseconds(30), answers.add)
+        var all = await answers.wait(1)
+        XCTAssertEqual(all.map { $0?.isEmpty }, [true])
+        queue.hold(for: .seconds(60), answers.add)
+        queue.wake()
+        XCTAssertEqual(answers.all.count, 2)
+        // A message the app gave up on gets no batch that nobody would grant.
+        queue.hold(for: .seconds(60), answers.add)
+        _ = try queue.advance(granted: [])
+        XCTAssertEqual(answers.all.count, 3)
+        XCTAssertNil(answers.all[2])
+        queue.hold(for: .seconds(60), answers.add)
+        queue.stop()
+        queue.hold(for: .seconds(60), answers.add)
+        try await Task.sleep(for: .milliseconds(60))
+        all = answers.all
+        XCTAssertEqual(all.count, 5)
+        XCTAssertNil(all[3])
+        XCTAssertNil(all[4])
+    }
+
+    func testQuietAddressIsHandedOverWhileAMessageIsHeld() throws {
+        let flows = Dictionary(uniqueKeysWithValues: (1...47).map { (UInt32($0), UUID()) })
+        let queue = try fullQueue(flows), answers = Answers()
+        XCTAssertFalse(try queue.submit(48, flow: UUID()))
+        XCTAssertTrue(try queue.advance(granted: []).isEmpty)
+        queue.hold(for: .seconds(60), answers.add)
+        XCTAssertTrue(answers.all.isEmpty)
+        queue.finished(try XCTUnwrap(flows[5]))
+        XCTAssertEqual(answers.all.map { $0?.released }, [[5]])
+        XCTAssertEqual(answers.all.map { $0?.requested }, [[48]])
+    }
+
+    func testEveryWaiterOfAGrantedAddressContinuesAndOthersStay() async throws {
+        let queue = ApplicationRouteQueue(), answers = Answers()
+        queue.hold(for: .seconds(60), answers.add)
+        let first = (0..<20).map { _ in Task { try await queue.acquire(7, flow: UUID()) } }
+        let other = Task { try await queue.acquire(8, flow: UUID()) }
+        let asked = await answers.wait(1)
+        var update = try XCTUnwrap(asked.first ?? nil)
+        for _ in 0..<200 {
+            update = try queue.advance(granted: update.requested)
+            if update.requested.isEmpty { try await Task.sleep(for: .milliseconds(2)) }
+        }
+        for task in first { try await task.value }
+        try await other.value
+    }
+
+    func testCancelledStoppedAndRefusedWaitersEndAtOnce() async throws {
+        for stop in [false, true] {
+            let queue = ApplicationRouteQueue(), began = ContinuousClock.now
+            let task = Task { try await queue.acquire(7, flow: UUID(), within: .seconds(30)) }
+            try await Task.sleep(for: .milliseconds(20))
+            if stop { queue.stop() } else { task.cancel() }
+            do { try await task.value; XCTFail("No grant was given") }
+            catch { XCTAssertEqual(error is CancellationError, !stop) }
+            XCTAssertLessThan(ContinuousClock.now - began, .seconds(5))
+        }
+        let queue = ApplicationRouteQueue()
+        let early = Task { withUnsafeCurrentTask { $0?.cancel() }; try await queue.acquire(7, flow: UUID()) }
+        do { try await early.value; XCTFail("Cancelled before waiting") }
+        catch { XCTAssertTrue(error is CancellationError) }
+    }
+
     func testTimedOutAddressIsWithdrawnAndRefusedOnlyForItsFlow() async throws {
         let queue = try fullQueue(Dictionary(uniqueKeysWithValues: (1...47).map { (UInt32($0), UUID()) }))
         do {

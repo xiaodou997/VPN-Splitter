@@ -135,7 +135,13 @@ public struct ApplicationFlowRequest: Codable, Sendable {
     public let plan: ApplicationFlowPlan?
 
     public let granted: [UInt32]
-    public init(session: UUID, sequence: UInt64, plan: ApplicationFlowPlan? = nil, granted: [UInt32] = []) {
+    /// How long the extension may keep this message, in milliseconds, while it
+    /// has nothing to ask for. Nil asks for an answer at once.
+    public let hold: UInt32?
+    public static let maximumHold: UInt32 = 2_000
+    public init(session: UUID, sequence: UInt64, plan: ApplicationFlowPlan? = nil, granted: [UInt32] = [],
+                hold: UInt32? = nil) {
+        self.hold = hold
         self.granted = granted
         self.session = session
         self.sequence = sequence
@@ -234,7 +240,8 @@ public struct ApplicationFlowLease: Sendable {
         guard request.session == session else { throw ApplicationFlowError.wrongSession }
         guard request.sequence == expected, expected < .max else { throw ApplicationFlowError.wrongOrder }
         guard request.granted.count <= 8, Set(request.granted).count == request.granted.count,
-              request.granted.isEmpty || plan?.scoped == true else { throw ApplicationFlowError.invalid }
+              request.granted.isEmpty || plan?.scoped == true,
+              request.hold ?? 0 <= ApplicationFlowRequest.maximumHold else { throw ApplicationFlowError.invalid }
         if expected == 0 {
             guard let plan = request.plan else { throw ApplicationFlowError.invalid }
             sources = try plan.sourceIndex()
