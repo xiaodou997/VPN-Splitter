@@ -39,20 +39,28 @@ struct ApplicationSelection: Equatable, Sendable {
     let revision: UUID
     let profile: UUID
     let rules: [ExternalSavedRule]
+    let inspectionOnly: Bool
 
-    init(_ workspace: ExternalProfileWorkspace) throws {
-        guard let revision = workspace.revision, let profile = try workspace.validated(persisted: true).selected,
-              !profile.enabledRules.isEmpty, profile.enabledRules.allSatisfy({ $0.kind == .application }) else {
+    init(_ workspace: ExternalProfileWorkspace, inspectionOnly: Bool = false) throws {
+        guard let revision = workspace.revision,
+              let profile = try workspace.validated(persisted: true).selected else {
             throw ApplicationSplitFailure.unsupported
         }
-        let ids = profile.enabledRules.compactMap(\.applicationIdentifier)
-        guard Set(ids).count == profile.enabledRules.count,
+        // A control build can inspect its saved, disabled applications without
+        // toggling the user's rules. This selection cannot authorize a session.
+        let selected = inspectionOnly ? profile.rules.filter { $0.kind == .application } : profile.enabledRules
+        guard !selected.isEmpty, selected.allSatisfy({ $0.kind == .application }) else {
+            throw ApplicationSplitFailure.unsupported
+        }
+        let ids = selected.compactMap(\.applicationIdentifier)
+        guard Set(ids).count == selected.count,
               !ids.contains(where: { $0.lowercased().hasPrefix("io.github.xiaodou997.vpnsplitter") }) else {
             throw ApplicationSplitFailure.missing
         }
         self.revision = revision
         self.profile = profile.id
-        rules = profile.enabledRules
+        rules = selected
+        self.inspectionOnly = inspectionOnly
     }
 
     func inventory() async throws -> ApplicationReview {

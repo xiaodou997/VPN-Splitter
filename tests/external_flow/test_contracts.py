@@ -212,11 +212,26 @@ class ExternalFlowContracts(unittest.TestCase):
                     self.assertEqual(info.get('VPNApplicationSplit'), marker)
                 for token in ['ExternalPreviewApp.swift', 'ApplicationSplitPanel.swift', 'NativeApplicationProxy.swift',
                               'ApplicationReview.swift', 'ApplicationReviewPanel.swift',
+                              'ApplicationRouteInspection.swift', 'ApplicationInspectionModel.swift',
                               'mascot-owl.webp', 'VPN_APPLICATION_HOST']:
                     self.assertEqual(token in graph, applications)
                 self.assertEqual('FlowProbeApp.swift' in graph, not applications)
                 self.assertNotIn('VPNExternalHelper', graph)
                 self.assertNotIn('VPN_UNIFIED_HOST', graph)
+
+    def test_native_app_rule_comparison_is_in_memory_only(self):
+        ui = ROOT / 'Packages/ExternalCore/Sources/ExternalPreview'
+        sources = [(ui / file).read_text() for file in ['ApplicationRouteInspection.swift', 'ApplicationInspectionModel.swift']]
+        for token in ['NETunnelProviderManager.forPerAppVPN()', 'manager.appRules = copied',
+                      'manager.routingMethod == .sourceApplication', 'parent.matchTools = tools',
+                      'requiringSecureCoding: true', 'var canApply: Bool { false }']:
+            self.assertIn(token, sources[0])
+        for source in sources:
+            for forbidden in ['saveToPreferences', 'loadAllFromPreferences', 'removeFromPreferences',
+                              'startVPNTunnel', 'startTunnel(', 'stopVPNTunnel', 'protocolConfiguration',
+                              'UserDefaults', 'NETransparentProxyManager', 'URLSession', 'NWConnection',
+                              'SMAppService', 'Process()', 'write(to:', 'SecItem']:
+                self.assertNotIn(forbidden, source)
 
     def test_component_rules_have_no_browser_specific_authorization(self):
         wire = (ROOT / 'Packages/ExternalFlowWire/Sources/ExternalFlowWire/ApplicationFlow.swift').read_text()

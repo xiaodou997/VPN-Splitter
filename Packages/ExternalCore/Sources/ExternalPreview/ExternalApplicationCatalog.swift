@@ -15,6 +15,29 @@ struct ExternalInstalledApplication: Identifiable, Hashable, Sendable {
     var components: [ApplicationComponent] = []
     var excluded = 0
     var executableName: String? = nil
+    var nativeIdentity: NativeRuleIdentity? = nil
+}
+
+/// Ephemeral comparison material for macOS app rules. Excluded from preference
+/// keys and the provider wire format. Never interpolate it into diagnostics.
+struct NativeRuleIdentity: Hashable, Sendable, CustomStringConvertible, CustomReflectable {
+    let executable: String
+    let requirement: String
+    var description: String { "NativeRuleIdentity(<redacted>)" }
+    var customMirror: Mirror { Mirror(self, children: EmptyCollection<(label: String?, value: Any)>()) }
+
+    static func read(_ code: SecStaticCode, fields: [String: Any], bundle: URL) -> Self? {
+        var designated: SecRequirement?
+        var text: CFString?
+        guard let executable = fields[kSecCodeInfoMainExecutable as String] as? URL,
+              executable.isFileURL, !executable.lastPathComponent.isEmpty,
+              executable.resolvingSymlinksInPath().path == bundle.resolvingSymlinksInPath()
+                .appendingPathComponent("Contents/MacOS/" + executable.lastPathComponent).path,
+              SecCodeCopyDesignatedRequirement(code, [], &designated) == errSecSuccess, let designated,
+              SecRequirementCopyString(designated, [], &text) == errSecSuccess, let text,
+              (1...8192).contains((text as String).utf8.count) else { return nil }
+        return Self(executable: executable.resolvingSymlinksInPath().path, requirement: text as String)
+    }
 }
 
 struct ApplicationComponent: Hashable, Sendable {
@@ -22,6 +45,7 @@ struct ApplicationComponent: Hashable, Sendable {
     let identifier: String
     let code: Data
     let kind: String
+    var nativeIdentity: NativeRuleIdentity? = nil
 
     // A suggestion for manual review, never a runtime authorization criterion.
     var suggested: Bool {
@@ -141,6 +165,7 @@ actor ExternalApplicationCatalog {
         var app = ExternalInstalledApplication(displayName: name, signingIdentifier: identifier,
             bundleIdentifier: bundle.bundleIdentifier, location: url, verifiedCode: signedCode, team: team)
         app.executableName = (values[kSecCodeInfoMainExecutable as String] as? URL)?.lastPathComponent
+        app.nativeIdentity = .read(staticCode, fields: values, bundle: url)
         guard let team, !team.isEmpty else { return app }
         let candidates = try nestedBundles(in: url)
         for child in candidates {
@@ -235,7 +260,8 @@ actor ExternalApplicationCatalog {
         let kind = if url.pathComponents.contains("LoginItems") { "login" }
                    else if url.pathComponents.contains("Resources") || url.pathComponents.contains("SharedSupport") { "tool" }
                    else { url.pathExtension.lowercased() }
-        return .init(name: name, identifier: id, code: hash, kind: kind)
+        return .init(name: name, identifier: id, code: hash, kind: kind,
+                     nativeIdentity: .read(code, fields: fields, bundle: url))
     }
 
     private static func valid(_ value: String) -> Bool {

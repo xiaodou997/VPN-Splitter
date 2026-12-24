@@ -106,6 +106,13 @@ struct ExternalProfilesPanel: View {
                 } else if !locked && !applications {
                     SplitNotice(text: "此构建仅验证应用直连。这里可以编辑地址规则。")
                 }
+            } else if applications && !managed && !all.isEmpty && !locked {
+                HStack {
+                    Text("仅核对本方案保存的应用，不启用规则。").foregroundStyle(SplitStyle.muted)
+                    Spacer()
+                    Button("反向分流检查…") { reviewingComponents = true }
+                        .disabled(disabled || profiles.hasUnsavedChanges)
+                }
             } else if profiles.hasRouteUnsupportedRules {
                 SplitNotice(text: "这套方案含有不能执行的应用或关键字规则。请先停用这些规则。", warning: true)
             } else if applications {
@@ -167,7 +174,7 @@ struct ExternalProfilesPanel: View {
         }
         .sheet(item: $sheet) { item in sheetContent(item) }
         .sheet(isPresented: $reviewingComponents) {
-            ApplicationReviewPanel(workspace: profiles.editor.workspace, start: nil)
+            ApplicationReviewPanel(workspace: profiles.editor.workspace, start: nil, inspectionOnly: !appTrial)
         }
         .sheet(isPresented: $scope) { SplitScope(managed: managed) }
         .alert("移除这条规则？", isPresented: Binding(get: { removing != nil },

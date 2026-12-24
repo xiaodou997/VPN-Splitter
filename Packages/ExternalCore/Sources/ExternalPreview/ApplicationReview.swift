@@ -62,8 +62,17 @@ struct ApplicationReview: Sendable {
 
     let selection: ApplicationSelection
     var groups: [Group]
-    var direction = Direction.bypass
-    var ready: Bool { direction.available && !groups.isEmpty && groups.allSatisfy { !$0.chosen.isEmpty } }
+    private var otherDirection: [Group]?
+    var direction = Direction.bypass {
+        didSet {
+            guard direction != oldValue else { return }
+            let previous = groups
+            if let otherDirection { groups = otherDirection }
+            otherDirection = previous
+        }
+    }
+    var complete: Bool { !groups.isEmpty && groups.allSatisfy { !$0.chosen.isEmpty } }
+    var ready: Bool { !selection.inspectionOnly && direction.available && complete }
     var total: Int { groups.reduce(0) { $0 + $1.chosen.count } }
     private var preferenceKey: String { "applicationComponents.v1." + selection.profile.uuidString }
 
@@ -75,15 +84,16 @@ struct ApplicationReview: Sendable {
                   let app = list.first, app.displayName == rule.target,
                   let code = app.verifiedCode, code.count == 20 else { throw ApplicationSplitFailure.missing }
             let main = ApplicationComponent(name: app.executableName ?? app.displayName, identifier: id,
-                                            code: code, kind: "main")
+                                            code: code, kind: "main", nativeIdentity: app.nativeIdentity)
             let components = [main] + app.components
             return Group(id: rule.id, title: rule.target, owner: id, team: app.team, candidates: components,
                          excluded: app.excluded, chosen: Set(components.filter(\.suggested)))
         }
+        if selection.inspectionOnly { direction = .include }
     }
 
     mutating func restore(from defaults: UserDefaults) {
-        guard let data = defaults.data(forKey: preferenceKey),
+        guard !selection.inspectionOnly, direction == .bypass, let data = defaults.data(forKey: preferenceKey),
               let preferences = try? JSONDecoder().decode([Preference].self, from: data) else { return }
         for index in groups.indices {
             if let saved = preferences.first(where: { $0.rule == groups[index].id }) {
@@ -100,8 +110,9 @@ struct ApplicationReview: Sendable {
         defaults.set(try JSONEncoder().encode(hints), forKey: preferenceKey)
     }
 
-    func plan(interfaceIndex: UInt32) throws -> ApplicationFlowPlan {
-        guard ready, groups.map(\.id) == selection.rules.map(\.id),
+    // Shared scope validation returns no installable action or interface.
+    func checkScope() throws {
+        guard complete, groups.map(\.id) == selection.rules.map(\.id),
               groups.map(\.owner) == selection.rules.compactMap(\.applicationIdentifier) else {
             throw ApplicationSplitFailure.unsupported
         }
@@ -116,12 +127,27 @@ struct ApplicationReview: Sendable {
             let source = ApplicationFlowPlan.Source(identifier: candidate.identifier, code: candidate.code)
             if !seen.insert(source).inserted { shared.insert(source) }
         }
-        let applications = try groups.map { group -> ApplicationFlowPlan.Identity in
+        let owners = Set(groups.map(\.owner))
+        for group in groups {
             guard group.chosen.isSubset(of: Set(group.candidates)) else { throw ApplicationSplitFailure.changed }
+            for item in group.selected {
+                guard item.code.count == 20, !item.identifier.isEmpty,
+                      item.identifier == group.owner || !owners.contains(item.identifier),
+                      !item.identifier.lowercased().hasPrefix("io.github.xiaodou997.vpnsplitter"),
+                      !shared.contains(.init(identifier: item.identifier, code: item.code)) else {
+                    throw ApplicationSplitFailure.bindings
+                }
+            }
+        }
+    }
+
+    func plan(interfaceIndex: UInt32) throws -> ApplicationFlowPlan {
+        guard !selection.inspectionOnly, direction == .bypass else { throw ApplicationSplitFailure.unsupported }
+        try checkScope()
+        let applications = groups.map { group -> ApplicationFlowPlan.Identity in
             let sources = group.selected.map {
                 ApplicationFlowPlan.Source(identifier: $0.identifier, code: $0.code)
             }
-            guard shared.isDisjoint(with: sources) else { throw ApplicationSplitFailure.bindings }
             return .init(identifier: group.owner, sources: sources)
         }
         let plan = ApplicationFlowPlan(applications: applications, interfaceIndex: interfaceIndex)
@@ -135,7 +161,7 @@ struct ApplicationReview: Sendable {
         return plan
     }
 
-    func rechecked(_ current: ApplicationReview, interfaceIndex: UInt32) throws -> ApplicationFlowPlan {
+    func checkInventory(_ current: ApplicationReview) throws {
         guard selection == current.selection, groups.count == current.groups.count else {
             throw ApplicationSplitFailure.changed
         }
@@ -145,6 +171,10 @@ struct ApplicationReview: Sendable {
                 throw ApplicationSplitFailure.changed
             }
         }
+    }
+
+    func rechecked(_ current: ApplicationReview, interfaceIndex: UInt32) throws -> ApplicationFlowPlan {
+        try checkInventory(current)
         return try plan(interfaceIndex: interfaceIndex)
     }
 }
