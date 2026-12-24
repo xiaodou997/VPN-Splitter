@@ -56,3 +56,15 @@ func bridgeSettings(s *C.char) (string, bool) {
 func main() {}
 
 func (r *fixtureRegistry) get(_ int32) (string, bool) { return "", false }
+func (r *fixtureRegistry) known(h int32) bool {
+	r.Lock()
+	defer r.Unlock()
+	return r.items[h] != nil
+}
+func (r *fixtureRegistry) set(h int32, _ string) int64 {
+	if !r.known(h) {
+		return -1
+	}
+	return 0
+}
+func (r *fixtureRegistry) bump(h int32) { r.known(h) }

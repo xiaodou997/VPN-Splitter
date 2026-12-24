@@ -12,13 +12,13 @@ import WireGuardKitGo
 #endif
 
 public enum SplitterPacketFlowError: String, Error, Sendable {
-    case invalidConfiguration, invalidMTU, stale, engineStart, packetRead, packetWrite, packetBatch
+    case invalidConfiguration, invalidMTU, stale, engineStart, packetRead, packetWrite
 }
 
 /// Protocol engine + the originating Provider's PUBLIC packetFlow, not a new utun.
 /// Does not generate/apply NE routes or DNS. The host must first obtain a current
 /// authorized plan and successful system-settings completion, then start on a worker.
-/// Only IPv4/single-peer/no-DNS is admitted. No roaming, implicit update or retry.
+/// Only IPv4 with resolved servers and no DNS is admitted.
 public final class SplitterPacketFlowBackend: @unchecked Sendable,
     CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
     private let pump: PacketPump
@@ -30,23 +30,25 @@ public final class SplitterPacketFlowBackend: @unchecked Sendable,
         guard (576...65535).contains(mtu) else { throw SplitterPacketFlowError.invalidMTU }
         guard isCurrent() else { throw SplitterPacketFlowError.stale }
         let snapshot = TunnelConfiguration(name: nil, interface: configuration.interface, peers: configuration.peers)
-        guard snapshot.peers.count == 1, !snapshot.interface.addresses.isEmpty,
+        guard (1...64).contains(snapshot.peers.count), !snapshot.interface.addresses.isEmpty,
               snapshot.interface.addresses.allSatisfy({ $0.address is Network.IPv4Address }),
               snapshot.interface.dns.isEmpty, snapshot.interface.dnsSearch.isEmpty,
-              !snapshot.peers[0].allowedIPs.isEmpty,
-              snapshot.peers[0].allowedIPs.allSatisfy({ $0.address is Network.IPv4Address }),
-              let endpoint = snapshot.peers[0].endpoint, case .ipv4 = endpoint.host,
-              endpoint.port.rawValue > 0,
+              snapshot.peers.allSatisfy({ peer in
+                  guard let endpoint = peer.endpoint, case .ipv4 = endpoint.host, endpoint.port.rawValue > 0 else { return false }
+                  return !peer.allowedIPs.isEmpty && peer.allowedIPs.allSatisfy { $0.address is Network.IPv4Address }
+              }),
               snapshot.interface.mtu.map({ Int($0) == mtu }) ?? true else {
             throw SplitterPacketFlowError.invalidConfiguration
         }
         // Only protocol serialization is reused, NEVER generateNetworkSettings().
-        let generator = PacketTunnelSettingsGenerator(tunnelConfiguration: snapshot, resolvedEndpoints: [endpoint])
+        let generator = PacketTunnelSettingsGenerator(tunnelConfiguration: snapshot, resolvedEndpoints: snapshot.peers.map(\.endpoint))
         let (uapi, results) = generator.uapiConfiguration()
-        guard results.count == 1, case .success((_, let resolved))? = results[0],
-              resolved == endpoint else { throw SplitterPacketFlowError.invalidConfiguration }
+        guard results.count == snapshot.peers.count, zip(results, snapshot.peers).allSatisfy({ result, peer in
+            guard case .success((_, let resolved))? = result else { return false }
+            return resolved == peer.endpoint
+        }) else { throw SplitterPacketFlowError.invalidConfiguration }
         guard isCurrent() else { throw SplitterPacketFlowError.stale }
-        let handle = wgTurnOnPacketFlow(uapi, Int32(mtu))
+        let handle = wgTurnOnPacketFlow(uapi, Int32(mtu)) // Also asks each server for a handshake.
         guard handle >= 0 else { throw SplitterPacketFlowError.engineStart }
         guard isCurrent() else {
             wgTurnOffPacketFlow(handle)
@@ -57,6 +59,14 @@ public final class SplitterPacketFlowBackend: @unchecked Sendable,
         let backend = SplitterPacketFlowBackend(pump: pump)
         pump.begin()
         return backend
+    }
+
+    /// After a change of network or waking up: the same peers at their current addresses,
+    /// new sockets and a new handshake. The packet flow and its queues stay.
+    public func refresh(_ configuration: TunnelConfiguration) {
+        let generator = PacketTunnelSettingsGenerator(tunnelConfiguration: configuration,
+                                                      resolvedEndpoints: configuration.peers.map(\.endpoint))
+        pump.refresh(generator.endpointUapiConfiguration().0)
     }
 
     /// Ends protocol and packet work only. NOT evidence of NE settings/DNS restoration.
@@ -103,6 +113,10 @@ private final class PacketPump: @unchecked Sendable {
         guard let id = active(), wgPacketFlowHandshake(id) == 1 else { return false }
         return active() == id
     }
+    func refresh(_ endpoints: String) {
+        guard let id = active() else { return }
+        guard wgRefreshPacketFlow(id, endpoints) == 0 else { fail(.engineStart); return }
+    }
     private func readNext() {
         guard let expected = active() else { return }
         lock.lock()
@@ -116,24 +130,16 @@ private final class PacketPump: @unchecked Sendable {
             if accept { self.pendingRead = nil }
             self.lock.unlock()
             guard accept else { return }
-            // Framework has already allocated the batch. Bound what this layer retains
-            // and queues; this is not a claim about Foundation's pre-callback allocation.
-            guard packets.count == protocols.count, !packets.isEmpty, packets.count <= 128 else {
-                self.fail(.packetBatch); return
-            }
-            var bytes = 0
-            for (packet, family) in zip(packets, protocols) {
-                guard family.int32Value == AF_INET, packet.count >= 20, packet.count <= self.mtu,
-                      packet.count <= 2_097_152 - bytes else { self.fail(.packetBatch); return }
-                bytes += packet.count
-            }
+            // The framework has already allocated the batch, whatever its size. The next
+            // one is requested only after this one is written. A packet this tunnel cannot
+            // carry is lost like on any other link; it must not end the connection.
             self.input.async {
-                for packet in packets {
+                for (packet, family) in zip(packets, protocols) where family.int32Value == AF_INET && (20...self.mtu).contains(packet.count) {
                     guard self.active() == expected else { return }
                     let written = packet.withUnsafeBytes { raw -> Int32 in
                         wgWritePacketFlow(expected, raw.bindMemory(to: UInt8.self).baseAddress, Int32(raw.count))
                     }
-                    guard written == packet.count else { self.fail(.packetWrite); return }
+                    guard written >= 0 else { self.fail(.packetWrite); return } // 0: not a valid packet, dropped
                 }
                 self.readNext()
             }
@@ -152,9 +158,9 @@ private final class PacketPump: @unchecked Sendable {
             // completions have no cancellation API; their tokens are discarded instead.
             lock.lock()
             guard handle == expected else { lock.unlock(); return }
-            let written = flow.writePackets([packet], withProtocols: [NSNumber(value: AF_INET)])
+            // A packet the system does not take is lost like on any other link.
+            _ = flow.writePackets([packet], withProtocols: [NSNumber(value: AF_INET)])
             lock.unlock()
-            guard written else { fail(.packetWrite); return }
         }
     }
     private func takeHandle() -> Int32? {

@@ -14,7 +14,7 @@ public enum PacketTunnelSettingsFactory {
         guard let remote = draft.input.endpoints.first else { throw SettingsError.invalidAddress }
         let result = NEPacketTunnelNetworkSettings(tunnelRemoteAddress: remote.description)
         let ipv4 = NEIPv4Settings(addresses: draft.input.addresses.map { $0.address.description },
-                                 subnetMasks: draft.input.addresses.map(\.subnetMask))
+                                 subnetMasks: draft.interfaceMasks)
         ipv4.includedRoutes = draft.includedRoutes.map {
             NEIPv4Route(destinationAddress: $0.destination, subnetMask: $0.subnetMask)
         }

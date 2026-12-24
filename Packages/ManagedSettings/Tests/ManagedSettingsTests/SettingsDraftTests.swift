@@ -61,13 +61,14 @@ private func representedAction(_ draft: ManagedSettingsDraft, _ address: IPv4Add
     #expect(try representedAction(draft, IPv4Address("198.51.100.7")) == .direct)
 }
 
-@Test func interfaceHostAndMaskSurviveWithoutIncludingTheWholeConnectedSubnet() throws {
+@Test func includeInstallsNeitherTheConnectedSubnetNorAnyExclusion() throws {
     let input = try input()
     let draft = try ManagedSettingsDraft.prepare(plan(input, rules: [rule("corp", "10.9.0.0/16", .vpn)]), input: input)
     #expect(draft.input.addresses[0].address.description == "10.8.0.2")
     #expect(draft.input.addresses[0].subnetMask == "255.255.255.0")
+    #expect(draft.interfaceMasks == ["255.255.255.255"])
     #expect(try representedAction(draft, IPv4Address("10.8.0.99")) == .direct)
-    #expect(draft.excludedRoutes.contains { $0.cidr.contains(input.addresses[0].address) })
+    #expect(draft.excludedRoutes.isEmpty)
 }
 
 @Test(arguments: ["10.8.0.2", "10.8.0.02/24", "10.8/24", "10.8.0.2/33", "::1/128", "secret.example/24", "10.8.0.2/024"])
@@ -86,6 +87,7 @@ func malformedInterfaceDoesNotLeakOrResolve(_ value: String) {
     let plan = try plan(input, defaultAction: .vpn, rules: [rule("exception", "198.51.100.7/32", .direct)])
     let draft = try ManagedSettingsDraft.prepare(plan, input: input)
     #expect(draft.mode == .bypass)
+    #expect(draft.interfaceMasks == ["255.255.255.0"])
     #expect(draft.includedRoutes.map { $0.cidr.description } == ["0.0.0.0/0"])
     #expect(draft.excludedRoutes.map(\.cidr) == plan.routes.filter { $0.action == .direct }.map(\.cidr))
     for host in ["198.51.100.7", "203.0.113.9", "10.8.0.2"] {

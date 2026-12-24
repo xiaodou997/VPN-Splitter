@@ -18,25 +18,34 @@ public struct IPAddressRange {
     public var stringRepresentation: String { "\(address)/\(networkPrefixLength)" }
     public init?(from value: String) {
         let p = value.split(separator: "/")
-        guard !p.isEmpty, p.count <= 2, let a = IPv4Address(String(p[0])), let n = UInt8(p.count == 2 ? String(p[1]) : "32"), n <= 32 else { return nil }
+        guard !p.isEmpty, p.count <= 2 else { return nil }
+        if value.contains(":") {
+            address = IPv6Address(String(p[0])); networkPrefixLength = UInt8(p.count == 2 ? String(p[1]) : "128") ?? 128
+            return
+        }
+        guard let a = IPv4Address(String(p[0])), let n = UInt8(p.count == 2 ? String(p[1]) : "32"), n <= 32 else { return nil }
         address = a; networkPrefixLength = n
     }
 }
 public struct DNSServer {
     public let stringRepresentation: String
-    public init?(from value: String) { guard IPv4Address(value) != nil else { return nil }; stringRepresentation = value }
+    public init?(from value: String) { guard IPv4Address(value) != nil || value.contains(":") else { return nil }; stringRepresentation = value }
 }
 public struct Endpoint: Equatable {
-    public enum Host: Equatable { case ipv4(IPv4Address), ipv6 }
-    public struct Port: Equatable { public let rawValue: UInt16 }
+    public enum Host: Equatable { case ipv4(IPv4Address), name(String), ipv6 }
+    public struct Port: Equatable, CustomStringConvertible { public let rawValue: UInt16; public var description: String { String(rawValue) } }
     public let host: Host
     public let port: Port
     public let stringRepresentation: String
     public init?(from value: String) {
         let p = value.split(separator: ":")
-        guard p.count == 2, let a = IPv4Address(String(p[0])), let port = UInt16(p[1]) else { return nil }
-        host = .ipv4(a); self.port = Port(rawValue: port); stringRepresentation = value
+        guard let port = p.last.flatMap({ UInt16($0) }) else { return nil }
+        if value.hasPrefix("[") { host = .ipv6 }
+        else if p.count == 2 { host = IPv4Address(String(p[0])).map(Host.ipv4) ?? .name(String(p[0])) }
+        else { return nil }
+        self.port = Port(rawValue: port); stringRepresentation = value
     }
+    public func hostname() -> String? { if case .name(let name) = host { name } else { nil } }
 }
 public struct InterfaceConfiguration {
     public let privateKey: PrivateKey
@@ -68,9 +77,9 @@ final class PacketTunnelSettingsGenerator {
     let configuration: TunnelConfiguration
     let endpoints: [Endpoint?]
     init(tunnelConfiguration: TunnelConfiguration, resolvedEndpoints: [Endpoint?]) { configuration = tunnelConfiguration; endpoints = resolvedEndpoints }
+    func endpointUapiConfiguration() -> (String, [Result<(Endpoint, Endpoint), MockResolutionError>?]) { uapiConfiguration() }
     func uapiConfiguration() -> (String, [Result<(Endpoint, Endpoint), MockResolutionError>?]) {
-        guard let endpoint = endpoints[0] else { return ("fixture", [nil]) }
-        if configuration.interface.listenPort == 65534 { return ("fixture", [.failure(.rejected)]) }
-        return ("fixture-only-not-wireguard-uapi", [.success((endpoint, endpoint))])
+        if configuration.interface.listenPort == 65534 { return ("fixture", endpoints.map { _ in .failure(.rejected) }) }
+        return ("fixture-only-not-wireguard-uapi", endpoints.map { $0.map { .success(($0, $0)) } })
     }
 }

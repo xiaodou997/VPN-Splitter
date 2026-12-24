@@ -62,7 +62,49 @@ func wgTurnOnPacketFlow(settings *C.char, mtu int32) int32 {
 	packetFlows.Lock()
 	packetFlows.items[handle] = flow
 	packetFlows.Unlock()
+	requestHandshakes(handle)
 	return handle
+}
+
+// The engine starts a handshake only for traffic or a keepalive. Asking for one at
+// once tells the user whether the server answers. Turning the keepalive on sends one
+// packet; peers that had none go back to none in the same step.
+func requestHandshakes(handle int32) {
+	if settings, ok := engines.get(handle); ok {
+		on, off := handshakeRequest(settings)
+		if on != "" {
+			engines.set(handle, on)
+			engines.set(handle, off)
+		}
+	}
+}
+
+func handshakeRequest(settings string) (on, off string) {
+	var key string
+	for len(settings) > 0 {
+		var line string
+		line, settings, _ = strings.Cut(settings, "\n")
+		if value, found := strings.CutPrefix(line, "public_key="); found {
+			key = value
+		} else if line == "persistent_keepalive_interval=0" && key != "" {
+			peer := "public_key=" + key + "\nupdate_only=true\npersistent_keepalive_interval="
+			on += peer + "25\n"
+			off += peer + "0\n"
+			key = ""
+		}
+	}
+	return on, off
+}
+
+//export wgRefreshPacketFlow
+func wgRefreshPacketFlow(handle int32, endpoints *C.char) int32 {
+	config, ok := bridgeSettings(endpoints)
+	if !ok || findPacketFlow(handle) == nil || engines.set(handle, config) != 0 {
+		return -1
+	}
+	engines.bump(handle)
+	requestHandshakes(handle)
+	return 0
 }
 
 // Pair ONLY with wgTurnOnPacketFlow. Closing queues first interrupts C/Swift and
@@ -108,35 +150,37 @@ func wgWritePacketFlow(handle int32, buffer *C.uint8_t, length int32) int32 {
 	if flow == nil || buffer == nil || length < 20 || length > int32(flow.mtu) {
 		return -1
 	}
-	if flow.input.put(unsafe.Slice((*byte)(unsafe.Pointer(buffer)), int(length))) != nil {
+	switch flow.input.put(unsafe.Slice((*byte)(unsafe.Pointer(buffer)), int(length))) {
+	case nil:
+		return length
+	case errPacketFlowInput:
+		return 0 // not one whole IPv4 packet: dropped, the flow stays usable
+	default:
 		return -1
 	}
-	return length
 }
 
 // Only the observation bit crosses the ABI. The internal configuration may
 // contain sensitive values and must never be returned to Swift or logged.
-func singlePeerHandshake(settings string) bool {
+func anyPeerHandshake(settings string) bool {
 	const key = "last_handshake_time_sec="
-	var seen bool
 	for len(settings) > 0 {
 		var line string
 		line, settings, _ = strings.Cut(settings, "\n")
 		if raw, found := strings.CutPrefix(line, key); found {
 			value, err := strconv.ParseUint(raw, 10, 63)
-			if seen || err != nil || value == 0 {
-				return false
+			if err == nil && value > 0 {
+				return true
 			}
-			seen = true
 		}
 	}
-	return seen
+	return false
 }
 
 //export wgPacketFlowHandshake
 func wgPacketFlowHandshake(handle int32) int32 {
 	if findPacketFlow(handle) != nil {
-		if settings, ok := engines.get(handle); ok && singlePeerHandshake(settings) {
+		if settings, ok := engines.get(handle); ok && anyPeerHandshake(settings) {
 			return 1
 		}
 	}

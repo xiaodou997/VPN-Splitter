@@ -332,10 +332,9 @@ extension ManagedWireGuardInputError {
     var consumerMessage: String {
         switch self {
         case .outsideAllowedIPs: "地址超出此配置允许的范围，请检查 IP 地址或网段。"
-        case .dnsNotSupported: "此文件要求更改 DNS。请向提供方索取不带 DNS 设置的配置。"
-        case .singlePeer: "此文件设置了多个服务器。请选择只连接一台服务器的配置。"
-        case .endpoint: "服务器地址需要使用 IPv4 数字地址。请向提供方确认。"
-        case .ipv6: "暂不支持含 IPv6 的配置。请向提供方索取仅含 IPv4 的文件。"
+        case .infrastructureConflict: "规则中有地址属于 VPN 服务器或系统保留地址，不能走 VPN。请移除这条规则。"
+        case .endpoint: "文件缺少服务器地址，或服务器只有 IPv6 地址。请向提供方确认。"
+        case .ipv6: "此文件只含 IPv6 地址，暂不支持。请向提供方索取含 IPv4 的文件。"
         default: message
         }
     }

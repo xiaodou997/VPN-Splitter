@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: MIT
-"""Executable native-host sequencing with explicit platform/engine doubles, not native acceptance."""
-import os
+"""The real run (session, planning, delivery) with doubles for the system, the network and the engine."""
 from pathlib import Path
-import re
 import subprocess
 import sys
 import tempfile
@@ -19,21 +17,30 @@ class RuntimeHostTests(unittest.TestCase):
                 self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
                 return p.stdout
             suffix = 'dylib' if sys.platform == 'darwin' else 'so'
-            sources = ROOT / 'Packages/ProviderSession/Sources/ProviderSession'
-            run(['swiftc', '-swift-version', '6', '-warnings-as-errors', '-emit-library', '-emit-module',
-                '-module-name', 'ProviderSession', str(sources / 'ProviderSession.swift'),
-                str(sources / 'PacketFlowSettingsGate.swift'), '-o', str(work / ('libProviderSession.' + suffix))])
-            host = (ROOT / 'integrations/wireguard/ManagedPacketFlowSession.swift').read_text()
-            host = re.sub(r'^(?:@preconcurrency )?import (?!Foundation$|ProviderSession$)\w+\n', '', host, flags=re.M)
-            (work / 'Host.swift').write_text(host)
-            run(['swiftc', '-swift-version', '6', '-warnings-as-errors', '-parse-as-library',
-                '-I', str(work), '-L', str(work), '-lProviderSession',
-                str(ROOT / 'Packages/ProviderConfiguration/Sources/ProviderConfiguration/ManagedRunAuthorization.swift'),
-                str(FIXTURES / 'NativeRuntimeDoubles.swift'), str(work / 'Host.swift'),
-                str(FIXTURES / 'NativeRuntimeHarness.swift'), '-Xlinker', '-rpath', '-Xlinker', str(work),
-                '-o', str(work / 'harness')])
+            swift = ['swiftc', '-swift-version', '6', '-warnings-as-errors', '-enable-testing', '-I', str(work), '-L', str(work)]
+            built = []
+            def module(name, files):
+                run([*swift, '-D', 'SWIFT_PACKAGE', '-emit-library', '-emit-module', '-module-name', name, *['-l' + n for n in built],
+                    *map(str, files), '-o', str(work / ('lib' + name + '.' + suffix))])
+                built.append(name)
+            def package(name, target=None):
+                return sorted((ROOT / 'Packages' / name / 'Sources' / (target or name)).glob('*.swift'))
+            for name in ['PolicyCore', 'AppCore', 'ProviderConfiguration', 'ProviderSession', 'ManagedSettings']:
+                module(name, package(name))
+            flow = ROOT / 'tests/packet_flow/fixtures'
+            module('Network', [flow / 'Network.swift'])
+            module('NetworkExtension', [FIXTURES / 'NativeRuntimeSystem.swift'])
+            module('ManagedSettingsApple', package('ManagedSettings', 'ManagedSettingsApple'))
+            module('WireGuardKit', [flow / 'WireGuardModels.swift', flow / 'upstream/TunnelConfiguration+WgQuickConfig.swift',
+                flow / 'upstream/String+ArrayConversion.swift', ROOT / 'tools/wireguard/native/SplitterNativeConfiguration.swift',
+                FIXTURES / 'NativeRuntimeEngine.swift'])
+            native = ROOT / 'integrations/wireguard'
+            run([*swift, '-parse-as-library', *['-l' + n for n in built],
+                *[str(native / n) for n in ['ManagedPacketFlowSession.swift', 'ManagedWireGuardNativeInput.swift', 'ManagedServerNames.swift']],
+                *[str(FIXTURES / n) for n in ['NativeRuntimeDoubles.swift', 'NativeRuntimeHarness.swift']],
+                '-Xlinker', '-rpath', '-Xlinker', str(work), '-o', str(work / 'harness')])
             result = run([str(work / 'harness')])
-            self.assertIn('runtime-host=PASS scenarios=6', result)
+            self.assertIn('runtime-host=PASS scenarios=10', result)
             print(result.strip())
 
 if __name__ == '__main__': unittest.main()

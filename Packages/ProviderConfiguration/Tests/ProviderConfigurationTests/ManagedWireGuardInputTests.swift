@@ -79,8 +79,7 @@ final class ManagedWireGuardInputTests: XCTestCase {
             (source(), "10.21.0.0/24", .outsideAllowedIPs),
             (source(allowed: "0.0.0.0/0"), "198.51.100.9/32", .infrastructureConflict),
             (source(allowed: "0.0.0.0/0"), "127.0.0.1/32", .infrastructureConflict),
-            (source(endpoint: "host.example:1234"), "10.20.0.0/16", .endpoint),
-            (source(extra: "DNS = 192.0.2.1"), "10.20.0.0/16", .dnsNotSupported),
+            (source(endpoint: "[2001:db8::1]:51820"), "10.20.0.0/16", .endpoint),
             (source(allowed: "::/0"), "10.20.0.0/16", .ipv6)
         ]
         for (bytes, target, expected) in cases {
@@ -128,9 +127,35 @@ final class ManagedWireGuardInputTests: XCTestCase {
             reject(.outsideAllowedIPs) { _ = try prepare(source(allowed: range)) }
         }
     }
-    func testEndpointAndLocalAddressConflictsAreNotSilentlyCarvedOut() {
-        reject(.infrastructureConflict) { _ = try prepare(source(allowed: "0.0.0.0/0"), rules: "198.51.100.0/24") }
-        reject(.infrastructureConflict) { _ = try prepare(source(allowed: "0.0.0.0/0"), rules: "10.250.0.0/24") }
+    func testAWiderRuleKeepsTheServerAndOwnAddressDirect() throws {
+        // The usual wish: reach the other devices of the VPN's own subnet.
+        for (rule, kept) in [("10.250.0.0/24", "10.250.0.2/32"), ("198.51.100.0/24", "198.51.100.9/32")] {
+            let checked = try prepare(source(address: "10.250.0.2/24", allowed: "0.0.0.0/0"), rules: rule)
+            XCTAssertEqual(checked.policy.rules.count, 1)
+            XCTAssertEqual(checked.vpnRouteCount, 8, "the /24 without one address")
+            let address = InfrastructureRequirement(id: "own", role: .localAddress, cidr: try IPv4CIDR(kept))
+            let policy = ManagedWireGuardInput.keepingDirect(checked.policy, [address])
+            XCTAssertEqual(policy.rules.map(\.action), [.direct, .vpn])
+            XCTAssertEqual(policy.rules[0].match, .ipv4(address.cidr))
+        }
+        // The address itself cannot be a VPN target.
+        for rule in ["198.51.100.9/32", "10.250.0.2/32", "198.51.100.0/24\n198.51.100.9/32"] {
+            reject(.infrastructureConflict) { _ = try prepare(source(allowed: "0.0.0.0/0"), rules: rule) }
+        }
+    }
+    func testOnlyRequirementsInsideARuleBecomeExceptions() throws {
+        let policy = try prepare(source(allowed: "0.0.0.0/0"), rules: "10.0.0.0/8").policy
+        func kept(_ role: InfrastructureRole, _ cidr: String) throws -> Int {
+            ManagedWireGuardInput.keepingDirect(policy, [.init(id: "x", role: role, cidr: try IPv4CIDR(cidr))]).rules.count - 1
+        }
+        XCTAssertEqual(try kept(.physicalLAN, "10.1.2.0/24"), 1)
+        XCTAssertEqual(try kept(.physicalLAN, "192.168.1.0/24"), 0)
+        XCTAssertEqual(try kept(.physicalLAN, "10.0.0.0/8"), 0, "the whole rule is the local network")
+        XCTAssertEqual(try kept(.vpnDNS, "10.1.2.3/32"), 0, "a VPN resolver belongs in the VPN")
+        // A second rule inside the local network must not vanish behind the exception.
+        let nested = try prepare(source(allowed: "0.0.0.0/0"), rules: "10.0.0.0/8\n10.1.2.5/32").policy
+        let lan = InfrastructureRequirement(id: "lan", role: .physicalLAN, cidr: try IPv4CIDR("10.1.2.0/24"))
+        XCTAssertEqual(ManagedWireGuardInput.keepingDirect(nested, [lan]).rules, nested.rules)
     }
     func testReservedTargetsAndDefaultRouteAreRejectedAsConflicts() {
         for rule in ["0.0.0.0/0", "127.0.0.1/32", "169.254.1.2/32", "224.0.0.1/32", "255.255.255.255/32", "0.0.0.1/32"] {
@@ -162,23 +187,37 @@ final class ManagedWireGuardInputTests: XCTestCase {
         reject(.configuration) { _ = try prepare(Data(text.replacingOccurrences(of: "PrivateKey = \(privateKey)", with: "").utf8)) }
         reject(.configuration) { _ = try prepare(Data(text.replacingOccurrences(of: "PublicKey = \(publicKey)", with: "").utf8)) }
     }
-    func testMultiplePeersAreNotDropped() {
+    func testSeveralPeersEachCarryTheirOwnRanges() throws {
         var config = source()
-        config.append(Data("\n[Peer]\nPublicKey = \(Data(repeating: 4, count: 32).base64EncodedString())\nAllowedIPs = 10.21.0.0/16\nEndpoint = 203.0.113.1:51820\n".utf8))
-        reject(.singlePeer) { _ = try prepare(config) }
+        config.append(Data("\n[Peer]\nPublicKey = \(Data(repeating: 4, count: 32).base64EncodedString())\nAllowedIPs = 10.21.0.0/16\nEndpoint = vpn.example:51820\n".utf8))
+        let checked = try prepare(config, rules: "10.20.1.0/24\n10.21.1.0/24")
+        XCTAssertEqual(checked.part.peers.map(\.metadata.id), ["peer-1", "peer-2"])
+        XCTAssertEqual(checked.vpnRouteCount, 2)
+        reject(.outsideAllowedIPs) { _ = try prepare(config, rules: "10.22.0.0/16") }
+        // The engine would give a shared range to the last peer only.
+        config.append(Data("\n[Peer]\nPublicKey = \(Data(repeating: 5, count: 32).base64EncodedString())\nAllowedIPs = 10.21.0.0/16\nEndpoint = 203.0.113.1:51820\n".utf8))
+        reject(.policy) { _ = try prepare(config) }
     }
-    func testIPv6InAnyNetworkFieldIsRejected() {
-        let configs = [source(address: "10.250.0.2/32, fd00::2/128"), source(endpoint: "[2001:db8::1]:51820"),
-                       source(allowed: "10.20.0.0/16, ::/0"), source(extra: "DNS = 2001:db8::53")]
-        for config in configs { reject(.ipv6) { _ = try prepare(config) } }
+    func testIPv6IsLeftOutAndReported() throws {
+        for config in [source(address: "10.250.0.2/32, fd00::2/128"), source(allowed: "10.20.0.0/16, ::/0")] {
+            let part = try prepare(config).part
+            XCTAssertTrue(part.ignoresIPv6); XCTAssertFalse(part.ignoresDNS)
+            XCTAssertEqual(part.addresses.map(\.text), ["10.250.0.2/32"])
+            XCTAssertEqual(part.peers[0].ranges.map(\.text), ["10.20.0.0/16"])
+        }
+        reject(.ipv6) { _ = try prepare(source(address: "fd00::2/128")) }
+        reject(.ipv6) { _ = try prepare(source(allowed: "::/0")) }
+        XCTAssertFalse(try prepare().part.ignoresIPv6)
     }
-    func testDNSAddressesAndSearchDomainsRequireFutureExplicitPlan() {
-        for value in ["10.20.0.53", "corp.example", "10.20.0.53, corp.example"] {
-            reject(.dnsNotSupported) { _ = try prepare(source(extra: "DNS = \(value)")) }
+    func testDNSStaysWithTheSystemAndIsReported() throws {
+        for value in ["10.20.0.53", "corp.example", "2001:db8::53", "10.20.0.53, corp.example"] {
+            let checked = try prepare(source(extra: "DNS = \(value)"))
+            XCTAssertTrue(checked.part.ignoresDNS); XCTAssertFalse(checked.part.ignoresIPv6)
         }
     }
-    func testEndpointMustBePresentNumericAndUnicast() {
-        for value in ["vpn.example:51820", "127.0.0.1:51820", "0.0.0.0:51820", "224.0.0.1:51820", "169.254.1.2:51820"] {
+    func testEndpointMustBePresentAndUnicastOrAName() throws {
+        XCTAssertEqual(try prepare(source(endpoint: "vpn.example:51820")).part.peers[0].metadata.endpoint?.isHostname, true)
+        for value in ["[2001:db8::1]:51820", "127.0.0.1:51820", "0.0.0.0:51820", "224.0.0.1:51820", "169.254.1.2:51820"] {
             reject(.endpoint) { _ = try prepare(source(endpoint: value)) }
         }
         let missing = String(decoding: source(), as: UTF8.self).replacingOccurrences(of: "Endpoint = 198.51.100.9:51820", with: "")

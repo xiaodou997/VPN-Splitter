@@ -47,7 +47,7 @@ class SettingsContracts(unittest.TestCase):
         source = (PACKAGE / 'Sources/ManagedSettings/SettingsDraft.swift').read_text()
         self.assertIn('plan.input.wireGuardPeers == input.protocolPeers', source)
         self.assertIn('input == current', source)
-        self.assertIn('direct.count <= maxRoutes - included.count', source)
+        self.assertIn('excluded.count <= maxRoutes - included.count', source)
         self.assertNotIn('public init(', source)
         self.assertNotIn('Codable', source)
 

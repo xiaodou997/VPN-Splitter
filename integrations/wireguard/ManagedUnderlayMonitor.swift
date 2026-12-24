@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT
 import Foundation
-@preconcurrency import Network
 import SystemConfiguration
 import Darwin
 import PolicyCore
+import ProviderConfiguration
 
 /// Read-only observations. No shell, DNS query, guessed en0, saved gateway replay,
 /// private packetFlow access, or route writes. Unsupported/ambiguous paths fail.
@@ -27,93 +27,84 @@ struct ManagedUnderlaySnapshot: Equatable, Sendable {
         }
         return .init(context: context, infrastructure: values)
     }
+    /// 80 bytes are the WireGuard and IP headers. A larger configured value would only
+    /// be fragmented on this network.
     func resolvedMTU(_ configured: Int?) throws -> Int {
-        let ceiling = mtu - 80
-        let value = configured ?? min(1280, ceiling)
-        guard (576...65535).contains(value), value <= ceiling else { throw ManagedUnderlayError.unsupported }
+        let value = min(configured ?? 1280, mtu - 80)
+        guard value >= 576 else { throw ManagedRunFailure.network }
         return value
     }
 }
-enum ManagedUnderlayError: Error { case unavailable, unsupported, changed }
 
+/// The physical network under the tunnel, read again after each system notification.
+/// Nothing is polled. A network that cannot be used is a value like any other: the
+/// session waits and goes on when a usable one is back.
 @MainActor
 final class ManagedUnderlayMonitor {
-    private let queue = DispatchQueue(label: "vpnsplitter.underlay")
-    private let path = NWPathMonitor()
-    private var timer: DispatchSourceTimer?
-    private var stopped = false
-    private var baseline: ManagedUnderlaySnapshot?
-    private var initial: ((Result<ManagedUnderlaySnapshot, ManagedUnderlayError>) -> Void)?
+    typealias State = Result<ManagedUnderlaySnapshot, ManagedRunFailure>
+    private(set) var state: State = .failure(.network)
+    private var store: SCDynamicStore?
     private var changed: (() -> Void)?
+    private var pending: Task<Void, Never>?
 
-    func start(initial: @escaping (Result<ManagedUnderlaySnapshot, ManagedUnderlayError>) -> Void,
-               changed: @escaping () -> Void) {
-        self.initial = initial; self.changed = changed
-        path.pathUpdateHandler = { [weak self] path in
-            // Do not pass NWPath between actors; only the bounded result leaves this queue.
-            let usable = path.status == .satisfied && path.supportsIPv4 &&
-                (path.usesInterfaceType(.wifi) || path.usesInterfaceType(.wiredEthernet))
-            Task { @MainActor in
-                guard let self, !self.stopped else { return }
-                if !usable { self.reject(); return }
-                self.sample()
-            }
-        }
-        path.start(queue: queue)
-        // SCDynamicStore/getifaddrs re-observation also catches DHCP/MTU changes that
-        // need not change NWPath's status. No topology is synthesized on read failure.
-        let timer = DispatchSource.makeTimerSource(queue: queue)
-        timer.schedule(deadline: .now() + 1, repeating: 1)
-        timer.setEventHandler { [weak self] in Task { @MainActor in
-            guard let self, !self.stopped, self.baseline != nil else { return }; self.sample()
-        } }
-        self.timer = timer; timer.resume()
-    }
-    func checkNow() throws {
-        guard !stopped, let baseline, try Self.capture(rejectTunnels: false) == baseline else {
-            throw ManagedUnderlayError.changed
-        }
+    /// `changed` is called for later differences only.
+    func start(changed: @escaping () -> Void) throws {
+        guard store == nil else { throw ManagedRunFailure.unavailable }
+        self.changed = changed
+        var context = SCDynamicStoreContext(version: 0, info: Unmanaged.passUnretained(self).toOpaque(),
+                                            retain: nil, release: nil, copyDescription: nil)
+        guard let store = SCDynamicStoreCreate(nil, "VPN-Splitter underlay" as CFString, { _, _, info in
+            guard let info else { return }
+            // Delivered on the main queue; stop() ends delivery before this object can go.
+            MainActor.assumeIsolated { Unmanaged<ManagedUnderlayMonitor>.fromOpaque(info).takeUnretainedValue().schedule() }
+        }, &context),
+              SCDynamicStoreSetNotificationKeys(store, ["State:/Network/Global/IPv4"] as CFArray,
+                  ["State:/Network/Service/[^/]+/IPv4", "State:/Network/Interface/[^/]+/(IPv4|Link)"] as CFArray),
+              SCDynamicStoreSetDispatchQueue(store, .main) else { throw ManagedRunFailure.unavailable }
+        self.store = store
+        state = Self.capture(rejectTunnels: true)
     }
     func stop() {
-        guard !stopped else { return }
-        stopped = true; path.cancel(); timer?.cancel(); timer = nil
-        initial = nil; changed = nil
+        pending?.cancel(); pending = nil; changed = nil
+        if let store { SCDynamicStoreSetDispatchQueue(store, nil) }
+        store = nil
     }
-    private func sample() {
-        guard !stopped else { return }
-        do {
-            let observed = try Self.capture(rejectTunnels: baseline == nil)
-            if let baseline {
-                if observed != baseline { reject() }
-            } else {
-                baseline = observed; let ready = initial; initial = nil; ready?(.success(observed))
-            }
-        } catch { reject() }
+    /// One switch of networks arrives as several notifications.
+    private func schedule() {
+        pending?.cancel()
+        pending = Task { @MainActor [weak self] in
+            do { try await Task.sleep(for: .milliseconds(400)) } catch { return }
+            guard let self, self.store != nil else { return }
+            let next = Self.capture(rejectTunnels: false)
+            guard next != self.state else { return }
+            self.state = next
+            self.changed?()
+        }
     }
-    private func reject() {
-        let ready = initial; let invalidated = changed
-        stop()
-        if let ready { ready(.failure(.unavailable)) } else { invalidated?() }
+    private static func capture(rejectTunnels: Bool) -> State {
+        do { return .success(try read(rejectTunnels: rejectTunnels)) }
+        catch { return .failure(error as? ManagedRunFailure ?? .network) }
     }
-    private static func capture(rejectTunnels: Bool) throws -> ManagedUnderlaySnapshot {
-        guard let store = SCDynamicStoreCreate(nil, "VPN-Splitter underlay" as CFString, nil, nil),
+    private static func read(rejectTunnels: Bool) throws -> ManagedUnderlaySnapshot {
+        guard let store = SCDynamicStoreCreate(nil, "VPN-Splitter underlay read" as CFString, nil, nil),
               let global = SCDynamicStoreCopyValue(store, "State:/Network/Global/IPv4" as CFString) as? [String: Any],
               let service = global["PrimaryService"] as? String,
               let name = global["PrimaryInterface"] as? String,
-              !service.isEmpty, service.utf8.count <= 128, name.utf8.count <= 32,
-              let values = SCDynamicStoreCopyValue(store, "State:/Network/Service/\(service)/IPv4" as CFString) as? [String: Any],
+              !service.isEmpty, service.utf8.count <= 128, name.utf8.count <= 32 else { throw ManagedRunFailure.network }
+        if rejectTunnels && ["utun", "tun", "ppp", "ipsec"].contains(where: name.hasPrefix) { throw ManagedRunFailure.otherVPN }
+        guard let values = SCDynamicStoreCopyValue(store, "State:/Network/Service/\(service)/IPv4" as CFString) as? [String: Any],
               values["InterfaceName"] as? String == name,
               let router = values["Router"] as? String, (try? IPv4Address(router)) != nil,
               let all = SCNetworkInterfaceCopyAll() as? [SCNetworkInterface],
               let physical = all.first(where: { SCNetworkInterfaceGetBSDName($0) as String? == name }),
               let kind = SCNetworkInterfaceGetInterfaceType(physical) as String?,
               [kSCNetworkInterfaceTypeEthernet as String, kSCNetworkInterfaceTypeIEEE80211 as String].contains(kind) else {
-            throw ManagedUnderlayError.unsupported
+            throw ManagedRunFailure.network
         }
         var mtu: Int32 = 0
-        guard SCNetworkInterfaceCopyMTU(physical, &mtu, nil, nil), mtu >= 656 else { throw ManagedUnderlayError.unsupported }
+        guard SCNetworkInterfaceCopyMTU(physical, &mtu, nil, nil), mtu >= 656 else { throw ManagedRunFailure.network }
         var first: UnsafeMutablePointer<ifaddrs>?
-        guard getifaddrs(&first) == 0, let first else { throw ManagedUnderlayError.unavailable }
+        guard getifaddrs(&first) == 0, let first else { throw ManagedRunFailure.network }
         defer { freeifaddrs(first) }
         var addresses: [ManagedUnderlaySnapshot.Address] = []
         var cursor: UnsafeMutablePointer<ifaddrs>? = first
@@ -124,7 +115,7 @@ final class ManagedUnderlayMonitor {
             let interface = String(cString: entry.ifa_name)
             if rejectTunnels && (interface.hasPrefix("utun") || interface.hasPrefix("tun") ||
                                 entry.ifa_flags & UInt32(IFF_POINTOPOINT) != 0) {
-                throw ManagedUnderlayError.unsupported
+                throw ManagedRunFailure.otherVPN
             }
             guard interface == name, let mask = entry.ifa_netmask,
                   mask.pointee.sa_family == UInt8(AF_INET),
@@ -133,14 +124,14 @@ final class ManagedUnderlayMonitor {
             let netmask = UnsafeRawPointer(mask).assumingMemoryBound(to: sockaddr_in.self).pointee.sin_addr
             let bits = UInt32(bigEndian: netmask.s_addr)
             let prefix = bits.nonzeroBitCount
-            guard prefix > 0, bits == (UInt32.max << (32 - prefix)) else { throw ManagedUnderlayError.unsupported }
+            guard prefix > 0, bits == (UInt32.max << (32 - prefix)) else { throw ManagedRunFailure.network }
             addresses.append(.init(address: IPv4Address(rawValue: UInt32(bigEndian: ip.s_addr)).description, prefix: prefix))
         }
-        guard !addresses.isEmpty, addresses.count <= 16 else { throw ManagedUnderlayError.unsupported }
+        guard !addresses.isEmpty, addresses.count <= 16 else { throw ManagedRunFailure.network }
         addresses.sort { $0.address == $1.address ? $0.prefix < $1.prefix : $0.address < $1.address }
         // Read the global selection again; reject a change during this observation.
         guard let after = SCDynamicStoreCopyValue(store, "State:/Network/Global/IPv4" as CFString) as? NSDictionary,
-              after.isEqual(to: global) else { throw ManagedUnderlayError.changed }
+              after.isEqual(to: global) else { throw ManagedRunFailure.network }
         return .init(service: service, interface: name, gateway: router, addresses: addresses, mtu: Int(mtu))
     }
 }

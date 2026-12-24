@@ -61,7 +61,7 @@ class PacketFlowTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix='vpn-flow-go-') as directory:
             root = self.fixture_engine(directory)
             output = self.run_checked(['go', 'test', '-race', '-count=1', '-timeout=30s', '-v', './splitterbridge'], cwd=root, env=self.go_environment())
-            self.assertEqual(output.count('--- PASS: TestFlow'), 18)
+            self.assertEqual(output.count('--- PASS: TestFlow'), 19)
             print(output.strip())
 
     def test_swift_c_go_packet_pump_and_conversion(self):
@@ -83,19 +83,21 @@ class PacketFlowTests(unittest.TestCase):
                 self.run_checked(args, cwd=root)
             module('Network', [FIXTURE / 'Network.swift'])
             module('NetworkExtension', [FIXTURE / 'NetworkExtension.swift'])
-            module('PolicyCore', [FIXTURE / 'PolicyCore.swift'])
-            module('ProviderConfiguration', [FIXTURE / 'ProviderConfiguration.swift'], ['PolicyCore'])
+            def package(name): return sorted((ROOT / 'Packages' / name / 'Sources' / name).glob('*.swift'))
+            module('PolicyCore', package('PolicyCore'))
+            module('AppCore', package('AppCore'), ['PolicyCore'])
+            module('ProviderConfiguration', package('ProviderConfiguration'), ['PolicyCore', 'AppCore'])
             module('WireGuardKit', [FIXTURE / 'WireGuardModels.swift',
                    FIXTURE / 'upstream/TunnelConfiguration+WgQuickConfig.swift', FIXTURE / 'upstream/String+ArrayConversion.swift',
                    TOOLS / 'native/SplitterNativeConfiguration.swift', TOOLS / 'native/SplitterPacketFlowBackend.swift'],
                    ['Network', 'NetworkExtension'], archive=True)
             executable = root / 'flow-harness'
             self.run_checked(['swiftc', '-swift-version', '6', '-warnings-as-errors', '-parse-as-library',
-                '-I', str(root), '-L', str(root), '-lWireGuardKit', '-lNetwork', '-lNetworkExtension', '-lPolicyCore', '-lProviderConfiguration',
+                '-I', str(root), '-L', str(root), '-lWireGuardKit', '-lNetwork', '-lNetworkExtension', '-lPolicyCore', '-lAppCore', '-lProviderConfiguration',
                 str(ROOT / 'integrations/wireguard/ManagedWireGuardNativeInput.swift'), str(FIXTURE / 'PacketFlowHarness.swift'), '-o', str(executable)], cwd=root)
             env = dict(os.environ); env['DYLD_LIBRARY_PATH' if sys.platform == 'darwin' else 'LD_LIBRARY_PATH'] = str(root)
             output = self.run_checked([str(executable)], env=env, timeout=30)
-            self.assertIn('packet-flow-harness=PASS scenarios=19', output)
+            self.assertIn('packet-flow-harness=PASS scenarios=18', output)
             self.assertIn('network=NOT_APPLIED', output)
             print(output.strip())
 

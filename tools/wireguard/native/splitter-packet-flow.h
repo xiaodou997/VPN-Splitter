@@ -6,6 +6,8 @@
 // The bridge copies input and never retains a caller-owned pointer.
 int32_t wgTurnOnPacketFlow(const char *settings, int32_t mtu);
 int32_t wgPacketFlowHandshake(int32_t handle);
+// New peer endpoints, new sockets and new handshakes after a change of network.
+int32_t wgRefreshPacketFlow(int32_t handle, const char *endpoints);
 void wgTurnOffPacketFlow(int32_t handle);
 int32_t wgReadPacketFlow(int32_t handle, uint8_t *buffer, int32_t capacity);
 int32_t wgWritePacketFlow(int32_t handle, const uint8_t *buffer, int32_t length);

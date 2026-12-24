@@ -44,6 +44,19 @@ final class PacketFlowSettingsGateTests: XCTestCase {
         s.clear?(true); await settle(); XCTAssertTrue(s.gate.clearAcknowledged)
         XCTAssertEqual(s.events, [.applySubmitted, .applyAcknowledged, .clearSubmitted, .clearAcknowledged])
     }
+    func testReplacementRunsOnceAndRemovalWaitsForIt() async {
+        let s = Settings(); var results: [Bool] = []; var second: (@Sendable (Bool) -> Void)?
+        func note(_ result: Result<Void, ProviderSessionFailure>) { if case .success = result { results.append(true) } else { results.append(false) } }
+        s.gate.replace({ _ in XCTFail("nothing to replace yet") }, completion: note)
+        s.gate.apply(completion: note)
+        s.gate.replace({ _ in XCTFail("the first change is not finished") }, completion: note)
+        s.apply?(true); await settle(); XCTAssertEqual(results, [false, false, true])
+        s.gate.replace({ second = $0 }, completion: note)
+        s.gate.remove { _ in }; XCTAssertEqual(results, [false, false, true, false]); XCTAssertEqual(s.clearCount, 0)
+        second?(true); await settle(); XCTAssertEqual(s.clearCount, 1); XCTAssertEqual(results.count, 4)
+        s.gate.replace({ _ in XCTFail("the settings are being removed") }, completion: note)
+        XCTAssertEqual(results.count, 5)
+    }
     func testFailedApplyStillRequiresClear() async {
         let s = Settings(); var failed = false
         s.gate.apply { if case .failure(.backendStart) = $0 { failed = true } }

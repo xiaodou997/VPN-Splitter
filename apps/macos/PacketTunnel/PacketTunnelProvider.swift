@@ -61,7 +61,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
             do {
                 #if VPNSPLITTER_PACKET_FLOW_RUNTIME
                 guard self.flowSession == nil else {
-                    reply.finish(NSError(domain: "VPNSplitter.Runtime", code: 2010)); return
+                    reply.finish(ManagedRunFailure.unavailable.error); return
                 }
                 #endif
                 guard let ownerUID = requestedUID, let runtime = ManagedExtensionRuntime.shared else {
@@ -94,14 +94,16 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
                                 Self.log.notice("WG_RUNTIME_ENGINE_READY attempt=\(launch.request.attemptID.uuidString, privacy: .public) handshake=NOT_VERIFIED")
                                 reply.finish(nil)
                             case .failure:
-                                reply.finish(NSError(domain: "VPNSplitter.Runtime", code: 2011,
-                                    userInfo: [NSLocalizedDescriptionKey: "WireGuard startup failed or was cancelled. System recovery must be checked independently."]))
+                                // The session names its reason right after this callback.
+                                Task { @MainActor in
+                                    if self.flowSession === session { self.flowSession = nil }
+                                    reply.finish((session.reason ?? .unavailable).error)
+                                }
                             }
                         }
                     } catch {
                         received.authorization?.invalidate(); runtime.finishRun(launch.request.attemptID)
-                        reply.finish(NSError(domain: "VPNSplitter.Runtime", code: 2010,
-                            userInfo: [NSLocalizedDescriptionKey: "Another runtime attempt is active or authorization is unavailable."]))
+                        reply.finish((error as? ManagedRunFailure ?? .unavailable).error)
                     }
                     return
                 }
@@ -147,16 +149,9 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
         #endif
     }
     #if VPNSPLITTER_PACKET_FLOW_RUNTIME
-    override func sleep(completionHandler: @escaping () -> Void) {
-        // No sleep/wake roaming is promised: invalidate and stop; wake never reconnects.
-        let reply = ManagedProviderCompletion { _ in completionHandler() }
-        Task { @MainActor in
-            self.cancelTunnelWithError(NSError(domain: "VPNSplitter.Runtime", code: 2012,
-                userInfo: [NSLocalizedDescriptionKey: "Stopped for sleep; reconnect explicitly after waking."]))
-            if let session = self.flowSession { session.stop { _ in reply.finish(nil) } }
-            else { reply.finish(nil) }
-        }
-    }
+    /// The tunnel stays up during sleep. The engine cannot send, and gets new sockets on waking.
+    override func sleep(completionHandler: @escaping () -> Void) { completionHandler() }
+    override func wake() { Task { @MainActor in self.flowSession?.woke() } }
     #endif
 }
 

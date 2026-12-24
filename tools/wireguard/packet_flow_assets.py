@@ -17,7 +17,7 @@ NATIVE_FILES = ['SplitterNativeConfiguration.swift', 'SplitterPacketFlowBackend.
 SOURCES = (['tools/wireguard/bridge/' + name for name in GO_FILES] +
            ['tools/wireguard/native/' + name for name in NATIVE_FILES] +
            ['integrations/wireguard/ManagedWireGuardNativeInput.swift', 'tools/wireguard/packet_flow_assets.py'])
-FLOW_SYMBOLS = {'_wgPacketFlowHandshake', '_wgTurnOnPacketFlow', '_wgTurnOffPacketFlow', '_wgReadPacketFlow', '_wgWritePacketFlow'}
+FLOW_SYMBOLS = {'_wgPacketFlowHandshake', '_wgRefreshPacketFlow', '_wgTurnOnPacketFlow', '_wgTurnOffPacketFlow', '_wgReadPacketFlow', '_wgWritePacketFlow'}
 
 
 def blob(data: bytes) -> str:

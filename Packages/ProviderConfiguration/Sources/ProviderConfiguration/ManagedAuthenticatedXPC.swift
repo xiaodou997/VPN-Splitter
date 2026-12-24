@@ -242,8 +242,8 @@ final class ManagedXPCClient {
         connection = NSXPCConnection(machServiceName: identity.service, options: .privileged)
         connection.setCodeSigningRequirement(identity.peers.requirement(provider: true))
         connection.remoteObjectInterface = NSXPCInterface(with: ManagedCredentialXPC.self)
-        connection.invalidationHandler = { [weak self] in Task { @MainActor in self?.close() } }
-        connection.interruptionHandler = { [weak self] in Task { @MainActor in self?.close() } }
+        connection.invalidationHandler = { @Sendable [weak self] in Task { @MainActor in self?.close() } }
+        connection.interruptionHandler = { @Sendable [weak self] in Task { @MainActor in self?.close() } }
         connection.resume()
     }
     func hello(ownerUID: UInt32) async throws -> ManagedDeliveryChallenge {
@@ -274,7 +274,7 @@ final class ManagedXPCClient {
         defer { pending = nil }
         return try await withCheckedThrowingContinuation { continuation in
             let reply = ManagedReply<Data>(continuation); pending = reply
-            guard let proxy = connection.remoteObjectProxyWithErrorHandler({ _ in
+            guard let proxy = connection.remoteObjectProxyWithErrorHandler({ @Sendable _ in
                 Task { @MainActor in reply.finish(.failure(ManagedTransferError.connectionClosed)) }
             }) as? ManagedCredentialXPC else {
                 reply.finish(.failure(ManagedTransferError.connectionClosed)); return

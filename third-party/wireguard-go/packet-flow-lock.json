@@ -8,14 +8,14 @@
     "Sources/WireGuardKitGo/wireguard.h": "fdb66c2dee8ae74067501bc31dc6548e9d6f40cf"
   },
   "sources": {
-    "tools/wireguard/bridge/packet-flow-api.go": "c771e8f9e318ddcb0f1123339b356895bec4717e",
+    "tools/wireguard/bridge/packet-flow-api.go": "999bee478af9c36f833f3c75372c7d14c3113837",
     "tools/wireguard/bridge/packet-flow-queue.go": "14d353c6b22ff2cf53d27e397072cc2aff2adac5",
-    "tools/wireguard/bridge/packet-flow-tun.go": "69a59b3ff606363bfe2b469105cccf9e94a9bcbc",
+    "tools/wireguard/bridge/packet-flow-tun.go": "e5093252f7a59861fcc920e2e48d0153cf460727",
     "tools/wireguard/bridge/packet-flow-queue_test.go": "068e156f9739d30eea29f9c7472a2aabd1329cdf",
     "tools/wireguard/native/SplitterNativeConfiguration.swift": "aa51c61c5ab60387ef954566872da8cef99deb2a",
-    "tools/wireguard/native/SplitterPacketFlowBackend.swift": "49c52bb3a16f99fe9f7543916faa886c43229a82",
-    "tools/wireguard/native/splitter-packet-flow.h": "1da2f66cc9a2ccf080c9424857b900fc35292c15",
-    "integrations/wireguard/ManagedWireGuardNativeInput.swift": "8ba656f623441cfe8d885cfa7246f9e05f271282",
-    "tools/wireguard/packet_flow_assets.py": "58f3f7a1de531f7d4b90cd915ec5dd2c6f7bc722"
+    "tools/wireguard/native/SplitterPacketFlowBackend.swift": "f074941c7c47b29e8d59c1fb8204c37a4d247e20",
+    "tools/wireguard/native/splitter-packet-flow.h": "58cef6370ed5f354eb37f8c45439bcdb25e5ecbc",
+    "integrations/wireguard/ManagedWireGuardNativeInput.swift": "402676af774aad8e462217d2df8ced0516703fd2",
+    "tools/wireguard/packet_flow_assets.py": "6847410ff0b1b598d1ce13b02bfaef5b3c0a3b17"
   }
 }

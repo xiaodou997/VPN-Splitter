@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Real Swift pump -> real C ABI -> real Go queues/tun -> FAKE plaintext echo engine.
-// Framework, model, admission, lifecycle and engine doubles are explicit.
+// Admission is the real one. Framework, model, lifecycle and engine doubles are explicit.
 import Foundation
 import Dispatch
 import NetworkExtension
@@ -49,40 +49,67 @@ struct PacketFlowHarness {
             }
         }
         func native(_ text: String? = nil) throws -> ManagedWireGuardNativeInput {
-            try ManagedWireGuardNativeInput(CheckedManagedWireGuardInput(text ?? config))
+            try ManagedWireGuardNativeInput(ManagedWireGuardInput.prepare(configuration: Data((text ?? config).utf8),
+                policyArchive: ManagedWireGuardInput.encodeIncludePolicy("10.99.1.0/24")))
         }
         func start(_ provider: NEPacketTunnelProvider, live: Flag = Flag(), failure: Failures = Failures(), configuration: TunnelConfiguration? = nil, mtu: Int = 1420) throws -> SplitterPacketFlowBackend {
-            try SplitterPacketFlowBackend.start(provider: provider, configuration: configuration ?? native().makeConfiguration(), mtu: mtu, isCurrent: { live.value }, failure: { failure.add($0) })
+            try SplitterPacketFlowBackend.start(provider: provider, configuration: configuration ?? native().makeConfiguration(servers: [nil]), mtu: mtu, isCurrent: { live.value }, failure: { failure.add($0) })
         }
         func packet(_ byte: UInt8 = 7) -> Data {
             var p = Data(repeating: byte, count: 64); p[0] = 0x45; p[2] = 0; p[3] = 64; return p
         }
         try scenario("native-fields-and-all-keys") {
-            let value = try native(); let c = value.makeConfiguration()
+            let value = try native(); let c = try value.makeConfiguration(servers: [nil])
             precondition(c.interface.privateKey.base64Key == privateKey)
             precondition(c.peers[0].publicKey.base64Key == publicKey && c.peers[0].preSharedKey?.base64Key == psk)
             precondition(c.interface.addresses[0].stringRepresentation == "10.55.0.2/24")
             precondition(c.peers[0].allowedIPs.map(\.stringRepresentation) == ["10.99.0.0/16", "10.88.0.7/32"])
             precondition(c.interface.listenPort == 0 && c.interface.mtu == 1420 && c.peers[0].persistentKeepAlive == 0)
-            precondition(value.policy == IPv4Policy(73))
+            precondition(value.policy.rules.count == 1 && value.serverNames == [nil])
         }
         try scenario("bom-crlf-off-normalization") {
             let value = try native("\u{feff}" + config.replacingOccurrences(of: "\n", with: "\r\n"))
-            precondition(value.makeConfiguration().peers[0].persistentKeepAlive == 0)
+            let c = try value.makeConfiguration(servers: [nil]); precondition(c.peers[0].persistentKeepAlive == 0)
         }
         try scenario("fresh-reference-and-redaction") {
-            let value = try native(); let c = value.makeConfiguration(); c.peers.removeAll(); c.interface.addresses.removeAll()
-            precondition(value.makeConfiguration().peers.count == 1 && value.makeConfiguration().interface.addresses.count == 1)
+            let value = try native(); let c = try value.makeConfiguration(servers: [nil]); c.peers.removeAll(); c.interface.addresses.removeAll()
+            let again = try value.makeConfiguration(servers: [nil]); precondition(again.peers.count == 1 && again.interface.addresses.count == 1)
             precondition(Mirror(reflecting: value).children.isEmpty && !String(reflecting: value).contains(privateKey))
         }
-        try scenario("native-projection-mismatch") {
-            var metadata = Metadata(); metadata.mtu = 1400
-            do { _ = try ManagedWireGuardNativeInput(CheckedManagedWireGuardInput(config, metadata: metadata)); preconditionFailure() }
-            catch { precondition(error as? ManagedWireGuardNativeInputError == .projectionChanged) }
+        try scenario("dns-ipv6-and-names-leave-the-ipv4-part") {
+            let second = Data(repeating: 4, count: 32).base64EncodedString(), third = Data(repeating: 5, count: 32).base64EncodedString()
+            let value = try native("""
+            [Interface]
+            PrivateKey = \(privateKey)
+            Address = 10.55.0.2/24, fd00::2/64
+            DNS = 1.1.1.1, fd00::53, corp.example
+            [Peer]
+            PublicKey = \(publicKey)
+            AllowedIPs = 0.0.0.0/0, ::/0
+            Endpoint = vpn.example.com:51820
+            [Peer]
+            PublicKey = \(third)
+            AllowedIPs = fd00:1::/64
+            Endpoint = [2001:db8::1]:51820
+            [Peer]
+            PublicKey = \(second)
+            AllowedIPs = 10.77.0.0/16
+            Endpoint = 198.51.100.30:51821
+            """)
+            precondition(value.serverNames == ["vpn.example.com", nil])
+            do { _ = try value.makeConfiguration(servers: [nil, nil]); preconditionFailure() } catch {}
+            do { _ = try value.makeConfiguration(servers: ["other.example", nil]); preconditionFailure() } catch {}
+            let c = try value.makeConfiguration(servers: ["198.51.100.40", nil])
+            precondition(c.interface.addresses.map(\.stringRepresentation) == ["10.55.0.2/24"])
+            precondition(c.interface.dns.isEmpty && c.interface.dnsSearch.isEmpty)
+            precondition(c.peers.map(\.publicKey.base64Key) == [publicKey, second])
+            precondition(c.peers.map { $0.allowedIPs.map(\.stringRepresentation) } == [["0.0.0.0/0"], ["10.77.0.0/16"]])
+            precondition(c.peers.map { $0.endpoint?.stringRepresentation } == ["198.51.100.40:51820", "198.51.100.30:51821"])
+            let b = try start(NEPacketTunnelProvider(), configuration: c); b.stop()
         }
-        try scenario("upstream-parser-error-redaction") {
+        try scenario("unknown-field-error-redaction") {
             do { _ = try native(config + "\nSENSITIVE_UNKNOWN_FIELD = SENSITIVE_SECRET"); preconditionFailure() }
-            catch { precondition(error as? ManagedWireGuardNativeInputError == .conversion && !String(reflecting: error).contains("SENSITIVE")) }
+            catch { precondition(error as? ManagedWireGuardInputError == .unsupportedDirective && !String(reflecting: error).contains("SENSITIVE")) }
         }
         try scenario("swift-c-go-tun-roundtrip") {
             let p = NEPacketTunnelProvider(); let errors = Failures(); let b = try start(p, failure: errors)
@@ -110,21 +137,20 @@ struct PacketFlowHarness {
             wait { p.packetFlow.readIsPending }; live.revoke(); p.packetFlow.inject([packet()]); wait { !errors.values.isEmpty }; b.stop()
             precondition(errors.values == [.stale] && p.packetFlow.packets.isEmpty)
         }
-        try scenario("ipv6-family-is-not-forwarded") {
+        try scenario("packets-the-tunnel-cannot-carry-are-dropped") {
             let p = NEPacketTunnelProvider(); let errors = Failures(); let b = try start(p, failure: errors)
-            wait { p.packetFlow.readIsPending }; p.packetFlow.inject([packet()], family: 30); wait { !errors.values.isEmpty }; b.stop()
-            precondition(errors.values == [.packetBatch] && p.packetFlow.packets.isEmpty)
+            wait { p.packetFlow.readIsPending }; p.packetFlow.inject([packet(1)], family: 30)
+            var broken = packet(2); broken[3] = 63
+            wait { p.packetFlow.readIsPending }; p.packetFlow.inject([broken, Data(repeating: 0x45, count: 5), Data(repeating: 0x45, count: 1421)])
+            wait { p.packetFlow.readIsPending }; p.packetFlow.inject([packet(3)]); wait { p.packetFlow.packets.count == 1 }; b.stop()
+            precondition(p.packetFlow.packets == [packet(3)] && errors.values.isEmpty)
         }
-        try scenario("malformed-ipv4-is-not-forwarded") {
-            let p = NEPacketTunnelProvider(); let errors = Failures(); let b = try start(p, failure: errors)
-            var data = packet(); data[3] = 63
-            wait { p.packetFlow.readIsPending }; p.packetFlow.inject([data]); wait { !errors.values.isEmpty }; b.stop()
-            precondition(errors.values == [.packetWrite] && p.packetFlow.packets.isEmpty)
-        }
-        try scenario("ne-write-failure-is-terminal") {
-            let p = NEPacketTunnelProvider(); p.packetFlow.failWrites(); let errors = Failures(); let b = try start(p, failure: errors)
-            wait { p.packetFlow.readIsPending }; p.packetFlow.inject([packet()]); wait { !errors.values.isEmpty }; b.stop()
-            precondition(errors.values == [.packetWrite])
+        try scenario("packets-the-system-does-not-take-are-lost") {
+            let p = NEPacketTunnelProvider(); p.packetFlow.failWrites(true); let errors = Failures(); let b = try start(p, failure: errors)
+            wait { p.packetFlow.readIsPending }; p.packetFlow.inject([packet(1)]); wait { p.packetFlow.refusedCount == 1 }
+            p.packetFlow.failWrites(false)
+            wait { p.packetFlow.readIsPending }; p.packetFlow.inject([packet(2)]); wait { p.packetFlow.packets.count == 1 }; b.stop()
+            precondition(p.packetFlow.packets == [packet(2)] && errors.values.isEmpty)
         }
         try scenario("duplicate-ne-callback-consumed-once") {
             let p = NEPacketTunnelProvider(); let b = try start(p)
@@ -135,12 +161,12 @@ struct PacketFlowHarness {
             for mtu in [0, 575, 65536, 1400] {
                 do { _ = try start(NEPacketTunnelProvider(), mtu: mtu); preconditionFailure() } catch { precondition(error is SplitterPacketFlowError) }
             }
-            let c = try native().makeConfiguration(); c.peers.append(c.peers[0])
+            let c = try native().makeConfiguration(servers: [nil]); c.peers[0].endpoint = Endpoint(from: "vpn.example.com:51820")
             do { _ = try start(NEPacketTunnelProvider(), configuration: c); preconditionFailure() }
             catch { precondition(error as? SplitterPacketFlowError == .invalidConfiguration) }
         }
         try scenario("resolution-failure-does-not-start") {
-            let c = try native().makeConfiguration(); c.interface.listenPort = 65534
+            let c = try native().makeConfiguration(servers: [nil]); c.interface.listenPort = 65534
             do { _ = try start(NEPacketTunnelProvider(), configuration: c); preconditionFailure() }
             catch { precondition(error as? SplitterPacketFlowError == .invalidConfiguration) }
         }
@@ -156,10 +182,10 @@ struct PacketFlowHarness {
         }
         try scenario("bounded-batch-backpressure") {
             let p = NEPacketTunnelProvider(); let b = try start(p); wait { p.packetFlow.readIsPending }
-            let packets = (0..<128).map { packet(UInt8($0)) }; p.packetFlow.inject(packets)
-            wait { p.packetFlow.packets.count == 128 }; b.stop(); precondition(p.packetFlow.packets == packets)
+            let packets = (0..<300).map { packet(UInt8($0 & 255)) }; p.packetFlow.inject(packets)
+            wait { p.packetFlow.packets.count == 300 }; b.stop(); precondition(p.packetFlow.packets == packets)
         }
-        precondition(scenarios == 19)
-        print("packet-flow-harness=PASS scenarios=19 queue_tun_cabi=ACTUAL upstream_parser=ACTUAL framework_models_admission_engine=TEST_DOUBLES network=NOT_APPLIED")
+        precondition(scenarios == 18)
+        print("packet-flow-harness=PASS scenarios=18 queue_tun_cabi=ACTUAL upstream_parser=ACTUAL admission=ACTUAL framework_models_engine=TEST_DOUBLES network=NOT_APPLIED")
     }
 }

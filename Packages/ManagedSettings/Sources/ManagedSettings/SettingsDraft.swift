@@ -24,6 +24,12 @@ public struct ManagedSettingsDraft: Equatable, Sendable {
 
     public var context: PlanContext { input.context }
 
+    /// Include gives the interface host masks. The prefix in the configuration would
+    /// otherwise route the VPN's own subnet, which counts only if a rule selects it.
+    public var interfaceMasks: [String] {
+        input.addresses.map { mode == .include ? TunnelIPv4Address.mask(32) : $0.subnetMask }
+    }
+
     /// A second freshness check immediately before native object construction.
     /// This comparison is not a runtime epoch detector or a TOCTOU guarantee.
     public func check(against current: SettingsInput) throws {
@@ -70,13 +76,14 @@ public struct ManagedSettingsDraft: Equatable, Sendable {
         // Include uses the compiler's VPN partition, never peer AllowedIPs or interface CIDRs.
         // Bypass uses /0 plus the compiler's disjoint DIRECT partition as explicit exclusions.
         let included = try mode == .include ? vpn : [IPv4CIDR("0.0.0.0/0")]
-        // Excluding all DIRECT regions also makes the intended treatment of connected
-        // interface prefixes explicit. Actual NE connected-route precedence is still unverified.
+        // Include installs nothing for the rest: it never enters the tunnel, and a list of
+        // exclusions would become routes of its own over the user's other networks.
+        let excluded = mode == .include ? [] : direct
         guard (1...CompilationLimits.routeCeiling).contains(maxRoutes),
-              included.count <= maxRoutes, direct.count <= maxRoutes - included.count else {
+              included.count <= maxRoutes, excluded.count <= maxRoutes - included.count else {
             throw SettingsError.routeLimit
         }
         return Self(input: input, mode: mode, includedRoutes: included.map(IPv4RouteDescriptor.init),
-                    excludedRoutes: direct.map(IPv4RouteDescriptor.init), limitations: SettingsLimitation.allCases)
+                    excludedRoutes: excluded.map(IPv4RouteDescriptor.init), limitations: SettingsLimitation.allCases)
     }
 }

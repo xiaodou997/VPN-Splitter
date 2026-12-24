@@ -81,13 +81,13 @@ class RuntimeProjectTests(unittest.TestCase):
         self.assertIn('session.start', provider); self.assertIn('session.stop', provider)
         self.assertEqual(provider.count('#if os(macOS)'), 5)
         host = (ROOT / 'integrations/wireguard/ManagedPacketFlowSession.swift').read_text()
-        for token in ['ProviderSessionController(', 'PreparedWireGuardPlan.prepare(', 'SplitterPacketFlowBackend.start(', 'setTunnelNetworkSettings(nil)', 'monitor.checkNow()']:
+        for token in ['ProviderSessionController(', 'PreparedWireGuardPlan.prepare(', 'SplitterPacketFlowBackend.start(', 'setTunnelNetworkSettings(nil)', 'monitor.start']:
             self.assertIn(token, host)
         self.assertNotIn('observeSystemTeardown(', host)
         self.assertNotIn('generateNetworkSettings(', host)
     def test_all_new_native_sources_parse_with_runtime_condition(self):
         sources = ['apps/macos/PacketTunnel/PacketTunnelProvider.swift', 'apps/macos/App/ManagedConfigurationView.swift',
-            'integrations/wireguard/ManagedUnderlayMonitor.swift', 'integrations/wireguard/ManagedPacketFlowSession.swift',
+            'integrations/wireguard/ManagedServerNames.swift', 'integrations/wireguard/ManagedUnderlayMonitor.swift', 'integrations/wireguard/ManagedPacketFlowSession.swift',
             'Packages/ProviderConfiguration/Sources/ProviderConfiguration/ManagedNativeApp.swift',
             'Packages/ProviderConfiguration/Sources/ProviderConfiguration/ManagedAuthenticatedXPC.swift']
         p = subprocess.run(['swiftc', '-frontend', '-parse', '-target', 'arm64-apple-macos26.0',

@@ -24,7 +24,7 @@ private final class ManagedSystemPreferences: ManagedPreferenceStore {
         guard pendingWrite == nil else { throw ManagedTransferError.publicationUnconfirmed }
         let result: ManagedManagerResult = try await withCheckedThrowingContinuation { continuation in
             let reply = ManagedReply<ManagedManagerResult>(continuation)
-            NETunnelProviderManager.loadAllFromPreferences { managers, error in
+            NETunnelProviderManager.loadAllFromPreferences { @Sendable managers, error in
                 let value = ManagedManagerResult(values: managers ?? [])
                 let failed = error != nil || managers == nil
                 Task { @MainActor in
@@ -83,7 +83,7 @@ private final class ManagedSystemPreferences: ManagedPreferenceStore {
         // retry, or deletion can race a known in-flight system preference write.
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             let reply = ManagedReply<Void>(continuation)
-            manager.saveToPreferences { [weak self] error in
+            manager.saveToPreferences { @Sendable [weak self] error in
                 let failed = error != nil
                 Task { @MainActor in
                     if self?.pendingWrite == write { self?.pendingWrite = nil }

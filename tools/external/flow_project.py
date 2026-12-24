@@ -17,6 +17,7 @@ PROXY = "app-proxy-provider-systemextension"
 TUNNEL = "packet-tunnel-provider-systemextension"
 TUNNEL_SOURCES = ("apps/macos/PacketTunnel/PacketTunnelProvider.swift",
                   "integrations/wireguard/ManagedWireGuardNativeInput.swift",
+                  "integrations/wireguard/ManagedServerNames.swift",
                   "integrations/wireguard/ManagedUnderlayMonitor.swift",
                   "integrations/wireguard/ManagedPacketFlowSession.swift")
 

@@ -31,7 +31,7 @@ private func specimen(bypass: Bool = false, dns: Bool = false, automaticMTU: Boo
     let object = try PacketTunnelSettingsFactory.makeForInspection(draft, current: draft.input)
     let ipv4 = try #require(object.ipv4Settings)
     #expect(object.tunnelRemoteAddress == "203.0.113.9")
-    #expect(ipv4.addresses == ["10.8.0.2"] && ipv4.subnetMasks == ["255.255.255.0"])
+    #expect(ipv4.addresses == ["10.8.0.2"] && ipv4.subnetMasks == draft.interfaceMasks)
     #expect(ipv4.includedRoutes?.map(\.destinationAddress) == draft.includedRoutes.map(\.destination))
     #expect(ipv4.includedRoutes?.map(\.destinationSubnetMask) == draft.includedRoutes.map(\.subnetMask))
     #expect(ipv4.excludedRoutes?.map(\.destinationAddress) == draft.excludedRoutes.map(\.destination))

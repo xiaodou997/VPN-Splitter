@@ -54,6 +54,32 @@ func TestFlowTUNWriteUsesOffset(t *testing.T) {
 		t.Fatal("write changed framing")
 	}
 }
+func TestFlowTUNFollowsTheEnginesBatches(t *testing.T) {
+	f, _ := newPacketFlowTUN(1420)
+	defer f.Close()
+	_ = f.input.put(flowPacket(64, 11))
+	bufs := make([][]byte, 128)
+	for i := range bufs {
+		bufs[i] = make([]byte, 1500)
+	}
+	if n, err := f.Read(bufs, make([]int, 128), 16); err != nil || n != 1 {
+		t.Fatal("a larger batch ended the reader")
+	}
+	n, err := f.Write([][]byte{flowPacket(64, 1), make([]byte, 64), flowPacket(64, 2)}, 0)
+	if n != 2 || err != errPacketFlowInput || f.output.count != 2 {
+		t.Fatal("one bad packet took others with it")
+	}
+}
+func TestHandshakeRequestTurnsKeepaliveOnAndBackOff(t *testing.T) {
+	on, off := handshakeRequest("private_key=s\npublic_key=a\nendpoint=x\npersistent_keepalive_interval=0\npublic_key=b\npersistent_keepalive_interval=25\n")
+	if on != "public_key=a\nupdate_only=true\npersistent_keepalive_interval=25\n" ||
+		off != "public_key=a\nupdate_only=true\npersistent_keepalive_interval=0\n" {
+		t.Fatal("wrong request")
+	}
+	if on, off = handshakeRequest("persistent_keepalive_interval=0\n"); on != "" || off != "" {
+		t.Fatal("request without a peer")
+	}
+}
 func TestFlowTUNRejectsInvalidBuffers(t *testing.T) {
 	f, _ := newPacketFlowTUN(1420)
 	defer f.Close()
@@ -101,14 +127,16 @@ func TestFlowTUNNoPartialWriteOnBadPacket(t *testing.T) {
 	}
 }
 
-func TestSinglePeerHandshake(t *testing.T) {
+func TestAnyPeerHandshake(t *testing.T) {
 	const field = "last_handshake_time_sec="
-	for _, input := range []string{"", "not_" + field + "7", field + "0", field + "-3", field + "bad", field + "9\n" + field + "8"} {
-		if singlePeerHandshake(input) {
-			t.Fatal("invalid or ambiguous handshake")
+	for _, input := range []string{"", "not_" + field + "7", field + "0", field + "-3", field + "bad"} {
+		if anyPeerHandshake(input) {
+			t.Fatal("invalid handshake")
 		}
 	}
-	if !singlePeerHandshake("other=synthetic\n" + field + "123\nrx_bytes=456\n") {
-		t.Fatal("missing single observed handshake")
+	for _, input := range []string{"other=synthetic\n" + field + "123\nrx_bytes=456\n", field + "0\npublic_key=x\n" + field + "8"} {
+		if !anyPeerHandshake(input) {
+			t.Fatal("missing observed handshake")
+		}
 	}
 }

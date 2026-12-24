@@ -12,6 +12,7 @@ public final class ManagedRunAuthorization: @unchecked Sendable,
     private let lock = NSLock()
     private var valid = true
     private var observed = false
+    private var onEnd: (@Sendable () -> Void)?
     public func recordHandshake() {
         lock.lock(); defer { lock.unlock() }
         if valid { observed = true }
@@ -26,7 +27,21 @@ public final class ManagedRunAuthorization: @unchecked Sendable,
         lock.lock(); let permitted = valid; lock.unlock()
         return permitted && connectionIsLive()
     }
-    public func invalidate() { lock.lock(); valid = false; lock.unlock() }
+    public func invalidate() {
+        lock.lock()
+        valid = false
+        let ended = onEnd; onEnd = nil
+        lock.unlock()
+        ended?()
+    }
+    /// Called once, when the app closed its channel or quit. At once if that was before.
+    public func whenEnded(_ action: @escaping @Sendable () -> Void) {
+        lock.lock()
+        let now = !valid
+        if !now { onEnd = action }
+        lock.unlock()
+        if now { action() }
+    }
     public var description: String { "ManagedRunAuthorization(<redacted>)" }
     public var debugDescription: String { description }
     public var customMirror: Mirror { Mirror(self, children: EmptyCollection<(label: String?, value: Any)>()) }

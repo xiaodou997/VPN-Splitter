@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 import Foundation
 
-/// Serializes one NE settings apply and its removal. An apply timeout is NOT OS
+/// Serializes NE settings changes and their removal. An apply timeout is NOT OS
 /// cancellation: removal waits for that exact apply callback, even after timeout.
 /// Call remove only AFTER the packet engine has stopped. The host retains this
 /// gate on uncertainty; neither a nil-settings ACK nor this class proves OS recovery.
@@ -42,14 +42,24 @@ public final class PacketFlowSettingsGate {
     }
 
     public func apply(completion: @escaping Reply) {
-        guard !used, !revoked else { completion(.failure(.invalidState)); return }
+        guard !used else { completion(.failure(.invalidState)); return }
+        submit(applyOperation, completion)
+    }
+    /// Other settings for the running tunnel, after the network changed. Removal waits
+    /// for this callback exactly as it does for the first one.
+    public func replace(_ operation: @escaping Operation, completion: @escaping Reply) {
+        guard used, !applyPending else { completion(.failure(.invalidState)); return }
+        submit(operation, completion)
+    }
+    private func submit(_ operation: Operation, _ completion: @escaping Reply) {
+        guard !revoked else { completion(.failure(.invalidState)); return }
         used = true; applyPending = true; applyReply = completion
         applyDue = scheduler.now + timeout
         applyTimer = scheduler.schedule(after: timeout) { [weak self] in
             self?.finishApply(.failure(.startTimeout))
         }
         event(.applySubmitted)
-        applyOperation { [self] success in
+        operation { [self] success in
             Task { @MainActor in self.applied(success) }
         }
     }

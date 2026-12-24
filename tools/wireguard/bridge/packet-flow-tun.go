@@ -40,8 +40,10 @@ func (t *packetFlowTUN) Name() (string, error)    { return "vpnsplitter-packet-f
 func (t *packetFlowTUN) MTU() (int, error)        { return t.mtu, nil }
 func (t *packetFlowTUN) BatchSize() int           { return 1 }
 func (t *packetFlowTUN) Events() <-chan tun.Event { return t.events }
+
+// The engine may offer more buffers than one packet needs (its socket side decides).
 func (t *packetFlowTUN) Read(bufs [][]byte, sizes []int, offset int) (int, error) {
-	if len(bufs) != 1 || len(sizes) < len(bufs) || offset < 0 || offset > len(bufs[0]) {
+	if len(bufs) < 1 || len(sizes) < len(bufs) || offset < 0 || offset > len(bufs[0]) {
 		return 0, errPacketFlowInput
 	}
 	sizes[0] = 0
@@ -53,13 +55,25 @@ func (t *packetFlowTUN) Read(bufs [][]byte, sizes []int, offset int) (int, error
 	return 1, nil
 }
 func (t *packetFlowTUN) Write(bufs [][]byte, offset int) (int, error) {
-	if len(bufs) != 1 || offset < 0 || offset > len(bufs[0]) {
+	if len(bufs) == 0 {
 		return 0, errPacketFlowInput
 	}
-	if err := t.output.put(bufs[0][offset:]); err != nil {
-		return 0, err
+	written := 0
+	var failure error
+	for _, buf := range bufs {
+		if offset < 0 || offset > len(buf) {
+			return written, errPacketFlowInput
+		}
+		// One packet this tunnel does not carry must not lose the rest of the batch.
+		if err := t.output.put(buf[offset:]); err == errPacketFlowInput {
+			failure = err
+		} else if err != nil {
+			return written, err
+		} else {
+			written++
+		}
 	}
-	return 1, nil
+	return written, failure
 }
 func (t *packetFlowTUN) Close() error {
 	t.once.Do(func() {
