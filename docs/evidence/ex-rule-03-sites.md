@@ -7,13 +7,14 @@
 | 源码 | 已完成 |
 | C 路由层测试（Linux） | 通过，包含两种路由同时持有 |
 | 不依赖 Swift 的 Python 测试 | 通过，`umask 077` 下结果相同 |
-| Swift 编译与 Swift 测试 | BLOCKED：本次环境没有 Swift 编译器，下载来源被网络策略拒绝 |
+| Swift 编译与 Swift 测试（Linux，Swift 6.4.4） | 通过：ExternalCore 126 项，ExternalExecution 107 项。App、后台服务用系统框架替身编译，会话相关 13 项和应用分流 19 项测试通过 |
+| 苹果 SDK 编译 | NOT RUN |
 | macOS 编译、签名、安装 | NOT RUN |
 | 真机功能 | NOT RUN，步骤见 [测试单](../mac-test-sites.md) |
 
-新增的 Swift 代码只经过逐行核对，没有任何编译器检查过。第一次编译可能需要修正。
+第一次编译修正了 3 处编译错误（缺公开的初始化方法、主线程隔离的常量、测试属性与系统类重名）和 1 处计时起点：每 60 秒的重新解析改从首次解析完成时算起。替身只检查类型和流程，不代表苹果系统接口的真实行为。
 
-## 已写好、等待编译后运行的测试
+## 测试覆盖
 
 | 场景 | 位置 |
 | --- | --- |
@@ -27,7 +28,7 @@
 | 路由残留后只能先核查 | `testRowsLeftBehindAreReportedAndAudited`、`testResidueWaitsForAConfirmedCheck` |
 | 旧版服务拒绝新消息、消息大小上限 | `RouteServiceTests` |
 
-`RouteSessionTests`、`SiteSplitTests` 和 `ApplicationSplitTests` 只能在 macOS 上运行。
+`RouteSessionTests`、`SiteSplitTests` 和 `ApplicationSplitTests` 在仓库里只能在 macOS 上运行，本次在仓库外用替身运行。
 
 ## 只能在 macOS 编译的代码
 

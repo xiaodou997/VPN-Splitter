@@ -135,6 +135,7 @@ struct SiteSelection: Equatable, Sendable {
             for _ in 0..<200 where lookup.answers == nil { try await Task.sleep(for: .milliseconds(50)) }
             for name in sites.names { try answers.record(name, lookup.answers?[name] ?? [], at: clock()) }
         }
+        var refreshed = clock()
         try Task.checkCancellation()
         guard try await current() == selection else { throw ApplicationSplitFailure.changed }
         try await routes.join(.sites)
@@ -145,7 +146,7 @@ struct SiteSelection: Equatable, Sendable {
         phase = .running
 
         let baseline = try await routes.original()
-        var refreshed = clock(), lookup: SiteLookup?
+        var lookup: SiteLookup?
         var reviews = ExternalReviewSchedule(interval: .seconds(1))
         while true {
             try await Task.sleep(for: pace)

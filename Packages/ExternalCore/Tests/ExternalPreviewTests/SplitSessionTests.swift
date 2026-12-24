@@ -250,13 +250,13 @@ private final class FakeResolver: @unchecked Sendable {
 }
 
 final class SiteSplitTests: XCTestCase {
-    private let name = ExternalSavedRule(kind: .domain, target: "a.example")
+    private let site = ExternalSavedRule(kind: .domain, target: "a.example")
     private let block = ExternalSavedRule(target: "8.8.8.0/24")
 
     @MainActor func testSitesRunAloneAndCloseWithNothingLeft() async throws {
         let f = SiteFixture()
         f.names.set("a.example", ["9.9.9.9"])
-        f.start([name, block, .init(kind: .domain, target: "off.example", enabled: false), ApplicationFixture.rule])
+        f.start([site, block, .init(kind: .domain, target: "off.example", enabled: false), ApplicationFixture.rule])
         XCTAssertTrue(f.sites.locked)
         try await f.wait(.running)
         XCTAssertEqual(f.network.sites.map(\.shortText), ["8.8.8.0/24", "9.9.9.9"])
@@ -273,9 +273,9 @@ final class SiteSplitTests: XCTestCase {
 
     @MainActor func testRulesThatCannotRunAreNamedBeforeAnythingOpens() async throws {
         for (rules, message) in [([], ExternalSites.Problem.none.message),
-                                 ([name, .init(kind: .domainKeyword, target: "word")], ExternalSites.Problem.unsupported("word").message),
+                                 ([site, .init(kind: .domainKeyword, target: "word")], ExternalSites.Problem.unsupported("word").message),
                                  ([.init(target: "8.0.0.0/8")], ExternalSites.Problem.tooWide("8.0.0.0/8").message),
-                                 ([name], ExternalSites.Problem.unanswered("a.example").message)] as [([ExternalSavedRule], String)] {
+                                 ([site], ExternalSites.Problem.unanswered("a.example").message)] as [([ExternalSavedRule], String)] {
             let f = SiteFixture()
             f.start(rules)
             try await f.wait(.idle)
@@ -293,7 +293,7 @@ final class SiteSplitTests: XCTestCase {
     @MainActor func testAnswersAreFollowedAndAFailedLookupKeepsThem() async throws {
         let f = SiteFixture()
         f.names.set("a.example", ["9.9.9.1"])
-        f.start([name])
+        f.start([site])
         try await f.wait(.running)
         f.names.set("a.example", ["9.9.9.2"])
         f.time = 60

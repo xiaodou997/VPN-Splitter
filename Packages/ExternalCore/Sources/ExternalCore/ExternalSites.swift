@@ -92,6 +92,7 @@ public struct ExternalSiteAnswers: Sendable {
         public var addresses: [String: [IPv4Address]] = [:]
         /// Addresses left on the VPN because the session is full.
         public var omitted = 0
+        public init() {}
     }
 
     public let sites: ExternalSites

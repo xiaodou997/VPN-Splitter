@@ -2,7 +2,7 @@
 
 ## 当前交付与下一步
 
-2026-12-24 · S4-04 P3 [EX-RULE-03 正式版的网站与 IP 分流](evidence/ex-rule-03-sites.md)，决策见 [ADR-EX-RULE-03](adr/ADR-EX-RULE-03-sites-in-the-service-session.md)。网站、IP 和应用可以一起开启、分别关闭。用户决定先合入 main，再在本机测试。Swift 代码没有编译过，真机未执行。
+2026-12-24 · S4-04 P3 [EX-RULE-03 正式版的网站与 IP 分流](evidence/ex-rule-03-sites.md)，决策见 [ADR-EX-RULE-03](adr/ADR-EX-RULE-03-sites-in-the-service-session.md)。网站、IP 和应用可以一起开启、分别关闭。用户决定先合入 main，再在本机测试。已在 Linux 编译并通过测试，苹果 SDK 编译和真机未执行。
 
 2026-12-24 · S4-04 P3 [EX-INT-18 更新应用后换用新的后台服务](adr/ADR-EX-INT-18-service-after-update.md)，并修正原生路由读取过严和停止原因不可见。已合入 main，未在 macOS 编译。
 
