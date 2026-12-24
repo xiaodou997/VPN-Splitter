@@ -50,6 +50,9 @@ struct ApplicationSplitPanel: View {
                 let refused = report.relayRefusedLimit + report.relayUDPRefusedLimit +
                     report.relayRefusedPaused + report.relayRefusedInterface
                 SplitPanel {
+                    if let seconds = split.scopeSeconds {
+                        SplitFact(title: "网卡路由试验", value: "约剩 \(seconds) 秒 · 地址 \(split.scopeCount)/48")
+                    }
                     SplitFact(title: "组件命中", value: "直连 \(report.applicationMatches ?? 0) · 原网络 \(split.observedSystemFlows)")
                     SplitFact(title: "开始转发", value: "TCP \(report.relayStarted) · UDP \(report.relayUDPStarted)")
                     SplitFact(title: "直连结果", value: "有回包 \(split.respondingFlows.reduce(0, +)) · 失败或拒绝 \(failures + refused)")
@@ -60,7 +63,7 @@ struct ApplicationSplitPanel: View {
                 if (report.applicationMatches ?? 0) == 0 {
                     SplitNotice(text: "规则已载入，尚无连接命中直连规则。请完全退出所选应用，再重新打开并访问测试地址。")
                 } else if failures + refused > 0 {
-                    SplitNotice(text: "部分连接未能转发。请检查原 VPN 的限制，或关闭应用分流。", warning: true)
+                    SplitNotice(text: "部分连接失败。连续 5 条失败且最近 30 秒没有新回包时，会自动停止。", warning: true)
                 } else if !split.respondingFlows.contains(where: { $0 > 0 }) {
                     SplitNotice(text: "已命中直连组，尚未向应用写回响应。单向请求可能没有回包。")
                 } else {

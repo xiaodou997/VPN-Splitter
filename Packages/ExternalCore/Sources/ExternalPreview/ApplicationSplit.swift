@@ -166,6 +166,11 @@ final class ApplicationSplit: ObservableObject {
         }
     }
     @Published private(set) var unverifiedSources = 0
+    @Published private(set) var scopeSeconds: Int?
+    @Published private(set) var scopeCount = 0
+    static func scopeRemaining(start: ContinuousClock.Instant, now: ContinuousClock.Instant) -> Int {
+        max(0, 108 - Int(max(.zero, now - start).components.seconds))
+    }
     @Published private(set) var authorized = false
     @Published private(set) var extensionStatus: ApplicationExtensionStatus = .unknown
     @Published private(set) var checkingExtension = false
@@ -348,10 +353,12 @@ final class ApplicationSplit: ObservableObject {
                 try Task.checkCancellation()
                 guard ApplicationScopeClient.markerAbsent else { throw ApplicationSplitFailure.scopeRecovery }
                 let id = UUID()
+                let began = ContinuousClock.now
                 var granted: Set<UInt32> = []
                 if plan.scoped {
                     let client = ApplicationScopeClient(id: id, index: index)
                     scope = client
+                    scopeSeconds = 108
                     try await client.send([])
                     granted.insert(try IPv4Address(ExternalIPv4PathProbe.Sample.upper.rawValue).rawValue)
                     try Task.checkCancellation()
@@ -371,6 +378,12 @@ final class ApplicationSplit: ObservableObject {
                 var nextReview = ContinuousClock.now
                 while true {
                     try Task.checkCancellation()
+                    if plan.scoped {
+                        let remaining = Self.scopeRemaining(start: began, now: .now)
+                        if remaining == 0 { break }
+                        if scopeSeconds != remaining { scopeSeconds = remaining }
+                        if scopeCount != granted.count { scopeCount = granted.count }
+                    }
                     if sequence == 0 || !batch.isEmpty || ContinuousClock.now >= nextReview {
                         guard try await current() == selection else { throw ApplicationSplitFailure.changed }
                         guard try await path().matches(initial, granted: granted) else { throw ApplicationSplitFailure.network }
@@ -439,6 +452,8 @@ final class ApplicationSplit: ObservableObject {
                 assignments = [:]
                 sourceHits = []
                 respondingFlows = []
+                scopeSeconds = nil
+                scopeCount = 0
                 if let activity { ProcessInfo.processInfo.endActivity(activity); self.activity = nil }
             }
             do {

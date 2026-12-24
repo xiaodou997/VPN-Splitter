@@ -313,6 +313,14 @@ final class ApplicationSplitTests: XCTestCase {
         XCTAssertEqual(try ExternalApplicationCatalog.nestedBundles(in: app).map(\.lastPathComponent), ["Service.app"])
     }
 
+    @MainActor func testScopedHostReservesTimeForCleanup() {
+        let now = ContinuousClock.now
+        XCTAssertEqual(ApplicationSplit.scopeRemaining(start: now, now: now), 108)
+        XCTAssertEqual(ApplicationSplit.scopeRemaining(start: now, now: now + .seconds(107)), 1)
+        XCTAssertEqual(ApplicationSplit.scopeRemaining(start: now, now: now + .seconds(108)), 0)
+        XCTAssertEqual(ApplicationSplit.scopeRemaining(start: now, now: now + .seconds(120)), 0)
+    }
+
     @MainActor func testRouteSamplesRequireBothHalvesAndIndependentSources() throws {
         let path = try ApplicationFixture.path()
         let lan = try IPv4Address("192.168.50.9").rawValue

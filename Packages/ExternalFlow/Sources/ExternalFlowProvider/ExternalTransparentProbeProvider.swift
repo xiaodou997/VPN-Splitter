@@ -6,6 +6,34 @@ import NetworkExtension
 import ExternalFlowCore
 import ExternalFlowWire
 
+/// Avoid tearing down a healthy session when a few unreachable destinations
+/// retry together. No active probes, and no success inferred from TCP ready.
+struct ApplicationRelayHealth {
+    private var lastResponse: ContinuousClock.Instant?
+    private var failures = 0
+    private(set) var stopped = false
+
+    mutating func response(at now: ContinuousClock.Instant) {
+        guard !stopped else { return }
+        lastResponse = now
+        failures = 0
+    }
+
+    mutating func finish(_ outcome: ExternalFlowRelayOutcome, delivered: Bool, at now: ContinuousClock.Instant) {
+        guard !stopped else { return }
+        switch outcome {
+        case .completed: failures = 0
+        case .cancelled: break
+        case .failed:
+            guard !delivered else { failures = 0; return }
+            failures = min(ApplicationFlowReply.failureLimit, failures + 1)
+            guard failures == ApplicationFlowReply.failureLimit else { return }
+            if let lastResponse, now - lastResponse < .seconds(30) { return }
+            stopped = true
+        }
+    }
+}
+
 final class ProbeCounters: @unchecked Sendable {
     private let lock = NSLock()
     private var report = ExternalFlowProbeReport()
@@ -16,19 +44,12 @@ final class ProbeCounters: @unchecked Sendable {
     // Only application sessions have source slots. All state belongs to the
     // same Runtime as the counters, including callbacks arriving after stop.
     private var responsesByActiveFlow: [UUID: Bool] = [:]
-    private var failures = 0
-    var stoppedForFailures: Bool {
-        lock.withLock { failures >= ApplicationFlowReply.failureLimit }
-    }
+    private var health = ApplicationRelayHealth()
+    var stoppedForFailures: Bool { lock.withLock { health.stopped } }
 
-    private func finished(_ outcome: ExternalFlowRelayOutcome, id: UUID?) {
+    private func finished(_ outcome: ExternalFlowRelayOutcome, id: UUID?, at now: ContinuousClock.Instant) {
         guard let id, let delivered = responsesByActiveFlow.removeValue(forKey: id) else { return }
-        guard failures < ApplicationFlowReply.failureLimit else { return }
-        switch outcome {
-        case .completed: failures = 0
-        case .failed: failures = delivered ? 0 : failures + 1
-        case .cancelled: break
-        }
+        health.finish(outcome, delivered: delivered, at: now)
     }
 
     func responseHandler(slot: Int?, id: UUID? = nil) -> (@Sendable () -> Void)? {
@@ -41,7 +62,7 @@ final class ProbeCounters: @unchecked Sendable {
                 guard self.responsesByActiveFlow[id] == false else { return }
                 self.responsesByActiveFlow[id] = true
             }
-            if self.failures < ApplicationFlowReply.failureLimit { self.failures = 0 }
+            self.health.response(at: .now)
             self.respondingFlows[slot] += 1
         }
     }
@@ -50,7 +71,7 @@ final class ProbeCounters: @unchecked Sendable {
         lock.lock(); defer { lock.unlock() }
         return .init(request: request, report: report, sourceHits: sourceHits,
                      respondingFlows: respondingFlows, unverifiedSources: unverifiedSources,
-                     stoppedForFailures: failures >= ApplicationFlowReply.failureLimit, requested: requested)
+                     stoppedForFailures: health.stopped, requested: requested)
     }
     func record(_ transport: FlowTransport, source: String?, hasHostname: Bool,
                 evaluation: ExternalFlowEvaluation? = nil, unverified: Bool = false, slot: Int? = nil) {
@@ -87,9 +108,9 @@ final class ProbeCounters: @unchecked Sendable {
         report.relayStarted += 1
         report.relayActive += 1
     }
-    func recordRelayEnded(_ outcome: ExternalFlowRelayOutcome, id: UUID? = nil) {
+    func recordRelayEnded(_ outcome: ExternalFlowRelayOutcome, id: UUID? = nil, at now: ContinuousClock.Instant = .now) {
         lock.lock(); defer { lock.unlock() }
-        finished(outcome, id: id)
+        finished(outcome, id: id, at: now)
         report.relayActive = max(0, report.relayActive - 1)
         switch outcome {
         case .completed: report.relayCompleted += 1
@@ -103,9 +124,9 @@ final class ProbeCounters: @unchecked Sendable {
         report.relayUDPStarted += 1
         report.relayUDPActive += 1
     }
-    func recordRelayUDPEnded(_ outcome: ExternalFlowRelayOutcome, id: UUID? = nil) {
+    func recordRelayUDPEnded(_ outcome: ExternalFlowRelayOutcome, id: UUID? = nil, at now: ContinuousClock.Instant = .now) {
         lock.lock(); defer { lock.unlock() }
-        finished(outcome, id: id)
+        finished(outcome, id: id, at: now)
         report.relayUDPActive = max(0, report.relayUDPActive - 1)
         switch outcome {
         case .completed: report.relayUDPCompleted += 1

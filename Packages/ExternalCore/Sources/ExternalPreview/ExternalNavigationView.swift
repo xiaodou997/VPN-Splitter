@@ -420,7 +420,10 @@ struct ExternalRootView: View {
         guard !disabled else { return }
         stopped = nil
         if split.phase == .authorizing { split.stop(); return }
-        if split.canStop { if confirmSplitStop(managed: false) { split.stop() }; return }
+        if split.canStop {
+            if split.scopeSeconds != nil || confirmSplitStop(managed: false) { split.stop() }
+            return
+        }
         if split.phase == .recovery { selection = .recovery; return }
         if helper.active { if confirmSplitStop(managed: false), helper.active { helper.stop() }; return }
         if helper.needsRecovery { selection = .recovery; helper.auditRecovery(); return }

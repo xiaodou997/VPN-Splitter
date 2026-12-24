@@ -169,6 +169,26 @@ final class ApplicationFlowTests: XCTestCase {
         XCTAssertFalse(String(decoding: try JSONEncoder().encode(reply.report), as: UTF8.self).contains("123456789"))
     }
 
+    func testPartialTimeoutsDoNotTripWhileOtherDestinationsRespond() {
+        let now = ContinuousClock.now
+        var cold = ApplicationRelayHealth()
+        for _ in 0..<5 { cold.finish(.failed, delivered: false, at: now) }
+        XCTAssertTrue(cold.stopped)
+        cold.response(at: now)
+        XCTAssertTrue(cold.stopped)
+        var active = ApplicationRelayHealth()
+        active.response(at: now)
+        for t in [1, 2, 3, 5, 8, 11, 16, 24, 29] {
+            active.finish(.failed, delivered: false, at: now + .seconds(t))
+            XCTAssertFalse(active.stopped)
+        }
+        active.response(at: now + .seconds(29))
+        for _ in 0..<4 { active.finish(.failed, delivered: false, at: now + .seconds(59)) }
+        XCTAssertFalse(active.stopped)
+        active.finish(.failed, delivered: false, at: now + .seconds(59))
+        XCTAssertTrue(active.stopped)
+    }
+
     func testApplicationFailuresLatchAcrossProtocolsAndResetOnlyInANewSession() throws {
         let c = ProbeCounters()
         let legacy = ProbeCounters()
@@ -181,7 +201,7 @@ final class ApplicationFlowTests: XCTestCase {
             c.record(udp ? .udp : .tcp, source: a.identifier, hasHostname: false, evaluation: evaluation, slot: 0)
             if udp { c.recordRelayUDPStarted(id: flow) } else { c.recordRelayStarted(id: flow) }
             if delivered { c.responseHandler(slot: 0, id: flow)?() }
-            if udp { c.recordRelayUDPEnded(outcome, id: flow) } else { c.recordRelayEnded(outcome, id: flow) }
+            if udp { c.recordRelayUDPEnded(outcome, id: flow, at: .now + .seconds(31)) } else { c.recordRelayEnded(outcome, id: flow) }
         }
         for _ in 0..<4 { finish(.failed) }
         finish(.failed, delivered: true)
