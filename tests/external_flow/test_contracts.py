@@ -203,7 +203,7 @@ class ExternalFlowContracts(unittest.TestCase):
         spec = importlib.util.spec_from_file_location('flow_project', ROOT / 'tools/external/flow_project.py')
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
-        for applications, signed, marker in [(False, True, None), (True, False, 'ReviewV3'), (True, True, 'TrialV3')]:
+        for applications, signed, marker in [(False, True, None), (True, False, 'ReviewV4'), (True, True, 'TrialV4')]:
             with self.subTest(marker=marker), tempfile.TemporaryDirectory() as directory:
                 project = module.generate(ROOT, Path(directory), applications=applications, signed=signed)
                 graph = (project / 'project.pbxproj').read_text()
@@ -211,11 +211,22 @@ class ExternalFlowContracts(unittest.TestCase):
                     info = plistlib.loads((project.parent / (name + '-Info.plist')).read_bytes())
                     self.assertEqual(info.get('VPNApplicationSplit'), marker)
                 for token in ['ExternalPreviewApp.swift', 'ApplicationSplitPanel.swift', 'NativeApplicationProxy.swift',
+                              'ApplicationReview.swift', 'ApplicationReviewPanel.swift',
                               'mascot-owl.webp', 'VPN_APPLICATION_HOST']:
                     self.assertEqual(token in graph, applications)
                 self.assertEqual('FlowProbeApp.swift' in graph, not applications)
                 self.assertNotIn('VPNExternalHelper', graph)
                 self.assertNotIn('VPN_UNIFIED_HOST', graph)
+
+    def test_component_rules_have_no_browser_specific_authorization(self):
+        wire = (ROOT / 'Packages/ExternalFlowWire/Sources/ExternalFlowWire/ApplicationFlow.swift').read_text()
+        ui = ROOT / 'Packages/ExternalCore/Sources/ExternalPreview'
+        for source in [wire] + [(ui / file).read_text() for file in [
+                'ApplicationSplit.swift', 'ExternalApplicationCatalog.swift', 'ApplicationReview.swift']]:
+            for token in ['com.google.Chrome', 'Google Chrome Helper', 'Aperitif', 'chromeHelperCode']:
+                self.assertNotIn(token, source)
+        self.assertIn('VPNSplitterApplicationsV4', wire)
+        self.assertIn('s.lease?.sources?.match(', self.provider_sources())
 
     def test_product_policy_is_scoped_to_a_live_proxy_session(self):
         source = (ROOT / 'integrations/external-flow/NativeApplicationProxy.swift').read_text()

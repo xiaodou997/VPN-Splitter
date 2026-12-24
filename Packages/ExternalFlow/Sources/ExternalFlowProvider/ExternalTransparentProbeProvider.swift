@@ -10,22 +10,33 @@ final class ProbeCounters: @unchecked Sendable {
     private let lock = NSLock()
     private var report = ExternalFlowProbeReport()
     private var unverifiedSources = 0
-    func reset() { lock.lock(); report = .init(); unverifiedSources = 0; lock.unlock() }
+    private var sourceHits: [Int] = []
+    func reset() {
+        lock.lock(); defer { lock.unlock() }
+        report = .init()
+        unverifiedSources = 0
+        sourceHits = []
+    }
     func reply(_ request: ApplicationFlowRequest) -> ApplicationFlowReply {
         lock.lock(); defer { lock.unlock() }
-        return .init(request: request, report: report, unverifiedSources: unverifiedSources)
+        return .init(request: request, report: report, sourceHits: sourceHits, unverifiedSources: unverifiedSources)
     }
     func record(_ transport: FlowTransport, source: String?, hasHostname: Bool,
-                evaluation: ExternalFlowEvaluation? = nil, unverified: Bool = false) {
+                evaluation: ExternalFlowEvaluation? = nil, unverified: Bool = false, slot: Int? = nil) {
         let category = FlowSourceCategory.classify(source)
         lock.lock(); defer { lock.unlock() }
-        if unverified && unverifiedSources < 10_000_000 { unverifiedSources += 1 }
+        guard report.total < 10_000_000 else { return }
+        if unverified { unverifiedSources += 1 }
+        if evaluation?.matchedApplication == true, let slot, sourceHits.indices.contains(slot) {
+            sourceHits[slot] += 1
+        }
         report.record(transport: transport, category: category, hasSource: source?.isEmpty == false,
                       hasHostname: hasHostname, applicationMatched: evaluation?.matchedApplication == true,
                       skippedDomain: evaluation?.skippedDomain == true)
     }
-    func recordRulesLoaded(_ count: Int) {
+    func recordRulesLoaded(_ count: Int, sources: Int = 0) {
         lock.lock(); defer { lock.unlock() }
+        sourceHits = Array(repeating: 0, count: sources)
         report.rulesLoaded = count
         report.rulesRejected = 0
     }
@@ -83,7 +94,7 @@ public final class ExternalTransparentProbeProvider: NETransparentProxyProvider,
                                     completionHandler: @escaping @Sendable ((any Error)?) -> Void) {
         counters.reset()
         if let marker = applicationHost {
-            guard marker == "TrialV3",
+            guard marker == "TrialV4",
                   let config = (protocolConfiguration as? NETunnelProviderProtocol)?.providerConfiguration,
                   config.count == 1, let id = config[ApplicationFlowRequest.preference] as? String,
                   let session = UUID(uuidString: id) else {

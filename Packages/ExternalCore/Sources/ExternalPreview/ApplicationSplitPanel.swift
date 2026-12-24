@@ -8,22 +8,35 @@ struct ApplicationSplitPanel: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             SplitHeading(symbol: "square.grid.2x2", title: split.phase == .running ? "应用直连验证中" : split.status)
-            Text(split.selection?.onlyChrome == true
-                 ? "Chrome 及已验证的内置助手会尝试直连。仅限新建的 IPv4 连接，Firefox 等其他应用沿用原网络。"
-                 : "只处理所选应用新建的 IPv4 连接。未识别的独立进程沿用系统路径。保留原 DNS。")
+            Text("仅处理已确认组件的新 IPv4 连接。其他连接沿用系统网络，保留原 DNS。")
                 .foregroundStyle(SplitStyle.muted).fixedSize(horizontal: false, vertical: true)
             ScrollView {
                 SplitPanel {
                     ForEach(split.selection?.rules ?? []) { rule in
-                        HStack(spacing: 12) {
-                            ExternalAppIcon(identifier: rule.applicationIdentifier)
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(rule.target).font(.headline)
-                                Text(rule.applicationIdentifier == "com.google.Chrome" ? "含已验证的内置助手" : rule.applicationIdentifier ?? "")
-                                    .font(.caption).foregroundStyle(.secondary)
-                            }.lineLimit(1).truncationMode(.middle)
-                            Spacer()
-                        }.padding(.horizontal, 14).frame(minHeight: 57)
+                        let rows = split.components[rule.id] ?? []
+                        DisclosureGroup {
+                            ForEach(rows) { row in
+                                HStack {
+                                    Text(row.name).lineLimit(1).truncationMode(.middle).help(row.name)
+                                    Spacer()
+                                    Text(split.sourceHits.indices.contains(row.id) ? "\(split.sourceHits[row.id]) 次" : "待核对")
+                                        .monospacedDigit()
+                                }.foregroundStyle(.secondary).padding(.vertical, 3)
+                            }
+                        } label: {
+                            HStack(spacing: 12) {
+                                ExternalAppIcon(identifier: rule.applicationIdentifier)
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(rule.target).font(.headline)
+                                    Text("已选 \(rows.count) 个组件").font(.caption).foregroundStyle(.secondary)
+                                }.lineLimit(1).truncationMode(.middle)
+                                Spacer()
+                                if split.phase == .running {
+                                    let total = rows.reduce(0) { $0 + (split.sourceHits.indices.contains($1.id) ? split.sourceHits[$1.id] : 0) }
+                                    Text("命中 \(total) 次").monospacedDigit()
+                                }
+                            }.frame(minHeight: 48)
+                        }.padding(.horizontal, 14).padding(.vertical, 5)
                     }
                 }
             }.frame(minHeight: 60)
@@ -47,11 +60,8 @@ struct ApplicationSplitPanel: View {
                 } else {
                     SplitNotice(text: "命中或开始转发不代表公网出口已改变，请对照验证。")
                 }
-                if split.selection?.onlyChrome == true {
-                    Text("可用 Chrome 和 Firefox 分别访问 https://api.ipify.org 对照 IPv4 出口。网站会看到出口 IP，无需分享地址。")
-                        .font(.callout).foregroundStyle(SplitStyle.muted).textSelection(.enabled)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
+                Text("请用选中应用和对照应用新建连接，访问同一 IPv4 目标核对出口。")
+                    .font(.callout).foregroundStyle(SplitStyle.muted).fixedSize(horizontal: false, vertical: true)
             } else {
                 ProgressView().controlSize(.small).accessibilityLabel(split.status)
             }

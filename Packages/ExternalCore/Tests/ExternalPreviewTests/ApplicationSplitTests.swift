@@ -32,7 +32,9 @@ private final class FakeApplicationPort: ApplicationProxyPort {
         try lease?.accept(request, now: .now)
         var report = ExternalFlowProbeReport()
         report.rulesLoaded = lease?.plan?.applications.count ?? 0
-        return .init(request: wrongReply ? .init(session: UUID(), sequence: request.sequence) : request, report: report)
+        report.record(transport: .tcp, category: .other, hasSource: true, hasHostname: false, applicationMatched: true)
+        return .init(request: wrongReply ? .init(session: UUID(), sequence: request.sequence) : request,
+                     report: report, sourceHits: [1])
     }
     func remove(_ id: UUID) async throws {
         guard !failCleanup, owner == id else { throw ApplicationSplitFailure.ownership }
@@ -83,15 +85,19 @@ private final class ApplicationFixture {
     var index: UInt32 = 7
     func make() -> ApplicationSplit {
         .init(port: port, defaults: defaults, path: { [unowned self] in try Self.path(self.index) },
-              resolve: { selection, index in try selection.resolve([Self.app], interfaceIndex: index) })
+              resolve: { try ApplicationReview(selection: $0, installed: [Self.app]) })
     }
     func authorize(_ session: ApplicationSplit) async throws {
         session.activate(document, consent: true)
         try await wait(session, .idle)
         XCTAssertTrue(session.authorized)
     }
+    var review: ApplicationReview {
+        get throws { try ApplicationReview(selection: ApplicationSelection(document), installed: [Self.app]) }
+    }
     func begin(_ session: ApplicationSplit) {
-        session.start(document) { try ApplicationSelection(self.document) }
+        guard let snapshot = try? review else { return XCTFail("Missing fixture") }
+        session.start(document, review: snapshot) { try ApplicationSelection(self.document) }
     }
     func wait(_ session: ApplicationSplit, _ stage: ApplicationSplit.Phase) async throws {
         for _ in 0..<300 where session.phase != stage { try await Task.sleep(for: .milliseconds(5)) }
@@ -115,78 +121,121 @@ final class ApplicationSplitTests: XCTestCase {
         XCTAssertThrowsError(try ApplicationSelection(F.workspace([.init(kind: .application,
             target: "Self", applicationIdentifier: "io.github.xiaodou997.VPNSplitter.FlowProbe")])))
         let apps = try ApplicationSelection(F.workspace([F.rule, .init(target: "192.0.2.1", enabled: false)]))
-        XCTAssertThrowsError(try apps.resolve([], interfaceIndex: 7))
-        XCTAssertThrowsError(try apps.resolve([F.app, F.app], interfaceIndex: 7))
+        XCTAssertThrowsError(try ApplicationReview(selection: apps, installed: []))
+        XCTAssertThrowsError(try ApplicationReview(selection: apps, installed: [F.app, F.app]))
         var changed = F.app
         changed.verifiedCode = nil
-        XCTAssertThrowsError(try apps.resolve([changed], interfaceIndex: 7))
-        XCTAssertEqual(try apps.resolve([F.app], interfaceIndex: 7).applications.first?.identifier, F.id)
+        XCTAssertThrowsError(try ApplicationReview(selection: apps, installed: [changed]))
+        XCTAssertEqual(try ApplicationReview(selection: apps, installed: [F.app]).plan(interfaceIndex: 7).applications.first?.identifier, F.id)
         XCTAssertFalse(ApplicationSplit.available)
     }
 
-    @MainActor func testQuickTrialRequiresExactlyOneChromeAndMatchingHelper() async throws {
-        typealias F = ApplicationFixture
-        let chrome = ExternalInstalledApplication(displayName: "Browser", signingIdentifier: ApplicationFlowPlan.chrome,
-            bundleIdentifier: ApplicationFlowPlan.chrome, location: URL(fileURLWithPath: "/synthetic/browser"),
-            verifiedCode: Data(repeating: 5, count: 20), helperCodes: [Data(repeating: 7, count: 20), Data(repeating: 8, count: 20)])
-        let rule = try ApplicationSelection.chromeRule(in: [chrome])
-        let selection = try ApplicationSelection(F.workspace([rule]))
-        XCTAssertTrue(selection.onlyChrome)
-        let initial = try selection.resolve([chrome], interfaceIndex: 7)
-        XCTAssertEqual(initial.applications.first?.helperCodes, chrome.helperCodes)
-        var updated = chrome
-        updated.helperCodes = [Data(repeating: 9, count: 20)]
-        let next = try selection.resolve([updated], interfaceIndex: 7)
-        XCTAssertEqual(next.match(identifier: ApplicationFlowPlan.chromeHelper, code: chrome.helperCodes[1]), .unverified)
-        XCTAssertEqual(initial.match(identifier: ApplicationFlowPlan.chromeHelper, code: updated.helperCodes[0]), .unverified)
-        var bad = chrome
-        bad.helperCodes = []
-        XCTAssertThrowsError(try ApplicationSelection.chromeRule(in: [bad]))
-        XCTAssertThrowsError(try ApplicationSelection.chromeRule(in: [chrome, chrome]))
-        XCTAssertThrowsError(try ApplicationSelection.chromeRule(in: [F.app]))
-        XCTAssertThrowsError(try selection.resolve([bad], interfaceIndex: 7))
-        let f = F()
+    @MainActor func testExactScopeAndKeywordDoNotExpandOnUpdate() throws {
+        let f = ApplicationFixture()
         defer { f.cleanup() }
-        let session = f.make()
-        session.activate(F.workspace([rule]), consent: true)
-        try await f.wait(session, .idle)
-        XCTAssertFalse(session.authorized)
-        XCTAssertNotNil(session.feedback)
-        XCTAssertEqual(f.port.starts, 0)
+        var app = ApplicationFixture.app
+        app.team = "TEST"
+        let id = "org.unrelated.Service"
+        let one = ApplicationComponent(name: "Tool", identifier: id, code: Data(repeating: 8, count: 20), kind: "app")
+        let two = ApplicationComponent(name: "Tool Beta", identifier: id, code: Data(repeating: 9, count: 20), kind: "app")
+        let update = ApplicationComponent(name: "Updater", identifier: "test.update", code: Data(repeating: 10, count: 20), kind: "app")
+        app.components = [one, two, update]
+        let selection = try ApplicationSelection(f.document)
+        var review = try ApplicationReview(selection: selection, installed: [app])
+        XCTAssertEqual(review.total, 3)
+        XCTAssertEqual(review.groups[0].matching("unRELATED"), [one, two])
+        XCTAssertEqual(review.groups[0].matching("beta"), [two])
+        review.groups[0].chosen = [two]
+        let index = try review.plan(interfaceIndex: 7).sourceIndex()
+        XCTAssertEqual(index.match(identifier: id, code: one.code), .unverified)
+        XCTAssertEqual(index.match(identifier: id, code: two.code), .verified(owner: app.id, slot: 0))
+        XCTAssertEqual(index.match(identifier: app.id, code: try XCTUnwrap(app.verifiedCode)), .unselected)
+        try review.remember(in: f.defaults)
+        let data = try XCTUnwrap(f.defaults.data(forKey: "applicationComponents.v1." + selection.profile.uuidString))
+        XCTAssertFalse(String(decoding: data, as: UTF8.self).contains(two.code.base64EncodedString()))
+        XCTAssertFalse(String(decoding: data, as: UTF8.self).contains("/synthetic"))
+        let newBuild = ApplicationComponent(name: two.name, identifier: id, code: Data(repeating: 13, count: 20), kind: "app")
+        app.components = [one, newBuild, update]
+        var next = try ApplicationReview(selection: selection, installed: [app])
+        next.restore(from: f.defaults)
+        XCTAssertEqual(next.groups[0].chosen, [newBuild])
+        XCTAssertThrowsError(try review.rechecked(next, interfaceIndex: 7))
+        app.team = "DIFFERENT"
+        var changed = try ApplicationReview(selection: selection, installed: [app])
+        changed.restore(from: f.defaults)
+        XCTAssertFalse(changed.ready)
+        XCTAssertThrowsError(try changed.plan(interfaceIndex: 7))
     }
 
-    func testOnlyCurrentChromeHelpersAreVerifiedAndInvalidSiblingBlocksAll() throws {
+    @MainActor func testConflictingSharedBinaryAndLargeMessageAreRejectedBeforeStart() throws {
+        typealias F = ApplicationFixture
+        let second = ExternalSavedRule(kind: .application, target: "Editor", applicationIdentifier: "editor")
+        var firstApp = F.app
+        let shared = ApplicationComponent(name: "Shared", identifier: "shared", code: Data(repeating: 3, count: 20), kind: "xpc")
+        firstApp.components = [shared]
+        let other = ExternalInstalledApplication(displayName: "Editor", signingIdentifier: "editor", bundleIdentifier: nil,
+            location: URL(fileURLWithPath: "/synthetic/Editor.app"), verifiedCode: Data(repeating: 4, count: 20),
+            components: [shared])
+        let pair = try ApplicationSelection(F.workspace([F.rule, second]))
+        var review = try ApplicationReview(selection: pair, installed: [firstApp, other])
+        XCTAssertNoThrow(try review.plan(interfaceIndex: 7))
+        review.groups[0].chosen.insert(shared)
+        XCTAssertThrowsError(try review.plan(interfaceIndex: 7))
+        for i in review.groups.indices {
+            let owner = review.groups[i]
+            let tools = (0..<60).map { n in
+                ApplicationComponent(name: "Tool", identifier: String(repeating: "A", count: 242) + ".\(i).\(n)",
+                                     code: Data(repeating: UInt8(n), count: 20), kind: "app")
+            }
+            review.groups[i] = .init(id: owner.id, title: owner.title, owner: owner.owner, team: owner.team,
+                                     candidates: tools, excluded: 0, chosen: Set(tools))
+        }
+        XCTAssertThrowsError(try review.plan(interfaceIndex: 7)) { error in
+            guard case ApplicationSplitFailure.capacity = error else { return XCTFail("Expected byte limit") }
+        }
+    }
+
+    @MainActor func testIncludeCannotArmOrPersistAndChangedBuildCannotStart() async throws {
+        let f = ApplicationFixture()
+        defer { f.cleanup() }
+        let session = f.make()
+        try await f.authorize(session)
+        var preview = try f.review
+        preview.direction = .include
+        XCTAssertFalse(preview.ready)
+        XCTAssertThrowsError(try preview.plan(interfaceIndex: 7))
+        XCTAssertThrowsError(try preview.remember(in: f.defaults))
+        session.start(f.document, review: preview) { try ApplicationSelection(f.document) }
+        XCTAssertEqual(session.phase, .idle)
+        var changed = ApplicationFixture.app
+        changed.verifiedCode = Data(repeating: 17, count: 20)
+        let stale = try ApplicationReview(selection: ApplicationSelection(f.document), installed: [changed])
+        session.start(f.document, review: stale) { try ApplicationSelection(f.document) }
+        try await f.wait(session, .idle)
+        XCTAssertEqual(f.port.starts, 0)
+        XCTAssertEqual(session.feedback, ApplicationSplitFailure.changed.message)
+    }
+
+    func testComponentDiscoveryFollowsOnlyCurrentAndRejectsEscapingLinks() throws {
         let manager = FileManager.default
         let root = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? manager.removeItem(at: root) }
-        let framework = root.appendingPathComponent("Contents/Frameworks/Google Chrome Framework.framework")
-        let helpers = framework.appendingPathComponent("Versions/1.2.3.4/Helpers")
-        let base = "Google Chrome Helper"
-        let alternate = base + " (Aperitif)"
-        for name in [base, base + " (GPU)", base + " (Aperitif Renderer)", "GoogleUpdater"] {
-            try manager.createDirectory(at: helpers.appendingPathComponent(name + ".app"), withIntermediateDirectories: true)
+        let app = root.appendingPathComponent("Example.app")
+        let versions = app.appendingPathComponent("Contents/Frameworks/Custom.framework/Versions")
+        let current = versions.appendingPathComponent("Current")
+        for child in ["1/Helpers/Old.app", "2/Helpers/Network.app", "2/Helpers/Network.app/Contents/XPCServices/Nested.xpc"] {
+            try manager.createDirectory(at: versions.appendingPathComponent(child), withIntermediateDirectories: true)
         }
-        try manager.createSymbolicLink(at: framework.appendingPathComponent("Helpers"), withDestinationURL: helpers)
-        let a = Data(repeating: 1, count: 20)
-        let b = Data(repeating: 2, count: 20)
-        func resolve(_ version: String = "1.2.3.4", invalid: String? = nil) -> [Data] {
-            ExternalApplicationCatalog.chromeHelpers(in: root, version: version) { url, name in
-                XCTAssertTrue([base, alternate].contains(name))
-                XCTAssertEqual(url.lastPathComponent, name + ".app")
-                if name == invalid { return nil }
-                return name == base ? a : b
-            }
-        }
-        XCTAssertEqual(resolve(), [a])
-        let extra = helpers.appendingPathComponent(alternate + ".app")
-        try manager.createDirectory(at: extra, withIntermediateDirectories: false)
-        XCTAssertEqual(resolve(), [a, b])
-        XCTAssertEqual(resolve(invalid: alternate), [])
-        XCTAssertEqual(resolve(invalid: base), [])
-        for invalid in ["1.2.3.5", "1.2.3.", "../1.2.3.4", "1.2.3.x"] { XCTAssertEqual(resolve(invalid), []) }
-        try manager.removeItem(at: extra)
-        try manager.createSymbolicLink(at: extra, withDestinationURL: helpers.appendingPathComponent(base + " (GPU).app"))
-        XCTAssertEqual(resolve(), [])
+        let outside = root.appendingPathComponent("External/Helpers/Other.app")
+        try manager.createDirectory(at: outside, withIntermediateDirectories: true)
+        try manager.createDirectory(at: app.appendingPathComponent("Contents/Resources/tools/Service.app"), withIntermediateDirectories: true)
+        try manager.createSymbolicLink(at: current, withDestinationURL: versions.appendingPathComponent("2"))
+        try manager.createSymbolicLink(at: versions.appendingPathComponent("2/Helpers/Escape.app"), withDestinationURL: outside)
+        let selected = try ExternalApplicationCatalog.nestedBundles(in: app).map(\.lastPathComponent)
+        XCTAssertEqual(Set(selected), ["Network.app", "Nested.xpc", "Service.app"])
+        try manager.removeItem(at: current)
+        try manager.createSymbolicLink(at: current, withDestinationURL: root.appendingPathComponent("External"))
+        XCTAssertEqual(try ExternalApplicationCatalog.nestedBundles(in: app).map(\.lastPathComponent), ["Service.app"])
     }
 
     @MainActor func testExplicitConsentOneStartThenOwnedStop() async throws {
@@ -204,9 +253,13 @@ final class ApplicationSplitTests: XCTestCase {
         try await f.wait(session, .running)
         XCTAssertEqual(f.port.starts, 1)
         XCTAssertEqual(session.report?.rulesLoaded, 1)
+        XCTAssertEqual(session.sourceHits, [1])
+        XCTAssertEqual(session.components[ApplicationFixture.rule.id]?.first?.name, "Chat")
         session.stop()
         try await f.wait(session, .idle)
         XCTAssertEqual(f.port.stops, 1)
+        XCTAssertTrue(session.sourceHits.isEmpty)
+        XCTAssertTrue(session.components.isEmpty)
         XCTAssertNil(f.port.owner)
         XCTAssertEqual(f.make().phase, .idle)
     }
@@ -311,7 +364,7 @@ final class ApplicationSplitTests: XCTestCase {
         defer { f.cleanup() }
         let session = f.make()
         try await f.authorize(session)
-        session.start(f.document) { try ApplicationSelection(ApplicationFixture.workspace([ApplicationFixture.rule])) }
+        session.start(f.document, review: try f.review) { try ApplicationSelection(ApplicationFixture.workspace([ApplicationFixture.rule])) }
         try await f.wait(session, .idle)
         XCTAssertEqual(f.port.starts, 0)
         f.port.beforeStartReturns = { [weak f] in f?.index = 9 }

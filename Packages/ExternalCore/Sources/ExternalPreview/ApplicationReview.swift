@@ -1,0 +1,151 @@
+// SPDX-License-Identifier: MIT
+#if os(macOS)
+import Foundation
+import ExternalCore
+import ExternalFlowWire
+
+/// A local selection hint is never sent to the provider. Each start needs a
+/// reviewed snapshot, fresh installation checks and an exact set of sources.
+struct ApplicationReview: Sendable {
+    enum Direction: Sendable {
+        case bypass, include
+        var available: Bool { self == .bypass }
+    }
+
+    struct Group: Identifiable, Equatable, Sendable {
+        let id: UUID
+        let title: String
+        let owner: String
+        let team: String?
+        let candidates: [ApplicationComponent]
+        let excluded: Int
+        var chosen: Set<ApplicationComponent>
+
+        var selected: [ApplicationComponent] { candidates.filter(chosen.contains) }
+
+        func matching(_ term: String) -> [ApplicationComponent] {
+            candidates.filter { $0.matches(term) || ($0.kind == "main" && title.localizedCaseInsensitiveContains(term)) }
+        }
+
+        var remembered: Preference {
+            .init(rule: id, owner: owner, team: team, components: Set(chosen.map(Key.init)))
+        }
+
+        mutating func recall(_ preference: Preference) {
+            guard preference.rule == id, preference.owner == owner else { return }
+            chosen = []
+            guard team == preference.team else { return }
+            let matches = candidates.filter { preference.components.contains(Key($0)) }
+            guard matches.count == preference.components.count,
+                  Set(matches.map(Key.init)) == preference.components else { return }
+            chosen = Set(matches)
+        }
+    }
+
+    struct Key: Codable, Hashable, Sendable {
+        let identifier: String
+        let name: String
+        let kind: String
+        init(_ component: ApplicationComponent) {
+            identifier = component.identifier
+            name = component.name
+            kind = component.kind
+        }
+    }
+
+    struct Preference: Codable, Sendable {
+        let rule: UUID
+        let owner: String
+        let team: String?
+        let components: Set<Key>
+    }
+
+    let selection: ApplicationSelection
+    var groups: [Group]
+    var direction = Direction.bypass
+    var ready: Bool { direction.available && !groups.isEmpty && groups.allSatisfy { !$0.chosen.isEmpty } }
+    var total: Int { groups.reduce(0) { $0 + $1.chosen.count } }
+    private var preferenceKey: String { "applicationComponents.v1." + selection.profile.uuidString }
+
+    init(selection: ApplicationSelection, installed: [ExternalInstalledApplication]) throws {
+        self.selection = selection
+        let byID = Dictionary(grouping: installed, by: \.signingIdentifier)
+        groups = try selection.rules.map { rule in
+            guard let id = rule.applicationIdentifier, let list = byID[id], list.count == 1,
+                  let app = list.first, app.displayName == rule.target,
+                  let code = app.verifiedCode, code.count == 20 else { throw ApplicationSplitFailure.missing }
+            let main = ApplicationComponent(name: app.executableName ?? app.displayName, identifier: id,
+                                            code: code, kind: "main")
+            let components = [main] + app.components
+            return Group(id: rule.id, title: rule.target, owner: id, team: app.team, candidates: components,
+                         excluded: app.excluded, chosen: Set(components.filter(\.suggested)))
+        }
+    }
+
+    mutating func restore(from defaults: UserDefaults) {
+        guard let data = defaults.data(forKey: preferenceKey),
+              let preferences = try? JSONDecoder().decode([Preference].self, from: data) else { return }
+        for index in groups.indices {
+            if let saved = preferences.first(where: { $0.rule == groups[index].id }) {
+                groups[index].recall(saved)
+            }
+        }
+    }
+
+    func remember(in defaults: UserDefaults) throws {
+        guard ready else { throw ApplicationSplitFailure.unsupported }
+        let previous = defaults.data(forKey: preferenceKey).flatMap { try? JSONDecoder().decode([Preference].self, from: $0) } ?? []
+        let keep = previous.filter { pref in !groups.contains { $0.id == pref.rule } }
+        let hints = groups.map(\.remembered) + keep.prefix(64 - groups.count)
+        defaults.set(try JSONEncoder().encode(hints), forKey: preferenceKey)
+    }
+
+    func plan(interfaceIndex: UInt32) throws -> ApplicationFlowPlan {
+        guard ready, groups.map(\.id) == selection.rules.map(\.id),
+              groups.map(\.owner) == selection.rules.compactMap(\.applicationIdentifier) else {
+            throw ApplicationSplitFailure.unsupported
+        }
+        guard total <= 256, groups.allSatisfy({ $0.chosen.count <= 64 }) else {
+            throw ApplicationSplitFailure.capacity
+        }
+        // Shared code cannot be distinguished at runtime even if only one
+        // of the two owners has that component checked.
+        var seen = Set<ApplicationFlowPlan.Source>()
+        var shared = Set<ApplicationFlowPlan.Source>()
+        for candidate in groups.flatMap(\.candidates) {
+            let source = ApplicationFlowPlan.Source(identifier: candidate.identifier, code: candidate.code)
+            if !seen.insert(source).inserted { shared.insert(source) }
+        }
+        let applications = try groups.map { group -> ApplicationFlowPlan.Identity in
+            guard group.chosen.isSubset(of: Set(group.candidates)) else { throw ApplicationSplitFailure.changed }
+            let sources = group.selected.map {
+                ApplicationFlowPlan.Source(identifier: $0.identifier, code: $0.code)
+            }
+            guard shared.isDisjoint(with: sources) else { throw ApplicationSplitFailure.bindings }
+            return .init(identifier: group.owner, sources: sources)
+        }
+        let plan = ApplicationFlowPlan(applications: applications, interfaceIndex: interfaceIndex)
+        do {
+            _ = try plan.validated()
+            let message = ApplicationFlowRequest(session: UUID(), sequence: 0, plan: plan)
+            guard try JSONEncoder().encode(message).count <= ApplicationFlowRequest.maximumBytes else {
+                throw ApplicationSplitFailure.capacity
+            }
+        } catch is ApplicationFlowError { throw ApplicationSplitFailure.bindings }
+        return plan
+    }
+
+    func rechecked(_ current: ApplicationReview, interfaceIndex: UInt32) throws -> ApplicationFlowPlan {
+        guard selection == current.selection, groups.count == current.groups.count else {
+            throw ApplicationSplitFailure.changed
+        }
+        for (reviewed, fresh) in zip(groups, current.groups) {
+            guard reviewed.id == fresh.id, reviewed.owner == fresh.owner, reviewed.team == fresh.team,
+                  reviewed.candidates == fresh.candidates, reviewed.excluded == fresh.excluded else {
+                throw ApplicationSplitFailure.changed
+            }
+        }
+        return try plan(interfaceIndex: interfaceIndex)
+    }
+}
+#endif

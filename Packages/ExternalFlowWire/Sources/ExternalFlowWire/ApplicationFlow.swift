@@ -15,26 +15,26 @@ public struct ApplicationFlowPlan: Codable, Equatable, Sendable {
         (96, 4), (112, 5), (120, 6), (124, 7), (126, 8), (128, 2), (192, 3)
     ]
 
-    public static let chrome = "com.google.Chrome"
-    public static let chromeHelper = "com.google.Chrome.helper"
+    public struct Source: Codable, Hashable, Sendable {
+        public let identifier: String
+        public let code: Data
+        public init(identifier: String, code: Data) {
+            self.identifier = identifier
+            self.code = code
+        }
+    }
 
     public struct Identity: Codable, Equatable, Sendable {
         public let identifier: String
-        public let code: Data
-        public let helperCodes: [Data]
+        public let sources: [Source]
 
-        public init(identifier: String, code: Data, helperCodes: [Data] = []) {
+        public init(identifier: String, sources: [Source]) {
             self.identifier = identifier
-            self.code = code
-            self.helperCodes = helperCodes
+            self.sources = sources
         }
 
-        public var valid: Bool {
-            guard code.count == 20, !identifier.isEmpty, identifier != chromeHelper,
-                  !identifier.lowercased().hasPrefix("io.github.xiaodou997.vpnsplitter") else { return false }
-            guard identifier == chrome else { return helperCodes.isEmpty }
-            return (1...2).contains(helperCodes.count) && Set(helperCodes).count == helperCodes.count &&
-                helperCodes.allSatisfy { $0.count == 20 && $0 != code }
+        public init(identifier: String, code: Data) {
+            self.init(identifier: identifier, sources: [.init(identifier: identifier, code: code)])
         }
     }
 
@@ -47,13 +47,38 @@ public struct ApplicationFlowPlan: Codable, Equatable, Sendable {
     }
 
     public func validated() throws -> Self {
-        guard interfaceIndex > 0, interfaceIndex <= Int32.max,
-              (1...ExternalFlowRulesWire.maxRules).contains(applications.count),
-              Set(applications.map(\.identifier)).count == applications.count,
-              applications.allSatisfy(\.valid) else { throw ApplicationFlowError.invalid }
-        _ = try rules.validated()
+        _ = try sourceIndex()
         return self
     }
+
+    public func sourceIndex() throws -> SourceIndex {
+        let owners = Set(applications.map(\.identifier))
+        guard interfaceIndex > 0, interfaceIndex <= Int32.max,
+              (1...ExternalFlowRulesWire.maxRules).contains(applications.count),
+              owners.count == applications.count, owners.allSatisfy(Self.allowed) else {
+            throw ApplicationFlowError.invalid
+        }
+        var table: [String: [Data: SourceMatch]] = [:]
+        var count = 0
+        for app in applications {
+            guard (1...64).contains(app.sources.count), count + app.sources.count <= 256 else { throw ApplicationFlowError.invalid }
+            for source in app.sources {
+                guard Self.allowed(source.identifier), source.code.count == 20,
+                      source.identifier == app.identifier || !owners.contains(source.identifier),
+                      table[source.identifier]?[source.code] == nil else { throw ApplicationFlowError.invalid }
+                table[source.identifier, default: [:]][source.code] = .verified(owner: app.identifier, slot: count)
+                count += 1
+            }
+        }
+        _ = try rules.validated()
+        return SourceIndex(table: table)
+    }
+
+    private static func allowed(_ id: String) -> Bool {
+        ExternalFlowRulesWire.validIdentifier(id) && !id.lowercased().hasPrefix("io.github.xiaodou997.vpnsplitter")
+    }
+
+    public var sourceCount: Int { applications.reduce(0) { $0 + $1.sources.count } }
 
     public var rules: ExternalFlowRulesWire {
         .init(profileName: "Applications", rules: applications.enumerated().map { index, item in
@@ -62,27 +87,30 @@ public struct ApplicationFlowPlan: Codable, Equatable, Sendable {
     }
 
     public enum SourceMatch: Equatable, Sendable {
-        case unselected, unverified, verified(owner: String)
+        case unselected, unverified, verified(owner: String, slot: Int)
+
+        public var slot: Int? {
+            if case .verified(_, let slot) = self { return slot }
+            return nil
+        }
 
         public var owner: String? {
-            if case .verified(let owner) = self { return owner }
+            if case .verified(let owner, _) = self { return owner }
             return nil
         }
     }
 
-    /// Only a validated plan reaches the relay. The helper signing ID alone
-    /// also identifies GPU binaries, so it must never grant the owner rule.
-    public func match(identifier: String, code: Data) -> SourceMatch {
-        let helper = identifier == Self.chromeHelper
-        let owner = helper ? Self.chrome : identifier
-        guard let app = applications.first(where: { $0.identifier == owner }) else { return .unselected }
-        let accepted = helper ? app.helperCodes.contains(code) : app.code == code
-        return accepted ? .verified(owner: owner) : .unverified
+    public struct SourceIndex: Sendable {
+        fileprivate let table: [String: [Data: SourceMatch]]
+        public func match(identifier: String, code: Data) -> SourceMatch {
+            guard let builds = table[identifier] else { return .unselected }
+            return builds[code] ?? .unverified
+        }
     }
 }
 
 public struct ApplicationFlowRequest: Codable, Sendable {
-    public static let preference = "VPNSplitterApplicationsV3"
+    public static let preference = "VPNSplitterApplicationsV4"
     public static let maximumBytes = 32_768
     public let session: UUID
     public let sequence: UInt64
@@ -105,19 +133,27 @@ public struct ApplicationFlowReply: Codable, Sendable {
     public let sequence: UInt64
     public let report: ExternalFlowProbeReport
     public let unverifiedSources: Int
-    public init(request: ApplicationFlowRequest, report: ExternalFlowProbeReport, unverifiedSources: Int = 0) {
+    public let sourceHits: [Int]
+    public init(request: ApplicationFlowRequest, report: ExternalFlowProbeReport, sourceHits: [Int], unverifiedSources: Int = 0) {
+        self.sourceHits = sourceHits
         self.unverifiedSources = unverifiedSources
         session = request.session
         sequence = request.sequence
         self.report = report
     }
 
-    public func verified(for request: ApplicationFlowRequest, count: Int) throws -> ExternalFlowProbeReport {
+    public func verified(for request: ApplicationFlowRequest, plan: ApplicationFlowPlan) throws -> ExternalFlowProbeReport {
+        _ = try report.validated()
         guard session == request.session, sequence == request.sequence,
-              (1...ExternalFlowRulesWire.maxRules).contains(count), report.rulesLoaded == count,
+              request.plan == nil || request.plan == plan,
+              (1...ExternalFlowRulesWire.maxRules).contains(plan.applications.count),
+              report.rulesLoaded == plan.applications.count,
+              (1...256).contains(sourceHits.count), sourceHits.count == plan.sourceCount,
+              sourceHits.allSatisfy({ (0...10_000_000).contains($0) }),
+              sourceHits.reduce(0, +) == report.applicationMatches,
               report.rulesRejected == 0, report.format == ExternalFlowProbeReport.schema,
               unverifiedSources >= 0, unverifiedSources <= report.total, !report.relayPaused else { throw ApplicationFlowError.wrongSession }
-        return try report.validated()
+        return report
     }
 }
 
@@ -126,6 +162,7 @@ public struct ApplicationFlowReply: Codable, Sendable {
 public struct ApplicationFlowLease: Sendable {
     public let session: UUID
     public private(set) var plan: ApplicationFlowPlan?
+    public private(set) var sources: ApplicationFlowPlan.SourceIndex?
     private var expected: UInt64 = 0
     private var deadline: ContinuousClock.Instant
 
@@ -142,7 +179,8 @@ public struct ApplicationFlowLease: Sendable {
         guard request.sequence == expected, expected < .max else { throw ApplicationFlowError.wrongOrder }
         if expected == 0 {
             guard let plan = request.plan else { throw ApplicationFlowError.invalid }
-            self.plan = try plan.validated()
+            sources = try plan.sourceIndex()
+            self.plan = plan
         } else if request.plan != nil { throw ApplicationFlowError.invalid }
         expected += 1
         deadline = now.advanced(by: .seconds(10))

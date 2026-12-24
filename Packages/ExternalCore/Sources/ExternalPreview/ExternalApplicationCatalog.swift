@@ -11,7 +11,32 @@ struct ExternalInstalledApplication: Identifiable, Hashable, Sendable {
     let bundleIdentifier: String?
     let location: URL
     var verifiedCode: Data? = nil
-    var helperCodes: [Data] = []
+    var team: String? = nil
+    var components: [ApplicationComponent] = []
+    var excluded = 0
+    var executableName: String? = nil
+}
+
+struct ApplicationComponent: Hashable, Sendable {
+    let name: String
+    let identifier: String
+    let code: Data
+    let kind: String
+
+    // A suggestion for manual review, never a runtime authorization criterion.
+    var suggested: Bool {
+        if kind == "main" { return true }
+        guard kind == "app" else { return false }
+        let label = (name + " " + identifier).lowercased()
+        return !["update", "install", "loginitem", "crash", "agent", "daemon", "launcher",
+                 "renderer", "gpu", "plugin", "alert", "terminal", "commandline"]
+            .contains { label.contains($0) }
+    }
+
+    func matches(_ term: String) -> Bool {
+        term.isEmpty || name.localizedCaseInsensitiveContains(term) ||
+            identifier.localizedCaseInsensitiveContains(term)
+    }
 }
 
 /// Read-only app discovery for rule authoring. It scans only standard Applications
@@ -33,7 +58,7 @@ actor ExternalApplicationCatalog {
         for root in roots where manager.fileExists(atPath: root.path) {
             for item in Self.candidateURLs(in: root) {
                 try Task.checkCancellation()
-                guard let candidate = Self.inspect(item, verifying: identities) else { continue }
+                guard let candidate = try Self.inspect(item, verifying: identities) else { continue }
                 if let identities {
                     guard identities.contains(candidate.signingIdentifier) else { continue }
                     let key = candidate.location.resolvingSymlinksInPath()
@@ -86,7 +111,7 @@ actor ExternalApplicationCatalog {
         return candidates
     }
 
-    private static func inspect(_ url: URL, verifying identities: Set<String>?) -> ExternalInstalledApplication? {
+    private static func inspect(_ url: URL, verifying identities: Set<String>?) throws -> ExternalInstalledApplication? {
         guard let bundle = Bundle(url: url) else { return nil }
         let display = (bundle.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String) ??
             (bundle.object(forInfoDictionaryKey: "CFBundleName") as? String) ??
@@ -112,58 +137,105 @@ actor ExternalApplicationCatalog {
         var requirement: SecRequirement?
         guard SecRequirementCreateWithString("anchor apple generic" as CFString, [], &requirement) == errSecSuccess,
               let requirement, SecStaticCodeCheckValidity(staticCode, [], requirement) == errSecSuccess else { return nil }
-        let helpers = identifier == "com.google.Chrome" ?
-            chromeCodes(in: url, parent: values, requirement: requirement) : []
-        return .init(displayName: name, signingIdentifier: identifier, bundleIdentifier: bundle.bundleIdentifier,
-                     location: url, verifiedCode: signedCode, helperCodes: helpers)
+        let team = values[kSecCodeInfoTeamIdentifier as String] as? String
+        var app = ExternalInstalledApplication(displayName: name, signingIdentifier: identifier,
+            bundleIdentifier: bundle.bundleIdentifier, location: url, verifiedCode: signedCode, team: team)
+        app.executableName = (values[kSecCodeInfoMainExecutable as String] as? URL)?.lastPathComponent
+        guard let team, !team.isEmpty else { return app }
+        let candidates = try nestedBundles(in: url)
+        for child in candidates {
+            try Task.checkCancellation()
+            guard let component = component(at: child, team: team, requirement: requirement) else {
+                app.excluded += 1
+                continue
+            }
+            if !app.components.contains(where: { $0.identifier == component.identifier && $0.code == component.code }) {
+                app.components.append(component)
+            }
+        }
+        return app
     }
 
-    /// Read signed metadata from the current SecStaticCode instead of a Bundle
-    /// cached before a browser update. An empty result blocks the whole selection.
-    private static func chromeCodes(in url: URL, parent: [String: Any], requirement: SecRequirement) -> [Data] {
-        guard let team = parent[kSecCodeInfoTeamIdentifier as String] as? String, team == "EQHXZ8M8AV",
-              let info = parent[kSecCodeInfoPList as String] as? [String: Any],
-              info["CFBundleIdentifier"] as? String == "com.google.Chrome",
-              let version = info["CFBundleShortVersionString"] as? String else { return [] }
-        return chromeHelpers(in: url, version: version) { helper, name in
-            var code: SecStaticCode?
-            var information: CFDictionary?
-            guard SecStaticCodeCreateWithPath(helper as CFURL, [], &code) == errSecSuccess, let code,
-                  SecStaticCodeCheckValidity(code, [], requirement) == errSecSuccess,
-                  SecCodeCopySigningInformation(code, SecCSFlags(rawValue: kSecCSSigningInformation), &information) == errSecSuccess,
-                  let fields = information as? [String: Any],
-                  fields[kSecCodeInfoTeamIdentifier as String] as? String == team,
-                  fields[kSecCodeInfoIdentifier as String] as? String == "com.google.Chrome.helper",
-                  let plist = fields[kSecCodeInfoPList as String] as? [String: Any],
-                  plist["CFBundleIdentifier"] as? String == "com.google.Chrome.helper",
-                  plist["CFBundleShortVersionString"] as? String == version,
-                  plist["CFBundleExecutable"] as? String == name,
-                  let executable = fields[kSecCodeInfoMainExecutable as String] as? URL,
-                  executable.resolvingSymlinksInPath().path == helper.appendingPathComponent("Contents/MacOS/" + name).path
-            else { return nil }
-            return fields[kSecCodeInfoUnique as String] as? Data
+    /// Traverse only standard nested-code locations. Follow the single current
+    /// framework version, never aliases into another app or stale version trees.
+    static func nestedBundles(in url: URL) throws -> [URL] {
+        let manager = FileManager.default
+        let root = url.resolvingSymlinksInPath()
+        var queue = [root.appendingPathComponent("Contents")]
+        var result: [URL] = []
+        var visited = Set<String>()
+        var count = 0
+        while let base = queue.popLast() {
+            try Task.checkCancellation()
+            guard visited.insert(base.path).inserted else { continue }
+            guard visited.count <= 256 else { throw CocoaError(.fileReadTooLarge) }
+            var directories = ["MacOS", "Frameworks", "Helpers", "XPCServices", "PlugIns",
+                               "Library/LoginItems", "SharedSupport", "Resources"].map { base.appendingPathComponent($0) }
+            while let directory = directories.popLast() {
+                guard directory.resolvingSymlinksInPath().path == directory.path,
+                      manager.fileExists(atPath: directory.path) else { continue }
+                let entries = try manager.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey],
+                                                              options: [.skipsHiddenFiles])
+                count += entries.count
+                guard count <= 16384 else { throw CocoaError(.fileReadTooLarge) }
+                for entry in entries {
+                    try Task.checkCancellation()
+                    // Foundation can return /private/var children for a /var root.
+                    // Compare using the parent's spelling without accepting aliases.
+                    let child = directory.appendingPathComponent(entry.lastPathComponent)
+                    let kind = child.pathExtension.lowercased()
+                    // A resource directory may group a bundled tool one level down.
+                    let group = directory.lastPathComponent == "Resources" &&
+                        directory.deletingLastPathComponent().path == base.path && kind.isEmpty
+                    guard group || ["app", "xpc", "appex", "framework"].contains(kind) else { continue }
+                    let flags = try entry.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+                    guard flags.isDirectory == true, flags.isSymbolicLink != true,
+                          child.resolvingSymlinksInPath().path == child.path else { continue }
+                    if group {
+                        directories.append(child)
+                    } else if kind == "framework" {
+                        let versions = child.appendingPathComponent("Versions")
+                        if manager.fileExists(atPath: versions.path) {
+                            let current = versions.appendingPathComponent("Current").resolvingSymlinksInPath()
+                            guard current.deletingLastPathComponent().path == versions.path,
+                                  manager.fileExists(atPath: current.path) else { continue }
+                            queue.append(current)
+                        } else { queue.append(child) }
+                    } else {
+                        guard result.count < 128 else { throw CocoaError(.fileReadTooLarge) }
+                        result.append(child)
+                        queue.append(child.appendingPathComponent("Contents"))
+                    }
+                }
+            }
         }
+        return result.sorted { $0.path < $1.path }
     }
 
-    static func chromeHelpers(in url: URL, version: String, verify: (URL, String) -> Data?) -> [Data] {
-        let parts = version.split(separator: ".", omittingEmptySubsequences: false)
-        guard version.utf8.count < 64, parts.count == 4,
-              parts.allSatisfy({ !$0.isEmpty && $0.utf8.allSatisfy { (48...57).contains($0) } }) else { return [] }
-        let framework = url.resolvingSymlinksInPath().appendingPathComponent("Contents/Frameworks/Google Chrome Framework.framework")
-        let expected = framework.appendingPathComponent("Versions/" + version + "/Helpers")
-        let active = framework.appendingPathComponent("Helpers").resolvingSymlinksInPath()
-        guard active.path == expected.path,
-              let entries = try? FileManager.default.contentsOfDirectory(atPath: active.path) else { return [] }
-        var codes: [Data] = []
-        for name in ["Google Chrome Helper", "Google Chrome Helper (Aperitif)"] {
-            let file = name + ".app"
-            guard entries.contains(file) else { continue }
-            let helper = active.appendingPathComponent(file)
-            guard helper.resolvingSymlinksInPath().path == helper.path,
-                  let code = verify(helper, name) else { return [] }
-            codes.append(code)
-        }
-        return codes
+    private static func component(at url: URL, team: String, requirement: SecRequirement) -> ApplicationComponent? {
+        var code: SecStaticCode?
+        var information: CFDictionary?
+        guard SecStaticCodeCreateWithPath(url as CFURL, [], &code) == errSecSuccess, let code,
+              SecStaticCodeCheckValidity(code, [], requirement) == errSecSuccess,
+              SecCodeCopySigningInformation(code, SecCSFlags(rawValue: kSecCSSigningInformation), &information) == errSecSuccess,
+              let fields = information as? [String: Any],
+              fields[kSecCodeInfoTeamIdentifier as String] as? String == team,
+              let id = fields[kSecCodeInfoIdentifier as String] as? String, valid(id),
+              !id.lowercased().hasPrefix("io.github.xiaodou997.vpnsplitter"),
+              let plist = fields[kSecCodeInfoPList as String] as? [String: Any],
+              let executable = fields[kSecCodeInfoMainExecutable as String] as? URL,
+              plist["CFBundleExecutable"] == nil || plist["CFBundleExecutable"] as? String == executable.lastPathComponent
+        else { return nil }
+        let name = executable.lastPathComponent
+        guard !name.isEmpty, name.utf8.count <= 255, !name.contains("/"),
+              !name.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains),
+              url.resolvingSymlinksInPath().path == url.path,
+              executable.resolvingSymlinksInPath().path == url.appendingPathComponent("Contents/MacOS/" + name).path,
+              let hash = fields[kSecCodeInfoUnique as String] as? Data, hash.count == 20 else { return nil }
+        let kind = if url.pathComponents.contains("LoginItems") { "login" }
+                   else if url.pathComponents.contains("Resources") || url.pathComponents.contains("SharedSupport") { "tool" }
+                   else { url.pathExtension.lowercased() }
+        return .init(name: name, identifier: id, code: hash, kind: kind)
     }
 
     private static func valid(_ value: String) -> Bool {

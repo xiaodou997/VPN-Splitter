@@ -33,6 +33,13 @@ public struct ExternalFlowRulesWire: Codable, Equatable, Sendable {
         self.rules = rules
     }
 
+    static func validIdentifier(_ identifier: String) -> Bool {
+        (1...255).contains(identifier.utf8.count) && identifier.utf8.allSatisfy { byte in
+            (48...57).contains(byte) || (65...90).contains(byte) || (97...122).contains(byte) ||
+                byte == 45 || byte == 46 || byte == 95
+        }
+    }
+
     public func validated() throws -> Self {
         guard format == Self.schema else { throw ExternalFlowRulesWireError.unsupportedVersion }
         guard (1...64).contains(profileName.utf8.count),
@@ -41,10 +48,7 @@ public struct ExternalFlowRulesWire: Codable, Equatable, Sendable {
               rules.allSatisfy({ (1...Self.maxTargetBytes).contains($0.target.utf8.count) }),
               rules.allSatisfy({ rule in
                   guard let identifier = rule.applicationIdentifier else { return true }
-                  return (1...255).contains(identifier.utf8.count) && identifier.utf8.allSatisfy { byte in
-                      (48...57).contains(byte) || (65...90).contains(byte) || (97...122).contains(byte) ||
-                          byte == 45 || byte == 46 || byte == 95
-                  }
+                  return Self.validIdentifier(identifier)
               }) else {
             throw ExternalFlowRulesWireError.invalidRules
         }

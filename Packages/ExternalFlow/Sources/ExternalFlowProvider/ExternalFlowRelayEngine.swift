@@ -118,7 +118,7 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
                   physical.index == Int(plan.interfaceIndex) else { throw ApplicationFlowError.unavailable }
             if request.sequence == 0 {
                 s.policy = try ExternalFlowPolicy(rulesWire: plan.rules)
-                counters.recordRulesLoaded(plan.applications.count)
+                counters.recordRulesLoaded(plan.applications.count, sources: plan.sourceCount)
             }
             s.lease = lease
         }
@@ -149,6 +149,7 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
         let interface: NWInterface?
         let generation: UUID
         let application: Bool
+        let slot: Int?
         let unverified: Bool
         let owner: String?
     }
@@ -157,11 +158,11 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
         let identifier = metadata.sourceAppSigningIdentifier
         let code = metadata.sourceAppUniqueIdentifier
         return state.withLock { s in
-            let source = s.lease?.plan?.match(identifier: identifier, code: code)
+            let source = s.lease?.sources?.match(identifier: identifier, code: code)
             let authorized = s.lease == nil || source?.owner != nil
             return Admission(policy: authorized ? s.policy : nil, paused: s.paused || !s.valid,
                              interface: s.interface, generation: s.generation, application: s.lease != nil,
-                             unverified: source == .unverified, owner: source?.owner)
+                             slot: source?.slot, unverified: source == .unverified, owner: source?.owner)
         }
     }
 
@@ -189,7 +190,8 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
             remoteEndpointHost: policy == nil ? nil : Self.hostString(flow.remoteFlowEndpoint))
         let evaluation = policy?.evaluateWithDiagnostics(descriptor)
         counters.record(.tcp, source: descriptor.sourceAppSigningIdentifier,
-                        hasHostname: descriptor.remoteHostname != nil, evaluation: evaluation, unverified: ticket.unverified)
+                        hasHostname: descriptor.remoteHostname != nil, evaluation: evaluation,
+                        unverified: ticket.unverified, slot: ticket.slot)
         switch ExternalFlowRelayGate.decide(match: evaluation?.decision ?? .systemDefault,
                                             paused: paused, hasInterface: interface != nil) {
         case .passThrough:
@@ -228,7 +230,8 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
             remoteEndpointHost: nil)
         let evaluation = policy?.evaluateWithDiagnostics(descriptor)
         counters.record(.udp, source: descriptor.sourceAppSigningIdentifier,
-                        hasHostname: descriptor.remoteHostname != nil, evaluation: evaluation, unverified: ticket.unverified)
+                        hasHostname: descriptor.remoteHostname != nil, evaluation: evaluation,
+                        unverified: ticket.unverified, slot: ticket.slot)
         switch ExternalFlowRelayGate.decide(match: evaluation?.decision ?? .systemDefault,
                                             paused: paused, hasInterface: interface != nil) {
         case .passThrough:

@@ -8,7 +8,7 @@ import ExternalCore
 import ExternalFlowWire
 
 enum ApplicationSplitFailure: Error {
-    case conflict, unsupported, missing, changed, network, ownership, approval, install, response, timeout, browser
+    case conflict, unsupported, missing, changed, network, ownership, approval, install, response, timeout, capacity, bindings
     case vpnMissing, ambiguous, restart, cancelled, invalidExtension, interfaceMissing, restricted
     var message: String {
         switch self {
@@ -21,7 +21,8 @@ enum ApplicationSplitFailure: Error {
         case .interfaceMissing: "扩展未能确认直连网络。请检查 Wi-Fi 或有线网络后重试。"
         case .conflict: "请先退出其他版本的 VPN Splitter，并用原版本核查上次分流是否已清理。"
         case .unsupported: "请仅开启应用规则。网站、IP 和关键字不能与应用一起开启。"
-        case .browser: "无法确认 Chrome 与其内置助手的版本和签名。请检查是否有多份 Chrome，完成更新并重新打开后再试。"
+        case .capacity: "所选组件超出会话容量，请减少选择后重试。"
+        case .bindings: "组件身份冲突或无效。请检查是否有多个应用共用同一组件。"
         case .missing: "有应用无法确认身份或存在多个版本。请重新选择已签名的应用。"
         case .changed: "方案或应用已变化，请重新载入后再试。"
         case .network: "无法确认原 VPN 和本机网络，或网络已变化。请检查原 VPN 后重试。"
@@ -54,37 +55,9 @@ struct ApplicationSelection: Equatable, Sendable {
         rules = profile.enabledRules
     }
 
-    var includesChrome: Bool { rules.contains { $0.applicationIdentifier == ApplicationFlowPlan.chrome } }
-    var onlyChrome: Bool { rules.count == 1 && includesChrome }
-
-    private static func identity(_ app: ExternalInstalledApplication) throws -> ApplicationFlowPlan.Identity {
-        let identity = ApplicationFlowPlan.Identity(identifier: app.signingIdentifier,
-            code: app.verifiedCode ?? Data(), helperCodes: app.helperCodes)
-        guard identity.valid else {
-            throw app.signingIdentifier == ApplicationFlowPlan.chrome ?
-                ApplicationSplitFailure.browser : ApplicationSplitFailure.missing
-        }
-        return identity
-    }
-
-    static func chromeRule(in installed: [ExternalInstalledApplication]) throws -> ExternalSavedRule {
-        guard installed.count == 1, let app = installed.first, app.signingIdentifier == ApplicationFlowPlan.chrome
-        else { throw ApplicationSplitFailure.browser }
-        _ = try identity(app)
-        return try ExternalSavedRule(kind: .application, target: app.displayName,
-                                     applicationIdentifier: app.signingIdentifier, enabled: true).validated()
-    }
-
-    func resolve(_ installed: [ExternalInstalledApplication], interfaceIndex: UInt32) throws -> ApplicationFlowPlan {
-        let matches = Dictionary(grouping: installed, by: \.signingIdentifier)
-        let identities = try rules.map { rule -> ApplicationFlowPlan.Identity in
-            guard let id = rule.applicationIdentifier, let list = matches[id], list.count == 1,
-                  let app = list.first, rule.target == app.displayName else {
-                throw ApplicationSplitFailure.missing
-            }
-            return try Self.identity(app)
-        }
-        return try ApplicationFlowPlan(applications: identities, interfaceIndex: interfaceIndex).validated()
+    func inventory() async throws -> ApplicationReview {
+        let apps = try await ExternalApplicationCatalog.shared.scan(verifying: Set(rules.compactMap(\.applicationIdentifier)))
+        return try ApplicationReview(selection: self, installed: apps)
     }
 }
 
@@ -146,7 +119,7 @@ final class ApplicationSplit: ObservableObject {
     static let available: Bool = {
         #if VPN_APPLICATION_HOST
         return Bundle.main.bundleIdentifier == "io.github.xiaodou997.VPNSplitter.FlowProbe" &&
-            Bundle.main.object(forInfoDictionaryKey: "VPNApplicationSplit") as? String == "TrialV3"
+            Bundle.main.object(forInfoDictionaryKey: "VPNApplicationSplit") as? String == "TrialV4"
         #else
         return false
         #endif
@@ -156,6 +129,12 @@ final class ApplicationSplit: ObservableObject {
     @Published private(set) var feedback: String?
     @Published private(set) var report: ExternalFlowProbeReport?
     @Published private(set) var selection: ApplicationSelection?
+    struct ComponentRow: Identifiable {
+        let id: Int
+        let name: String
+    }
+    private(set) var components: [UUID: [ComponentRow]] = [:]
+    @Published private(set) var sourceHits: [Int] = []
     @Published private(set) var unverifiedSources = 0
     @Published private(set) var authorized = false
     @Published private(set) var extensionStatus: ApplicationExtensionStatus = .unknown
@@ -165,7 +144,7 @@ final class ApplicationSplit: ObservableObject {
     private let port: (any ApplicationProxyPort)?
     private let defaults: UserDefaults
     private let path: @MainActor () async throws -> ApplicationPath
-    private let resolve: @MainActor (ApplicationSelection, UInt32) async throws -> ApplicationFlowPlan
+    private let resolve: @MainActor (ApplicationSelection) async throws -> ApplicationReview
     private var sleepSubscription: AnyCancellable?
     private var activity: NSObjectProtocol?
     private var job: Task<Void, Never>?
@@ -221,11 +200,7 @@ final class ApplicationSplit: ObservableObject {
                   errno == ENOENT else { throw ApplicationSplitFailure.conflict }
             guard let observation = try? await reader.capture() else { throw ApplicationSplitFailure.network }
             return try ApplicationPath(observation, now: ProcessInfo.processInfo.systemUptime)
-        }, resolve: { selection, index in
-            let apps = try await ExternalApplicationCatalog.shared.scan(
-                verifying: Set(selection.rules.compactMap(\.applicationIdentifier)))
-            return try selection.resolve(apps, interfaceIndex: index)
-        })
+        }, resolve: { try await $0.inventory() })
         if driver != nil {
             sleepSubscription = NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.willSleepNotification)
                 .sink { [weak self] _ in Task { @MainActor in self?.stop() } }
@@ -234,7 +209,7 @@ final class ApplicationSplit: ObservableObject {
 
     init(port: (any ApplicationProxyPort)?, defaults: UserDefaults,
          path: @escaping @MainActor () async throws -> ApplicationPath,
-         resolve: @escaping @MainActor (ApplicationSelection, UInt32) async throws -> ApplicationFlowPlan) {
+         resolve: @escaping @MainActor (ApplicationSelection) async throws -> ApplicationReview) {
         self.port = port
         self.defaults = defaults
         self.path = path
@@ -263,7 +238,11 @@ final class ApplicationSplit: ObservableObject {
                 let original = try await path()
                 try Task.checkCancellation()
                 guard let index = original.link.linkIndex else { throw ApplicationSplitFailure.network }
-                _ = try await resolve(selection, index).validated()
+                var inventory = try await resolve(selection)
+                for i in inventory.groups.indices {
+                    inventory.groups[i].chosen = Set(inventory.groups[i].candidates.prefix(1))
+                }
+                _ = try inventory.plan(interfaceIndex: index)
                 guard try await path() == original else { throw ApplicationSplitFailure.network }
                 try Task.checkCancellation()
                 preparing = false
@@ -286,12 +265,26 @@ final class ApplicationSplit: ObservableObject {
 
     /// One task owns begin, renewals and unwind. Cancellation cannot race a
     /// late preferences write with removal, or start a second generation.
-    func start(_ workspace: ExternalProfileWorkspace, current: @escaping @MainActor () async throws -> ApplicationSelection) {
+    func start(_ workspace: ExternalProfileWorkspace, review: ApplicationReview,
+               current: @escaping @MainActor () async throws -> ApplicationSelection) {
         guard let port, authorized, !checkingExtension, phase == .idle, pending == nil else { return }
         let selection: ApplicationSelection
         do { selection = try ApplicationSelection(workspace) }
         catch { failed = true; feedback = Self.message(error); return }
+        guard selection == review.selection, review.ready, review.groups.map(\.id) == selection.rules.map(\.id) else {
+            failed = true
+            feedback = ApplicationSplitFailure.changed.message
+            return
+        }
         self.selection = selection
+        sourceHits = []
+        var slot = 0
+        for group in review.groups {
+            components[group.id] = group.selected.map { component in
+                defer { slot += 1 }
+                return ComponentRow(id: slot, name: component.name)
+            }
+        }
         phase = .starting
         feedback = nil
         failed = false
@@ -304,7 +297,8 @@ final class ApplicationSplit: ObservableObject {
                 try Task.checkCancellation()
                 let initial = try await path()
                 guard let index = initial.link.linkIndex else { throw ApplicationSplitFailure.network }
-                let plan = try await resolve(selection, index).validated()
+                let fresh = try await resolve(selection)
+                let plan = try review.rechecked(fresh, interfaceIndex: index)
                 guard plan.interfaceIndex == index, plan.applications.map(\.identifier) == selection.rules.compactMap(\.applicationIdentifier) else {
                     throw ApplicationSplitFailure.changed
                 }
@@ -333,7 +327,8 @@ final class ApplicationSplit: ObservableObject {
                     let request = ApplicationFlowRequest(session: id, sequence: sequence, plan: sequence == 0 ? plan : nil)
                     let response = try await port.exchange(request)
                     try Task.checkCancellation()
-                    report = try response.verified(for: request, count: plan.applications.count)
+                    report = try response.verified(for: request, plan: plan)
+                    sourceHits = response.sourceHits
                     unverifiedSources = response.unverifiedSources
                     phase = .running
                     sequence += 1
@@ -374,6 +369,8 @@ final class ApplicationSplit: ObservableObject {
             defer {
                 job = nil
                 selection = nil
+                components = [:]
+                sourceHits = []
                 if let activity { ProcessInfo.processInfo.endActivity(activity); self.activity = nil }
             }
             do {
@@ -393,6 +390,7 @@ final class ApplicationSplit: ObservableObject {
 
     private static func message(_ error: Error) -> String {
         if let failure = error as? ApplicationSplitFailure { return failure.message }
+        if (error as? CocoaError)?.code == .fileReadTooLarge { return ApplicationSplitFailure.capacity.message }
         if error is ExternalProfileError { return ApplicationSplitFailure.changed.message }
         if case ApplicationFlowError.unavailable = error { return ApplicationSplitFailure.interfaceMissing.message }
         if error is ApplicationFlowError { return ApplicationSplitFailure.response.message }

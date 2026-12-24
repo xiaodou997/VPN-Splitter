@@ -174,7 +174,7 @@ def main(argv: list[str] | None = None) -> int:
 
         app_info = plistlib.loads((app / "Contents/Info.plist").read_bytes())
         if app_info.get("CFBundleIdentifier") != APP_ID: raise ValueError("app-bundle-id")
-        marker = ("TrialV3" if args.sign else "ReviewV3") if args.applications else None
+        marker = ("TrialV4" if args.sign else "ReviewV4") if args.applications else None
         if any(p.get("VPNApplicationSplit") != marker for p in (app_info, info)):
             raise ValueError("application-mode")
         if args.applications:

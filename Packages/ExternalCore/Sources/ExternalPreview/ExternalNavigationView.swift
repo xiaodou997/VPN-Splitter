@@ -25,6 +25,7 @@ struct ExternalRootView: View {
     @Environment(\.openSettings) private var openSettings
     @State private var showBlocked = false
     @State private var showTunnel = false
+    @State private var reviewingApplications = false
     @State private var confirmApplicationAuthorization = false
 
     private var switchLocked: Bool {
@@ -147,6 +148,17 @@ struct ExternalRootView: View {
         }
         .onChange(of: connections.managed, initial: true) { _, managed in
             if managed { preferences.welcomed = true; importing = false }
+        }
+        .sheet(isPresented: $reviewingApplications) {
+            ApplicationReviewPanel(workspace: profiles.editor.workspace) { review in
+                guard !disabled, split.authorized, !connections.managed, !profiles.hasUnsavedChanges,
+                      try ApplicationSelection(profiles.editor.workspace) == review.selection else {
+                    throw ApplicationSplitFailure.changed
+                }
+                split.start(profiles.editor.workspace, review: review) {
+                    try await ApplicationSelection(profiles.confirmedWorkspace())
+                }
+            }
         }
         .sheet(isPresented: $showTunnel) {
             UnifiedTunnelPanel(tunnel: tunnel, connections: connections, helper: helper)
@@ -429,7 +441,7 @@ struct ExternalRootView: View {
                 return
             }
             if split.authorized {
-                split.start(profiles.editor.workspace) { try await ApplicationSelection(profiles.confirmedWorkspace()) }
+                reviewingApplications = true
             } else {
                 confirmApplicationAuthorization = true
             }
