@@ -298,7 +298,7 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
                     if routes?.underPressure == true { return true }
                     return await registry.underPressure
                 },
-                onFirstResponse: counters.responseHandler(slot: ticket.slot, id: id))
+                onResponse: counters.responseHandler(slot: ticket.slot, id: id))
             guard state.withLock({ s in
                 guard s.generation == ticket.generation, !s.paused, s.valid, !counters.stoppedForFailures else { return false }
                 s.relays[id] = relay
@@ -342,7 +342,6 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
         counters.recordRelayUDPStarted(id: id)
         var outcome = ExternalFlowRelayOutcome.failed
         defer {
-            ticket.routes?.finished(id)
             counters.recordRelayUDPEnded(outcome, id: id)
             state.withLock { _ = $0.udpRelays.removeValue(forKey: id) }
             Task { await registry.release() }
@@ -354,10 +353,9 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
             let busy = LockedBox(false)
             let relay = ExternalFlowUDPRelay(
                 source: source,
-                factory: UDPLinkFactory(interface: interface, source: source, routes: ticket.routes,
-                                        flowID: id, busy: busy),
+                factory: UDPLinkFactory(interface: interface, routes: ticket.routes, busy: busy),
                 limits: ExternalFlowUDPRelayLimits(idleTimeout: limits.idleTimeout),
-                onFirstResponse: counters.responseHandler(slot: ticket.slot, id: id))
+                onResponse: counters.responseHandler(slot: ticket.slot, id: id))
             guard state.withLock({ s in
                 guard s.generation == ticket.generation, !s.paused, s.valid, !counters.stoppedForFailures else { return false }
                 s.udpRelays[id] = relay
@@ -497,21 +495,15 @@ private final class ConnectionPipe: ExternalFlowPipe, @unchecked Sendable {
     func close() async { connection.cancel() }
 }
 
-/// NEAppProxyUDPFlow side of a UDP relay. Endpoint keys are remembered per
-/// flow so responses can be written back with the original NWEndpoint; the
-/// table is bounded by the relay's per-flow endpoint limit and dropped with
-/// the flow. Nothing is logged or persisted.
+/// NEAppProxyUDPFlow side of a UDP relay. Nothing is logged or persisted, and
+/// nothing is remembered per endpoint: the relay alone decides which endpoints
+/// are in use.
 private final class UDPFlowSource: ExternalFlowUDPDatagramSource, @unchecked Sendable {
     private let flow: NEAppProxyUDPFlow
-    private let endpoints = LockedBox<[ExternalFlowUDPEndpoint: NWEndpoint]>([:])
     private let closed = LockedBox(false)
 
     private let ipv4Only: Bool
     init(flow: NEAppProxyUDPFlow, ipv4Only: Bool) { self.flow = flow; self.ipv4Only = ipv4Only }
-
-    func nwEndpoint(for key: ExternalFlowUDPEndpoint) -> NWEndpoint? {
-        endpoints.withLock { $0[key] }
-    }
 
     func readDatagrams() async throws -> [ExternalFlowUDPDatagram]? {
         let (datagrams, error) = await flow.readDatagrams()
@@ -529,27 +521,15 @@ private final class UDPFlowSource: ExternalFlowUDPDatagramSource, @unchecked Sen
             if ipv4Only && !ExternalFlowRelayEngine.eligible(endpoint) {
                 throw ExternalFlowRelayEngineError.connectionFailed
             }
-            guard let key = Self.key(for: endpoint) else { continue }
-            try endpoints.withLock {
-                guard $0[key] != nil || $0.count < ExternalFlowUDPRelayLimits().maxEndpointsPerFlow else {
-                    throw ExternalFlowRelayEngineError.connectionFailed
-                }
-                $0[key] = endpoint
-            }
+            guard let key = ExternalFlowUDPEndpoint(endpoint) else { continue }
             result.append(ExternalFlowUDPDatagram(endpoint: key, data: data))
         }
         return result
     }
 
     func writeDatagrams(_ datagrams: [ExternalFlowUDPDatagram]) async throws {
-        var pairs: [(Data, NWEndpoint)] = []
-        pairs.reserveCapacity(datagrams.count)
-        for datagram in datagrams {
-            guard let endpoint = nwEndpoint(for: datagram.endpoint) else { throw ExternalFlowRelayEngineError.connectionFailed }
-            pairs.append((datagram.data, endpoint))
-        }
-        guard !pairs.isEmpty else { return }
-        try await flow.writeDatagrams(pairs)
+        guard !datagrams.isEmpty else { return }
+        try await flow.writeDatagrams(datagrams.map { ($0.data, $0.endpoint.network) })
     }
 
     func close() async {
@@ -557,46 +537,61 @@ private final class UDPFlowSource: ExternalFlowUDPDatagramSource, @unchecked Sen
         flow.closeReadWithError(nil)
         flow.closeWriteWithError(nil)
     }
+}
 
-    private static func key(for endpoint: NWEndpoint) -> ExternalFlowUDPEndpoint? {
+/// The key keeps the textual address. `NWEndpoint.Host` turns an address
+/// literal back into the same address, never into a name to resolve.
+extension ExternalFlowUDPEndpoint {
+    init?(_ endpoint: NWEndpoint) {
         guard case .hostPort(let host, let port) = endpoint else { return nil }
-        return ExternalFlowUDPEndpoint(host: "\(host)", port: port.rawValue)
+        self.init(host: "\(host)", port: port.rawValue)
+    }
+    var network: NWEndpoint {
+        .hostPort(host: NWEndpoint.Host(host), port: NWEndpoint.Port(integerLiteral: port))
     }
 }
 
 /// Builds one UDP NWConnection per remote endpoint, bound to the physical
 /// interface, and waits for it to reach ready before the relay uses it. The
 /// relay cancels the calling task on close, which also cancels the connection.
+/// Each link holds its address under an identity of its own, so an endpoint that
+/// is retired gives the address back while the flow goes on.
 private struct UDPLinkFactory: ExternalFlowUDPLinkFactory {
     let interface: NWInterface
-    let source: UDPFlowSource
     let routes: ApplicationRouteQueue?
-    let flowID: UUID
     /// Set when an endpoint got no address, so that a flow without any endpoint
     /// left counts as refused for lack of room and not as a path failure.
     let busy: LockedBox<Bool>
 
     func makeLink(endpoint: ExternalFlowUDPEndpoint) async throws -> any ExternalFlowUDPLink {
-        guard let remote = source.nwEndpoint(for: endpoint) else {
-            throw ExternalFlowRelayEngineError.connectionFailed
+        let remote = endpoint.network
+        let id = UUID()
+        do {
+            try await routes?.require(remote, flow: id)
+            try Task.checkCancellation()
+            let parameters = NWParameters.udp
+            parameters.requiredInterface = interface
+            let connection = NWConnection(to: remote, using: parameters)
+            try await ExternalFlowRelayEngine.established(connection)
+            return UDPLink(connection: connection) { [routes] in routes?.finished(id) }
+        } catch {
+            routes?.finished(id)
+            if error is ApplicationRouteQueue.Busy { busy.withLock { $0 = true } }
+            throw error
         }
-        do { try await routes?.require(remote, flow: flowID) }
-        catch let error as ApplicationRouteQueue.Busy { busy.withLock { $0 = true }; throw error }
-        try Task.checkCancellation()
-        let parameters = NWParameters.udp
-        parameters.requiredInterface = interface
-        let connection = NWConnection(to: remote, using: parameters)
-        try await ExternalFlowRelayEngine.established(connection)
-        return UDPLink(connection: connection)
     }
 }
 
 /// Per-endpoint upstream UDP connection. `receive` returns whole datagrams and
 /// nil once the connection is cancelled; `close` cancels the connection, which
-/// also completes any pending receive.
+/// also completes any pending receive, and gives the address back.
 private final class UDPLink: ExternalFlowUDPLink, @unchecked Sendable {
     private let connection: NWConnection
-    init(connection: NWConnection) { self.connection = connection }
+    private let release: @Sendable () -> Void
+    init(connection: NWConnection, release: @escaping @Sendable () -> Void) {
+        self.connection = connection
+        self.release = release
+    }
 
     func send(_ data: Data) async throws {
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
@@ -615,6 +610,9 @@ private final class UDPLink: ExternalFlowUDPLink, @unchecked Sendable {
             }
         }
     }
-    func close() async { connection.cancel() }
+    func close() async {
+        connection.cancel()
+        release()
+    }
 }
 #endif

@@ -264,7 +264,7 @@ final class ExternalFlowUDPRelayCoreTests: XCTestCase {
         ])])
         let count = LockedBox(0)
         let factory = FakeLinkFactory()
-        let relay = ExternalFlowUDPRelay(source: source, factory: factory, onFirstResponse: {
+        let relay = ExternalFlowUDPRelay(source: source, factory: factory, onResponse: { _ in
             count.withLock { $0 += 1 }
         })
         let run = Task { await relay.run() }
@@ -281,20 +281,57 @@ final class ExternalFlowUDPRelayCoreTests: XCTestCase {
         XCTAssertEqual(count.withLock { $0 }, 1)
     }
 
-    func testEndpointLimitClosesFlowAndFails() async {
-        let source = FakeDatagramSource([.batch([.init(endpoint: endpoint1, data: Data("a".utf8))])])
+    func testFullFlowDropsOnlyTheNewEndpoint() async {
+        let source = FakeDatagramSource([.batch([.init(endpoint: endpoint1, data: Data([1]))])])
         let factory = FakeLinkFactory()
         let relay = ExternalFlowUDPRelay(source: source, factory: factory,
-            limits: .init(maxEndpointsPerFlow: 1, maxDatagramBytes: 65_535, idleTimeout: 30))
+            limits: .init(maxEndpointsPerFlow: 1, idleTimeout: 30))
         let run = Task { await relay.run() }
         let sent = await waitUntil { factory.link(endpoint1)?.sent.count == 1 }
         XCTAssertTrue(sent)
-        source.push([.init(endpoint: endpoint2, data: Data("b".utf8))])
-        let outcome = await run.value
-        XCTAssertEqual(outcome, .failed)
+        source.push([.init(endpoint: endpoint2, data: Data([2])), .init(endpoint: endpoint1, data: Data([3]))])
+        let survived = await waitUntil { factory.link(endpoint1)?.sent == [Data([1]), Data([3])] }
+        XCTAssertTrue(survived)
+        factory.link(endpoint1)?.push(Data([4]))
+        let answered = await waitUntil { source.written.count == 1 }
+        XCTAssertTrue(answered)
         XCTAssertEqual(factory.made, [endpoint1])
-        XCTAssertTrue(source.closed)
-        XCTAssertEqual(factory.link(endpoint1)?.closed, true)
+        source.endReads()
+        let outcome = await run.value
+        XCTAssertEqual(outcome, .completed)
+    }
+
+    func testQuietEndpointGivesItsPlaceToANewOne() async {
+        let endpoint3 = ExternalFlowUDPEndpoint(host: "192.0.2.3", port: 443)
+        let source = FakeDatagramSource([.batch([
+            .init(endpoint: endpoint1, data: Data([1])), .init(endpoint: endpoint2, data: Data([2]))
+        ])])
+        let factory = FakeLinkFactory()
+        let relay = ExternalFlowUDPRelay(source: source, factory: factory,
+            limits: .init(maxEndpointsPerFlow: 2, endpointQuiet: 0.2, idleTimeout: 30))
+        let run = Task { await relay.run() }
+        let ready = await waitUntil { factory.links.count == 2 && factory.links.allSatisfy { $0.sent.count == 1 } }
+        XCTAssertTrue(ready)
+        let first = factory.link(endpoint1)
+        try? await Task.sleep(for: .milliseconds(300))
+        // Received data keeps an endpoint in use as much as sent data does.
+        factory.link(endpoint2)?.push(Data([5]))
+        let answered = await waitUntil { source.written.count == 1 }
+        XCTAssertTrue(answered)
+        source.push([.init(endpoint: endpoint3, data: Data([3]))])
+        let replaced = await waitUntil { factory.link(endpoint3)?.sent == [Data([3])] && first?.closed == true }
+        XCTAssertTrue(replaced)
+        XCTAssertEqual(factory.link(endpoint2)?.closed, false)
+        // The end of the retired link is not a failure, and it may come back.
+        try? await Task.sleep(for: .milliseconds(300))
+        XCTAssertFalse(source.closed)
+        source.push([.init(endpoint: endpoint1, data: Data([6]))])
+        let back = await waitUntil { factory.link(endpoint1)?.sent == [Data([6])] }
+        XCTAssertTrue(back)
+        source.endReads()
+        let outcome = await run.value
+        XCTAssertEqual(outcome, .completed)
+        XCTAssertTrue(factory.links.allSatisfy { $0.closed })
     }
 
     func testOversizedInboundDatagramFails() async {
@@ -498,6 +535,7 @@ final class ExternalFlowUDPRelayCoreTests: XCTestCase {
 
     func testDefaultLimitsMatchADR() {
         XCTAssertEqual(ExternalFlowUDPRelayLimits.default.maxEndpointsPerFlow, 8)
+        XCTAssertEqual(ExternalFlowUDPRelayLimits.default.endpointQuiet, 10)
         XCTAssertEqual(ExternalFlowUDPRelayLimits.default.maxDatagramBytes, 65_535)
         XCTAssertEqual(ExternalFlowUDPRelayLimits.default.idleTimeout, 75)
     }

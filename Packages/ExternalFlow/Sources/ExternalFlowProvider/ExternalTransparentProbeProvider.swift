@@ -7,7 +7,9 @@ import ExternalFlowCore
 import ExternalFlowWire
 
 /// Avoid tearing down a healthy session when a few unreachable destinations
-/// retry together. No active probes, and no success inferred from TCP ready.
+/// retry together. Data that keeps arriving on an open connection is as good a
+/// sign as a new response. No active probes, and no success inferred from TCP
+/// ready.
 struct ApplicationRelayHealth {
     private var lastResponse: ContinuousClock.Instant?
     private var failures = 0
@@ -52,17 +54,18 @@ final class ProbeCounters: @unchecked Sendable {
         health.finish(outcome, delivered: delivered, at: now)
     }
 
-    func responseHandler(slot: Int?, id: UUID? = nil) -> (@Sendable () -> Void)? {
+    /// Called again while a flow keeps receiving. Each call refreshes the path
+    /// health; only the first one of a flow counts as a responding flow.
+    func responseHandler(slot: Int?, id: UUID) -> (@Sendable (ContinuousClock.Instant) -> Void)? {
         guard let slot else { return nil }
-        return { [weak self] in
+        return { [weak self] now in
             guard let self else { return }
             self.lock.lock(); defer { self.lock.unlock() }
-            guard self.respondingFlows.indices.contains(slot), self.respondingFlows[slot] < self.sourceHits[slot] else { return }
-            if let id {
-                guard self.responsesByActiveFlow[id] == false else { return }
-                self.responsesByActiveFlow[id] = true
-            }
-            self.health.response(at: .now)
+            guard let answered = self.responsesByActiveFlow[id] else { return }
+            self.health.response(at: now)
+            guard !answered, self.respondingFlows.indices.contains(slot),
+                  self.respondingFlows[slot] < self.sourceHits[slot] else { return }
+            self.responsesByActiveFlow[id] = true
             self.respondingFlows[slot] += 1
         }
     }

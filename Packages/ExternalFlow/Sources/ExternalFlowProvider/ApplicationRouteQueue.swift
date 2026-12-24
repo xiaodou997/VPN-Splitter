@@ -35,8 +35,8 @@ final class ApplicationRouteQueue: @unchecked Sendable {
         var released: [UInt32] = []
     }
 
-    /// A UDP flow can hold several addresses. Shared addresses must survive
-    /// until the last TCP or UDP user has closed.
+    /// `flow` is a TCP flow or one endpoint of a UDP flow. Shared addresses must
+    /// survive until the last user has closed.
     func finished(_ flow: UUID, address only: UInt32? = nil, now: ContinuousClock.Instant = .now) {
         lock.withLock {
             for address in only.map({ [$0] }) ?? Array(owners.keys)

@@ -51,13 +51,19 @@ public protocol ExternalFlowUDPLinkFactory: Sendable {
 }
 
 public struct ExternalFlowUDPRelayLimits: Sendable, Equatable {
+    /// Every public endpoint may need an address of its own, and the session
+    /// has 48 in total. One flow must not take most of them.
     public var maxEndpointsPerFlow: Int
+    /// With all places taken, an endpoint that is quiet for this long gives its
+    /// place to a new one.
+    public var endpointQuiet: TimeInterval
     public var maxDatagramBytes: Int
     public var idleTimeout: TimeInterval
-    public static let `default` = Self(maxEndpointsPerFlow: 8, maxDatagramBytes: 65_535, idleTimeout: 75)
-    public init(maxEndpointsPerFlow: Int = 8, maxDatagramBytes: Int = 65_535,
-                idleTimeout: TimeInterval = 75) {
+    public static let `default` = Self()
+    public init(maxEndpointsPerFlow: Int = 8, endpointQuiet: TimeInterval = 10,
+                maxDatagramBytes: Int = 65_535, idleTimeout: TimeInterval = 75) {
         self.maxEndpointsPerFlow = maxEndpointsPerFlow
+        self.endpointQuiet = endpointQuiet
         self.maxDatagramBytes = maxDatagramBytes
         self.idleTimeout = idleTimeout
     }
@@ -70,15 +76,15 @@ public struct ExternalFlowUDPRelayLimits: Sendable, Equatable {
 /// slow endpoint delays only its own datagrams (ADR-EX-FLOW-12). The end of the
 /// app flow or the idle timeout yields `.completed`. A failed link drops the
 /// datagrams of that endpoint and fails the flow only when no other endpoint is
-/// left. Any other read/write error, endpoint overflow or oversized datagram
-/// closes everything and yields `.failed` (fail-closed); `cancel()` yields
-/// `.cancelled`. Datagrams are never handed to another path.
+/// left. With all places taken, a new endpoint replaces the longest quiet one
+/// or, if none is quiet, only its own datagrams are dropped (ADR-EX-FLOW-13).
+/// Any other read/write error or oversized datagram closes everything and
+/// yields `.failed` (fail-closed); `cancel()` yields `.cancelled`. Datagrams
+/// are never handed to another path.
 public actor ExternalFlowUDPRelay {
     /// Waiting datagrams per endpoint, next to a byte bound of one datagram of
     /// maximum size. Excess is dropped like in any full UDP buffer.
     private static let maxWaiting = 64
-
-    private enum Failure: Error { case endpointLimit }
 
     private enum StageResult: Sendable {
         case inboundEnded, idleExpired, failed
@@ -86,6 +92,7 @@ public actor ExternalFlowUDPRelay {
 
     private struct LinkEntry {
         let connect: Task<Void, Never>
+        var lastActivity: ContinuousClock.Instant
         var link: (any ExternalFlowUDPLink)?
         var responses: Task<Void, Never>?
         /// Order is kept: nothing is sent directly before this is drained.
@@ -101,13 +108,13 @@ public actor ExternalFlowUDPRelay {
     private var lastActivity: ContinuousClock.Instant
     private var cancelRequested = false
     private var failed = false
-    private var onFirstResponse: (@Sendable () -> Void)?
+    private var response: ExternalFlowResponseNotice
 
     public init(source: any ExternalFlowUDPDatagramSource,
                 factory: any ExternalFlowUDPLinkFactory,
                 limits: ExternalFlowUDPRelayLimits = .default,
-                onFirstResponse: (@Sendable () -> Void)? = nil) {
-        self.onFirstResponse = onFirstResponse
+                onResponse: (@Sendable (ContinuousClock.Instant) -> Void)? = nil) {
+        self.response = ExternalFlowResponseNotice(onResponse)
         self.source = source
         self.factory = factory
         self.limits = limits
@@ -145,7 +152,10 @@ public actor ExternalFlowUDPRelay {
         Task { await self.closeAll() }
     }
 
-    private func noteActivity() { lastActivity = .now }
+    private func noteActivity(_ endpoint: ExternalFlowUDPEndpoint) {
+        lastActivity = .now
+        links[endpoint]?.lastActivity = lastActivity
+    }
     private var ended: Bool { cancelRequested || failed || Task.isCancelled }
 
     /// true is never returned: the stage result says how the loop ended.
@@ -158,8 +168,8 @@ public actor ExternalFlowUDPRelay {
                 for datagram in datagrams {
                     guard datagram.data.count <= limits.maxDatagramBytes else { return .failed }
                     guard !ended else { return .inboundEnded }
-                    noteActivity()
-                    if let link = try route(datagram) { try await link.send(datagram.data) }
+                    noteActivity(datagram.endpoint)
+                    if let link = route(datagram) { try await link.send(datagram.data) }
                 }
             }
         } catch {
@@ -168,13 +178,14 @@ public actor ExternalFlowUDPRelay {
     }
 
     /// The link to send on now, or nil when the datagram was queued behind a
-    /// link in progress. Never suspends the inbound loop for another endpoint.
-    private func route(_ datagram: ExternalFlowUDPDatagram) throws -> (any ExternalFlowUDPLink)? {
+    /// link in progress or dropped for lack of room. Never suspends the inbound
+    /// loop for another endpoint.
+    private func route(_ datagram: ExternalFlowUDPDatagram) -> (any ExternalFlowUDPLink)? {
         let endpoint = datagram.endpoint
         if let entry = links[endpoint], entry.responses != nil { return entry.link }
         if links[endpoint] == nil {
-            guard links.count < limits.maxEndpointsPerFlow else { throw Failure.endpointLimit }
-            links[endpoint] = LinkEntry(connect: Task { await self.connect(endpoint) })
+            guard links.count < limits.maxEndpointsPerFlow || retireQuietEndpoint() else { return nil }
+            links[endpoint] = LinkEntry(connect: Task { await self.connect(endpoint) }, lastActivity: lastActivity)
         }
         if let entry = links[endpoint], entry.waiting.count < Self.maxWaiting,
            entry.waitingBytes + datagram.data.count <= limits.maxDatagramBytes {
@@ -182,6 +193,19 @@ public actor ExternalFlowUDPRelay {
             links[endpoint]?.waitingBytes += datagram.data.count
         }
         return nil
+    }
+
+    /// Only an established link can go. Cancelling its response task first
+    /// keeps the end of that link from counting as a failure of the flow.
+    private func retireQuietEndpoint() -> Bool {
+        let quiet = links.filter {
+            $0.value.responses != nil && lastActivity - $0.value.lastActivity >= .seconds(limits.endpointQuiet)
+        }
+        guard let oldest = quiet.min(by: { $0.value.lastActivity < $1.value.lastActivity }),
+              let entry = links.removeValue(forKey: oldest.key) else { return false }
+        entry.responses?.cancel()
+        Task { await entry.link?.close() }
+        return true
     }
 
     private func connect(_ endpoint: ExternalFlowUDPEndpoint) async {
@@ -213,14 +237,11 @@ public actor ExternalFlowUDPRelay {
                 if ended { return }
                 guard let data = try await link.receive() else { return }
                 guard data.count <= limits.maxDatagramBytes else { noteFailure(); return }
-                noteActivity()
+                noteActivity(endpoint)
                 try await source.writeDatagrams([ExternalFlowUDPDatagram(endpoint: endpoint, data: data)])
-                // All endpoint loops share one actor-isolated flow counter.
-                if let notify = onFirstResponse {
-                    onFirstResponse = nil
-                    notify()
-                }
-                noteActivity()
+                noteActivity(endpoint)
+                // All endpoint loops share one actor-isolated notice.
+                response.delivered(at: lastActivity)
             }
         } catch {
             if !ended { noteFailure() }

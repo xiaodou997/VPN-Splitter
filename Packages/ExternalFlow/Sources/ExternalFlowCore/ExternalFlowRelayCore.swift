@@ -32,6 +32,24 @@ public struct ExternalFlowRelayLimits: Sendable, Equatable {
     }
 }
 
+/// Tells the owner that data from the network reached the app: for the first
+/// time at once, then at most every five seconds while more arrives. A long
+/// transfer stays visible to the path health without a callback per chunk.
+struct ExternalFlowResponseNotice {
+    static let interval: Duration = .seconds(5)
+    private let notify: (@Sendable (ContinuousClock.Instant) -> Void)?
+    private var last: ContinuousClock.Instant?
+
+    init(_ notify: (@Sendable (ContinuousClock.Instant) -> Void)?) { self.notify = notify }
+
+    mutating func delivered(at now: ContinuousClock.Instant) {
+        guard let notify else { return }
+        if let last, now - last < Self.interval { return }
+        last = now
+        notify(now)
+    }
+}
+
 /// Bidirectional byte copy between two pipes. On any read/write error both
 /// sides are closed; on one side's EOF the other side's write is half-closed.
 /// The relay finishes only when both directions end (or an error/cancel/timeout
@@ -47,13 +65,13 @@ public actor ExternalFlowRelay {
     private var closeStarted = false
     private var halfClosed = false
     private let underPressure: @Sendable () async -> Bool
-    private var onFirstResponse: (@Sendable () -> Void)?
+    private var response: ExternalFlowResponseNotice
 
     public init(local: any ExternalFlowPipe, remote: any ExternalFlowPipe,
                 limits: ExternalFlowRelayLimits = .default,
                 underPressure: @escaping @Sendable () async -> Bool = { false },
-                onFirstResponse: (@Sendable () -> Void)? = nil) {
-        self.onFirstResponse = onFirstResponse
+                onResponse: (@Sendable (ContinuousClock.Instant) -> Void)? = nil) {
+        self.response = ExternalFlowResponseNotice(onResponse)
         self.underPressure = underPressure
         self.local = local
         self.remote = remote
@@ -129,11 +147,8 @@ public actor ExternalFlowRelay {
                 noteActivity()
                 try Task.checkCancellation()
                 try await sink.writeChunk(chunk)
-                if inbound, !chunk.isEmpty, let notify = onFirstResponse {
-                    onFirstResponse = nil
-                    notify()
-                }
                 noteActivity()
+                if inbound, !chunk.isEmpty { response.delivered(at: lastActivity) }
             }
         } catch {
             return false

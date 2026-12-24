@@ -227,7 +227,7 @@ final class ApplicationFlowTests: XCTestCase {
             let flow = UUID()
             c.record(.udp, source: "a", hasHostname: false, slot: 0)
             c.recordRelayUDPStarted(id: flow)
-            if delivered { c.responseHandler(slot: 0, id: flow)?() }
+            if delivered { c.responseHandler(slot: 0, id: flow)?(.now) }
             c.recordRelayUDPEnded(outcome, id: flow, at: .now + .seconds(31))
         }
         for _ in 0..<4 { finish(.failed) }
@@ -288,6 +288,29 @@ final class ApplicationFlowTests: XCTestCase {
         XCTAssertTrue(active.stopped)
     }
 
+    /// Reproduced on the code before EX-FLOW-13: only the first response of a
+    /// flow counted, so five failed background requests ended the session in the
+    /// middle of a download.
+    func testRunningTransferKeepsTheSessionWhileOtherConnectionsFail() throws {
+        let c = ProbeCounters(), start = ContinuousClock.now
+        c.recordRulesLoaded(1, sources: 1)
+        func begin() -> UUID {
+            let flow = UUID()
+            c.record(.tcp, source: "a", hasHostname: false, slot: 0)
+            c.recordRelayStarted(id: flow)
+            return flow
+        }
+        let download = begin()
+        let deliver = try XCTUnwrap(c.responseHandler(slot: 0, id: download))
+        for t in stride(from: 0, through: 35, by: 5) { deliver(start + .seconds(t)) }
+        for t in 35..<45 { c.recordRelayEnded(.failed, id: begin(), at: start + .seconds(t)) }
+        XCTAssertFalse(c.stoppedForFailures)
+        XCTAssertEqual(c.reply(.init(session: id, sequence: 1)).respondingFlows, [1])
+        // Once nothing arrives any more, the same failures do end it.
+        for t in 66..<71 { c.recordRelayEnded(.failed, id: begin(), at: start + .seconds(t)) }
+        XCTAssertTrue(c.stoppedForFailures)
+    }
+
     func testApplicationFailuresLatchAcrossProtocolsAndResetOnlyInANewSession() throws {
         let c = ProbeCounters()
         let legacy = ProbeCounters()
@@ -299,7 +322,7 @@ final class ApplicationFlowTests: XCTestCase {
             let flow = UUID()
             c.record(udp ? .udp : .tcp, source: a.identifier, hasHostname: false, evaluation: evaluation, slot: 0)
             if udp { c.recordRelayUDPStarted(id: flow) } else { c.recordRelayStarted(id: flow) }
-            if delivered { c.responseHandler(slot: 0, id: flow)?() }
+            if delivered { c.responseHandler(slot: 0, id: flow)?(.now) }
             if udp { c.recordRelayUDPEnded(outcome, id: flow, at: .now + .seconds(31)) } else { c.recordRelayEnded(outcome, id: flow) }
         }
         for _ in 0..<4 { finish(.failed) }
@@ -313,7 +336,7 @@ final class ApplicationFlowTests: XCTestCase {
         let late = c.responseHandler(slot: 0, id: closedID)
         c.recordRelayUDPEnded(.cancelled, id: closedID)
         for _ in 0..<4 { finish(.failed) }
-        late?()
+        late?(.now)
         finish(.cancelled)
         XCTAssertFalse(c.stoppedForFailures)
         finish(.failed, udp: true)
@@ -341,6 +364,7 @@ final class ApplicationFlowTests: XCTestCase {
         let policy = try ExternalFlowPolicy(rulesWire: plan.rules)
         let old = ProbeCounters()
         let next = ProbeCounters()
+        let flow = UUID()
         for counters in [old, next] {
             counters.recordRulesLoaded(2, sources: 2)
             for source in [a.sources[0], b.sources[0], b.sources[0]] {
@@ -350,17 +374,18 @@ final class ApplicationFlowTests: XCTestCase {
                 }
                 counters.record(.tcp, source: source.identifier, hasHostname: false, evaluation: evaluation, slot: match.slot)
             }
-            counters.recordRelayStarted()
+            counters.recordRelayStarted(id: flow)
         }
-        let deliver = try XCTUnwrap(old.responseHandler(slot: 1))
-        deliver()
-        old.recordRelayEnded(.completed)
+        let deliver = try XCTUnwrap(old.responseHandler(slot: 1, id: flow))
+        deliver(.now)
+        deliver(.now)
+        old.recordRelayEnded(.completed, id: flow)
         let reply = try JSONDecoder().decode(ApplicationFlowReply.self, from: JSONEncoder().encode(old.reply(request)))
         XCTAssertEqual(try reply.verified(for: request, plan: plan).applicationMatches, 1)
         XCTAssertEqual(reply.sourceHits, [2, 1])
         XCTAssertEqual(reply.respondingFlows, [0, 1])
         XCTAssertEqual(next.reply(request).respondingFlows, [0, 0])
-        XCTAssertNil(next.responseHandler(slot: nil))
+        XCTAssertNil(next.responseHandler(slot: nil, id: flow))
     }
     #endif
 

@@ -120,13 +120,21 @@ final class ExternalFlowRelayCoreTests: XCTestCase {
             let local = FakePipe([.data(Data([1])), .eof])
             if failWrite { local.writeError = FakeFailure() }
             let remote = FakePipe(Array(repeating: .data(Data([2])), count: chunks) + [.eof])
-            let relay = ExternalFlowRelay(local: local, remote: remote, onFirstResponse: {
+            let relay = ExternalFlowRelay(local: local, remote: remote, onResponse: { _ in
                 count.withLock { $0 += 1 }
             })
             let outcome = await boundedRun(relay)
             XCTAssertEqual(outcome, failWrite ? .failed : .completed)
             XCTAssertEqual(count.withLock { $0 }, chunks > 0 && !failWrite ? 1 : 0)
         }
+    }
+
+    func testResponseNoticeRepeatsWhileDataArrives() {
+        let seen = LockedBox<[ContinuousClock.Instant]>([])
+        var notice = ExternalFlowResponseNotice { now in seen.withLock { $0.append(now) } }
+        let start = ContinuousClock.now
+        for t in [0, 1, 4, 5, 6, 9, 40] { notice.delivered(at: start + .seconds(t)) }
+        XCTAssertEqual(seen.withLock { $0 }, [0, 5, 40].map { start + .seconds($0) })
     }
 
     func testBidirectionalCopyCompletes() async {

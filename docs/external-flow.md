@@ -60,7 +60,7 @@ flow_copying=TCP_UDP_TRIAL
 
 - 拦截面增加一条 outbound UDP 规则；未匹配的 UDP flow 与 TCP 一样返回 `false` 交还系统/VPN，不计 relay。
 - UDP flow 在 `handleNewFlow` 时没有远端 IP，descriptor 的 destination 恒为 nil：**只有 APPLICATION/DOMAIN 类规则能接管 UDP**，仅 IP-CIDR 命中的 UDP flow 继续走原 VPN（有意的非对称，不接管后再后悔）。
-- 接管后打开 flow，`readDatagrams` 按远端 endpoint 分组，每 endpoint 一条绑定物理接口的 `NWConnection`（UDP）；响应经 `writeDatagrams` 写回并保留来源 endpoint。单 flow endpoint 上限 8、单 datagram 上限 65535 字节，超限关闭 flow 并计入 `relayUDPFailed`。
+- 接管后打开 flow，`readDatagrams` 按远端 endpoint 分组，每 endpoint 一条绑定物理接口的 `NWConnection`（UDP）；响应经 `writeDatagrams` 写回并保留来源 endpoint。单 flow endpoint 上限 8（满时替换安静 10 秒以上的端点，否则只丢弃新端点的报文，见 [ADR-EX-FLOW-13](adr/ADR-EX-FLOW-13-active-flows.md)）、单 datagram 上限 65535 字节，超大 datagram 关闭 flow 并计入 `relayUDPFailed`。
 - 应用关闭套接字或 75 秒空闲（复用 relay `idleTimeout`）为正常结束，计 `relayUDPCompleted`；错误/取消仍 fail-closed。
 - 报告只新增纯计数：`relayUDPStarted/Active/Completed/Failed/Cancelled/RefusedLimit`；不记录 endpoint、域名、App ID 或 payload。
 - DNS 在拦截层排除：`excludedNetworkRules` 排除目的端口 53（TCP/UDP），DNS 流量完全不进入透明代理——DNS flow 的 remoteHostname 会被 DOMAIN 规则匹配，且接管前看不到端口，不能用规则判断代替（真机实测 fake-ip DNS 被误接管导致解析失败）。
