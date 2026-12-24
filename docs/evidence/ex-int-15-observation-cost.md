@@ -5,7 +5,8 @@
 | 项目 | 状态 |
 | --- | --- |
 | 源码与离线测试 | 已完成（Linux，Swift 6.4.4） |
-| macOS 编译、签名、安装 | NOT RUN（无 Mac） |
+| macOS 编译与离线测试 | USER_REPORTED：`external-test` 通过（Swift Debug、Release 各 118 项，Python 29 项）；其余未完成 |
+| 签名、安装 | NOT RUN |
 | 真机耗时、CPU 与路由对照 | NOT RUN |
 
 ## 原生读取路由表

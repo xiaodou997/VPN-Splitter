@@ -1,6 +1,8 @@
 # Mac 测试单：转发修正与提速
 
-2026-12-24 · 分支 `claude/stage-2-speedup`，尚未合入 main。全部改动只在 Linux 上测过，没有用苹果 SDK 编译，也没有在真机上运行。本单供在 Mac 上执行测试的人或 AI 使用。
+2026-12-24 · 分支 `claude/stage-2-speedup`，尚未合入 main。全部改动只在 Linux 上测过，没有在真机上运行。本单供在 Mac 上执行测试的人或 AI 使用。
+
+已回报的结果：`external-test` 在 macOS 27.2.1、Xcode 27.2 上通过；`external-execution-test` 有 1 项失败，在 umask 077 下可以复现同一处错误，已修正，待重跑。
 
 ## 测什么
 
@@ -37,6 +39,8 @@ git switch claude/stage-2-speedup && git pull --ff-only
 
 通过标准：全部成功，警告按错误处理。
 
+后五条命令互不依赖。某一条失败时，保存它的第一处错误原文，继续跑其余几条，一次带回全部失败；只要有一条没通过，就不进入第 2 步。同时记录 `umask` 的输出。
+
 下列文件第一次用苹果 SDK 编译，出错时先看这里：
 
 - `Packages/ExternalCore/Sources/ExternalCore/`：`ExternalNativeRouteTable.swift`、`ExternalSystemSnapshot.swift`、`ExternalNetworkChanges.swift`
@@ -45,7 +49,7 @@ git switch claude/stage-2-speedup && git pull --ff-only
 - `Packages/ExternalExecution/Sources/RouteService/RouteServiceMain.swift`
 - `Packages/ExternalFlow/Sources/ExternalFlowProvider/` 的三个文件
 
-编译错误可以在本分支上做最小修正，另起一个提交，不改变行为，不删改、不跳过测试；推送前问用户。测试失败时不要改测试，保留第一处错误的原文，停下并回报。
+编译错误可以在本分支上做最小修正，另起一个提交，不改变行为，不删改、不跳过测试；推送前问用户。测试失败时不要改测试。
 
 ## 2. 签名和安装（用户在场）
 
@@ -84,8 +88,8 @@ git switch claude/stage-2-speedup && git pull --ff-only
 
 ```text
 分支与提交：
-Mac 型号 / macOS / Xcode 版本：
-第 1 步：每条命令 通过或失败；失败时附第一处错误原文（文件、行号、信息）
+Mac 型号 / macOS / Xcode 版本 / umask：
+第 1 步：每条命令 通过或失败；每条失败的都附第一处错误原文（文件、行号、信息）
 为编译做的修正：文件和原因，没有写“无”
 第 2 步：签名、公证、安装 通过、失败或未做
 基线：CPU __%，首次连接中位数 __ ms

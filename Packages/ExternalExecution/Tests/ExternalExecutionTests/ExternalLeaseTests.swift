@@ -1078,6 +1078,36 @@ final class ExternalLeaseJournalTests: XCTestCase {
         }
     }
 
+    func testNewDirectoryIgnoresTheUmaskButAnExistingOneIsNeverRepaired() throws {
+        func mode(_ url: URL) throws -> Int {
+            try XCTUnwrap(FileManager.default.attributesOfItem(atPath: url.path)[.posixPermissions] as? Int)
+        }
+        for mask: mode_t in [0o000, 0o022, 0o027, 0o077] {
+            let previous = umask(mask)
+            defer { umask(previous) }
+            for trial in [false, true] {
+                try temporary { dir in
+                    // Both opens: the one that creates the directory and a later one.
+                    for _ in 0..<2 {
+                        let j = try ExternalLeaseFileJournal(directory: dir, owner: getuid(), trial: trial)
+                        XCTAssertTrue(try j.auditCandidates().isEmpty)
+                        XCTAssertEqual(try mode(dir), trial ? 0o711 : 0o700)
+                        XCTAssertEqual(try mode(dir.appendingPathComponent("lease.lock")), 0o600)
+                    }
+                }
+                for wrong: mode_t in [trial ? 0o700 : 0o711, 0o755, 0o777] {
+                    try temporary { dir in
+                        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
+                        XCTAssertEqual(chmod(dir.path, wrong), 0)
+                        XCTAssertThrowsError(try ExternalLeaseFileJournal(directory: dir, owner: getuid(), trial: trial))
+                        XCTAssertEqual(try mode(dir), Int(wrong))
+                        XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: dir.path).isEmpty)
+                    }
+                }
+            }
+        }
+    }
+
     func testWriteAheadAndCleanClose() throws {
         try temporary { dir in
             let j = try ExternalLeaseFileJournal(directory: dir, owner: getuid())

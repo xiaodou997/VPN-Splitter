@@ -66,6 +66,13 @@ public final class ExternalLeaseFileJournal: ExternalLeaseJournaling {
         let dir = directory.path.withCString { open($0, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC) }
         guard dir >= 0 else { throw ExternalLeaseFailure.journalFailed }
         var info = stat()
+        // mkdir applies the caller's umask. Only the directory made here gets its
+        // mode set; one that already existed is checked as it is, never repaired.
+        if made == 0 {
+            guard fstat(dir, &info) == 0, info.st_uid == owner, fchmod(dir, mode) == 0 else {
+                close(dir); throw ExternalLeaseFailure.journalFailed
+            }
+        }
         guard fstat(dir, &info) == 0, info.st_mode & mode_t(S_IFMT) == mode_t(S_IFDIR),
               info.st_uid == owner, info.st_mode & 0o7777 == mode else {
             close(dir); throw ExternalLeaseFailure.journalFailed
