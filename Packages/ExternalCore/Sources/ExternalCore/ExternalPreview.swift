@@ -141,6 +141,24 @@ public enum ExternalPlanner {
         return try review(hosts, observation: observation, selected: topology(observation, now: now))
     }
 
+    /// The current topology with nothing planned yet, for a session that adds and
+    /// removes targets while it runs (ADR-EX-RULE-03).
+    public static func baseline(_ observation: ExternalObservation, now: TimeInterval) throws -> ExternalPreview {
+        .init(observationID: observation.id, topology: try topology(observation, now: now), proposals: [], ruleEvaluations: [])
+    }
+
+    /// One verdict per target, against the same table. Nothing is merged: every
+    /// target stays the row that is later added, read back and removed.
+    public static func reviewEach(_ targets: [IPv4CIDR], observation: ExternalObservation,
+                                  now: TimeInterval) throws -> [Result<ExternalRouteProposal, ExternalError>] {
+        let selected = try topology(observation, now: now)
+        return try targets.map { target in
+            guard !isUnroutableForDirect(target.networkAddress) else { return .failure(.protectedRange) }
+            do { return .success(try review([target], observation: observation, selected: selected)[0]) }
+            catch let error as ExternalError { return .failure(error) }
+        }
+    }
+
     private static func review(_ targets: [IPv4CIDR], observation: ExternalObservation,
                                selected: ExternalTopology) throws -> [ExternalRouteProposal] {
         var protected = try reserved.map(IPv4CIDR.init)

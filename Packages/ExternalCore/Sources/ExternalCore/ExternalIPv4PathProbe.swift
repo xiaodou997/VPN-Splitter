@@ -2,8 +2,8 @@
 #if os(macOS)
 import Darwin
 import Foundation
-import PolicyCore
 #endif
+import PolicyCore
 
 /// Source selection does not send a datagram. Only connect443 initiates traffic,
 /// always a single TCP handshake to a fixed IPv4 literal, without payload.
@@ -11,6 +11,13 @@ public enum ExternalIPv4PathProbe {
     public enum Sample: String, CaseIterable, Sendable {
         case lower = "1.1.1.1"
         case upper = "223.5.5.5"
+        public var address: IPv4Address { try! IPv4Address(rawValue) }
+    }
+
+    /// Samples that the user's own direct rules do not already send out directly.
+    /// Only these say anything about the path that everything else takes.
+    public static func samples<Sites: Collection>(outside sites: Sites) -> [Sample] where Sites.Element == IPv4CIDR {
+        Sample.allCases.filter { sample in !sites.contains { $0.contains(sample.address) } }
     }
 
     #if os(macOS)
@@ -59,6 +66,13 @@ public enum ExternalIPv4PathProbe {
 
     public static func source(_ sample: Sample, _ index: UInt32?) -> Selection {
         selectSource(sample.rawValue, index)
+    }
+
+    /// Whether a connection bound to the interface finds no route of its own. With
+    /// both samples covered by the user's rules nothing can be asked; assume so.
+    public static func needsScopedHosts<Sites: Collection>(_ index: UInt32, sites: Sites) -> Bool where Sites.Element == IPv4CIDR {
+        guard let sample = samples(outside: sites).last else { return true }
+        return source(sample, index) == .unreachable
     }
 
     public static func selection(_ address: IPv4Address, boundTo index: UInt32?) -> Selection {

@@ -1,12 +1,11 @@
 // SPDX-License-Identifier: MIT
 import Foundation
-import ExternalCore
 import PolicyCore
 #if canImport(Darwin)
 import Darwin
 
 /// Blocking system resolver (the current VPN's DNS included), AF_INET only.
-/// Call it off the service actor; the lease schedules it on a detached task.
+/// Call it off any actor that has other work; a lookup can take many seconds.
 /// No third-party DNS, no result caching and no logging of queried names.
 public enum ExternalSystemResolver {
     public static func resolveIPv4(_ domain: String) throws -> [IPv4Address] {

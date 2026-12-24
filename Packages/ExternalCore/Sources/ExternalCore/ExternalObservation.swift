@@ -113,6 +113,12 @@ public struct ExternalObservation: Sendable, CustomStringConvertible, CustomDebu
         self.id = id; self.capturedAtUptime = capturedAtUptime; self.interfaces = interfaces
         self.physicalPaths = physicalPaths; self.routes = routes; self.observedDNSServers = observedDNSServers
     }
+    /// The same capture without rows the caller has matched one by one and owns.
+    public func removing(_ rows: Set<ExternalRoute>) -> Self {
+        // A subset of a validated table stays within every bound checked above.
+        try! .init(id: id, capturedAtUptime: capturedAtUptime, interfaces: interfaces, physicalPaths: physicalPaths,
+                   routes: routes.subtracting(rows), observedDNSServers: observedDNSServers)
+    }
     public func checkFresh(now: TimeInterval) throws {
         guard now.isFinite, now >= capturedAtUptime, now - capturedAtUptime < 30 else { throw ExternalError.expired }
     }
