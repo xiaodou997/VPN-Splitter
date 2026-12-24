@@ -40,9 +40,11 @@ public actor ExternalFlowRelay {
     private var lastActivity: ContinuousClock.Instant
     private var cancelRequested = false
     private var closeStarted = false
+    private var onFirstResponse: (@Sendable () -> Void)?
 
     public init(local: any ExternalFlowPipe, remote: any ExternalFlowPipe,
-                limits: ExternalFlowRelayLimits = .default) {
+                limits: ExternalFlowRelayLimits = .default, onFirstResponse: (@Sendable () -> Void)? = nil) {
+        self.onFirstResponse = onFirstResponse
         self.local = local
         self.remote = remote
         self.limits = limits
@@ -57,7 +59,7 @@ public actor ExternalFlowRelay {
     public func run() async -> ExternalFlowRelayOutcome {
         let healthy = await withTaskGroup(of: StageResult.self, returning: Bool.self) { group in
             group.addTask { await .direction(self.copy(from: self.local, to: self.remote)) }
-            group.addTask { await .direction(self.copy(from: self.remote, to: self.local)) }
+            group.addTask { await .direction(self.copy(from: self.remote, to: self.local, inbound: true)) }
             group.addTask { await .watchdog(self.watchdog()) }
             var healthy = true
             var directions = 0
@@ -100,7 +102,7 @@ public actor ExternalFlowRelay {
     private func noteActivity() { lastActivity = .now }
 
     /// true = direction ended cleanly (EOF), false = error, cancel or timeout.
-    private func copy(from source: any ExternalFlowPipe, to sink: any ExternalFlowPipe) async -> Bool {
+    private func copy(from source: any ExternalFlowPipe, to sink: any ExternalFlowPipe, inbound: Bool = false) async -> Bool {
         do {
             while true {
                 try Task.checkCancellation()
@@ -114,6 +116,10 @@ public actor ExternalFlowRelay {
                 noteActivity()
                 try Task.checkCancellation()
                 try await sink.writeChunk(chunk)
+                if inbound, !chunk.isEmpty, let notify = onFirstResponse {
+                    onFirstResponse = nil
+                    notify()
+                }
                 noteActivity()
             }
         } catch {

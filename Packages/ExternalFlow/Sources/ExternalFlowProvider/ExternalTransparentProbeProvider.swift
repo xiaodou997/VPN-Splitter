@@ -11,15 +11,22 @@ final class ProbeCounters: @unchecked Sendable {
     private var report = ExternalFlowProbeReport()
     private var unverifiedSources = 0
     private var sourceHits: [Int] = []
-    func reset() {
-        lock.lock(); defer { lock.unlock() }
-        report = .init()
-        unverifiedSources = 0
-        sourceHits = []
+    private var respondingFlows: [Int] = []
+
+    func responseHandler(slot: Int?) -> (@Sendable () -> Void)? {
+        guard let slot else { return nil }
+        return { [weak self] in
+            guard let self else { return }
+            self.lock.lock(); defer { self.lock.unlock() }
+            guard self.respondingFlows.indices.contains(slot), self.respondingFlows[slot] < self.sourceHits[slot] else { return }
+            self.respondingFlows[slot] += 1
+        }
     }
+
     func reply(_ request: ApplicationFlowRequest) -> ApplicationFlowReply {
         lock.lock(); defer { lock.unlock() }
-        return .init(request: request, report: report, sourceHits: sourceHits, unverifiedSources: unverifiedSources)
+        return .init(request: request, report: report, sourceHits: sourceHits,
+                     respondingFlows: respondingFlows, unverifiedSources: unverifiedSources)
     }
     func record(_ transport: FlowTransport, source: String?, hasHostname: Bool,
                 evaluation: ExternalFlowEvaluation? = nil, unverified: Bool = false, slot: Int? = nil) {
@@ -27,7 +34,7 @@ final class ProbeCounters: @unchecked Sendable {
         lock.lock(); defer { lock.unlock() }
         guard report.total < 10_000_000 else { return }
         if unverified { unverifiedSources += 1 }
-        if evaluation?.matchedApplication == true, let slot, sourceHits.indices.contains(slot) {
+        if let slot, sourceHits.indices.contains(slot) {
             sourceHits[slot] += 1
         }
         report.record(transport: transport, category: category, hasSource: source?.isEmpty == false,
@@ -37,6 +44,7 @@ final class ProbeCounters: @unchecked Sendable {
     func recordRulesLoaded(_ count: Int, sources: Int = 0) {
         lock.lock(); defer { lock.unlock() }
         sourceHits = Array(repeating: 0, count: sources)
+        respondingFlows = sourceHits
         report.rulesLoaded = count
         report.rulesRejected = 0
     }
@@ -87,22 +95,32 @@ final class ProbeCounters: @unchecked Sendable {
 /// instead of relayed.
 public final class ExternalTransparentProbeProvider: NETransparentProxyProvider, @unchecked Sendable {
     private let applicationHost = Bundle.main.object(forInfoDictionaryKey: "VPNApplicationSplit") as? String
-    private let counters = ProbeCounters()
-    private let engine = ExternalFlowRelayEngine()
+    // Late writes from a stopping relay must stay with its own counters.
+    private struct Runtime {
+        let counters = ProbeCounters()
+        let engine = ExternalFlowRelayEngine()
+    }
+    private let lock = NSLock()
+    private var runtime = Runtime()
+    private var current: Runtime { lock.withLock { runtime } }
 
     public override func startProxy(options: [String : Any]? = nil,
                                     completionHandler: @escaping @Sendable ((any Error)?) -> Void) {
-        counters.reset()
+        let next = Runtime()
+        let previous = lock.withLock { let previous = runtime; runtime = next; return previous }
+        previous.engine.stop()
+        let (engine, counters) = (next.engine, next.counters)
         if let marker = applicationHost {
-            guard marker == "TrialV4",
+            guard marker == "TrialV5",
                   let config = (protocolConfiguration as? NETunnelProviderProtocol)?.providerConfiguration,
                   config.count == 1, let id = config[ApplicationFlowRequest.preference] as? String,
                   let session = UUID(uuidString: id) else {
                 completionHandler(ApplicationFlowError.invalid)
                 return
             }
-            engine.start(policy: nil, session: session) { [weak self] in
-                self?.cancelProxyWithError(ApplicationFlowError.expired)
+            engine.start(policy: nil, session: session) { [weak self, weak engine] in
+                guard let self, let engine, self.current.engine === engine else { return }
+                self.cancelProxyWithError(ApplicationFlowError.expired)
             }
         } else {
             engine.start(policy: Self.loadPolicy(from: protocolConfiguration, counters: counters))
@@ -150,11 +168,13 @@ public final class ExternalTransparentProbeProvider: NETransparentProxyProvider,
 
     public override func stopProxy(with reason: NEProviderStopReason,
                                    completionHandler: @escaping () -> Void) {
-        engine.stop()
+        current.engine.stop()
         completionHandler()
     }
 
     public override func handleNewFlow(_ flow: NEAppProxyFlow) -> Bool {
+        let context = current
+        let (engine, counters) = (context.engine, context.counters)
         if let tcp = flow as? NEAppProxyTCPFlow { return engine.handle(tcp, counters: counters) }
         if let udp = flow as? NEAppProxyUDPFlow { return engine.handle(udp, counters: counters) }
         counters.record(.other, source: flow.metaData.sourceAppSigningIdentifier, hasHostname: flow.remoteHostname != nil)
@@ -167,6 +187,8 @@ public final class ExternalTransparentProbeProvider: NETransparentProxyProvider,
     /// and never persists; unknown messages get no response.
     public override func handleAppMessage(_ messageData: Data,
                                           completionHandler: ((Data?) -> Void)? = nil) {
+        let context = current
+        let (engine, counters) = (context.engine, context.counters)
         if applicationHost != nil {
             do {
                 let request = try ApplicationFlowRequest.read(messageData)
@@ -178,23 +200,23 @@ public final class ExternalTransparentProbeProvider: NETransparentProxyProvider,
         }
         switch messageData {
         case Data("probe-report-v1".utf8):
-            completionHandler?(try? JSONEncoder().encode(currentReport().legacyReport()))
+            completionHandler?(try? JSONEncoder().encode(currentReport(context).legacyReport()))
         case Data("probe-report-v2".utf8):
-            completionHandler?(try? JSONEncoder().encode(currentReport()))
+            completionHandler?(try? JSONEncoder().encode(currentReport(context)))
         case Data("relay-pause-v1".utf8):
             engine.setPaused(true)
-            completionHandler?(try? JSONEncoder().encode(currentReport().legacyReport()))
+            completionHandler?(try? JSONEncoder().encode(currentReport(context).legacyReport()))
         case Data("relay-resume-v1".utf8):
             engine.setPaused(false)
-            completionHandler?(try? JSONEncoder().encode(currentReport().legacyReport()))
+            completionHandler?(try? JSONEncoder().encode(currentReport(context).legacyReport()))
         default:
             completionHandler?(nil)
         }
     }
 
-    private func currentReport() -> ExternalFlowProbeReport {
-        var report = counters.snapshot()
-        report.relayPaused = engine.isPaused
+    private func currentReport(_ context: Runtime) -> ExternalFlowProbeReport {
+        var report = context.counters.snapshot()
+        report.relayPaused = context.engine.isPaused
         return report
     }
 

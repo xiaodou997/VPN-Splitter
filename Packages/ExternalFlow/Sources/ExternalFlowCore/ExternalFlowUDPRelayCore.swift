@@ -86,10 +86,13 @@ public actor ExternalFlowUDPRelay {
     private var lastActivity: ContinuousClock.Instant
     private var cancelRequested = false
     private var failed = false
+    private var onFirstResponse: (@Sendable () -> Void)?
 
     public init(source: any ExternalFlowUDPDatagramSource,
                 factory: any ExternalFlowUDPLinkFactory,
-                limits: ExternalFlowUDPRelayLimits = .default) {
+                limits: ExternalFlowUDPRelayLimits = .default,
+                onFirstResponse: (@Sendable () -> Void)? = nil) {
+        self.onFirstResponse = onFirstResponse
         self.source = source
         self.factory = factory
         self.limits = limits
@@ -170,6 +173,11 @@ public actor ExternalFlowUDPRelay {
                 guard data.count <= limits.maxDatagramBytes else { noteFailure(); return }
                 noteActivity()
                 try await source.writeDatagrams([ExternalFlowUDPDatagram(endpoint: endpoint, data: data)])
+                // All endpoint loops share one actor-isolated flow counter.
+                if let notify = onFirstResponse {
+                    onFirstResponse = nil
+                    notify()
+                }
                 noteActivity()
             }
         } catch {

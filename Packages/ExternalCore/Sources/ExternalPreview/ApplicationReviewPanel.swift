@@ -2,6 +2,7 @@
 #if os(macOS)
 import SwiftUI
 import ExternalCore
+import ExternalFlowWire
 
 struct ApplicationReviewPanel: View {
     let workspace: ExternalProfileWorkspace
@@ -16,7 +17,7 @@ struct ApplicationReviewPanel: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            SplitHeading(symbol: "square.stack.3d.up", title: inspectionOnly ? "反向分流检查" : "选择应用组件")
+            SplitHeading(symbol: "square.stack.3d.up", title: inspectionOnly ? "反向分流检查" : "分配应用与组件")
             if let binding = Binding($review) {
                 editor(binding)
             } else {
@@ -32,7 +33,12 @@ struct ApplicationReviewPanel: View {
             if let error { SplitNotice(text: error, warning: true) }
             HStack {
                 if let review {
-                    Text("已选 \(review.total) 个组件").foregroundStyle(.secondary)
+                    if review.direction == .bypass {
+                        Text("直连 \(review.directCount) · 原网络 \(review.groups.count - review.directCount) · \(review.total) 个组件")
+                            .foregroundStyle(.secondary)
+                    } else {
+                        Text("已选 \(review.total) 个组件").foregroundStyle(.secondary)
+                    }
                 }
                 Spacer()
                 Button(inspectionOnly ? "关闭" : "取消") { dismiss() }.keyboardShortcut(.cancelAction)
@@ -48,7 +54,7 @@ struct ApplicationReviewPanel: View {
                         }.buttonStyle(SplitPrimaryStyle()).disabled(!review.complete)
                     }
                 } else if !inspectionOnly {
-                    Button(start == nil ? "记住选择" : "确认开启直连") { confirm() }
+                    Button(start == nil ? "记住分组" : "确认开启分流") { confirm() }
                         .buttonStyle(SplitPrimaryStyle()).disabled(review?.ready != true)
                 }
             }
@@ -68,7 +74,7 @@ struct ApplicationReviewPanel: View {
             do {
                 var snapshot = try await ApplicationSelection(workspace, inspectionOnly: inspectionOnly).inventory()
                 try Task.checkCancellation()
-                snapshot.restore(from: .standard)
+                try snapshot.restore(from: .standard)
                 review = snapshot
             } catch {
                 guard !Task.isCancelled else { return }
@@ -79,13 +85,21 @@ struct ApplicationReviewPanel: View {
 
     @ViewBuilder private func editor(_ draft: Binding<ApplicationReview>) -> some View {
         if !inspectionOnly {
-            Picker("分流方向", selection: draft.direction) {
-                Text("选中直连").tag(ApplicationReview.Direction.bypass)
-                Text("选中走 VPN · 仅预览").tag(ApplicationReview.Direction.include)
-            }.pickerStyle(.segmented).labelsHidden()
+            HStack {
+                Picker("分流方向", selection: draft.direction) {
+                    Text("清单内分流").tag(ApplicationReview.Direction.bypass)
+                    Text("全局反向 · 仅检查").tag(ApplicationReview.Direction.include)
+                }.pickerStyle(.segmented).labelsHidden()
+                Spacer()
+                if draft.wrappedValue.direction == .bypass && draft.wrappedValue.groups.count > 1 {
+                    Button("交换两组", systemImage: "arrow.left.arrow.right") {
+                        draft.wrappedValue.exchangeGroups()
+                    }.disabled(!draft.wrappedValue.canExchange || !search.isEmpty)
+                }
+            }
         }
         if draft.wrappedValue.direction.available {
-            Text("已选组件尝试直连，其余沿用系统网络。仅限新建 IPv4 连接，同一程序的不同进程共享选择。")
+            Text("直连组尝试绕过 VPN。原网络组只统计命中，仍由系统选路。未勾选的组件和清单外应用不变。")
                 .foregroundStyle(SplitStyle.muted).fixedSize(horizontal: false, vertical: true)
         } else {
             inspectionStatus
@@ -95,6 +109,7 @@ struct ApplicationReviewPanel: View {
             LazyVStack(spacing: 12) {
                 ForEach(draft.groups) { group in
                     ApplicationComponentGroup(group: group, term: search.trimmingCharacters(in: .whitespacesAndNewlines),
+                                              assigning: draft.wrappedValue.direction == .bypass,
                                               scope: inspection.report?.scopes[group.wrappedValue.id])
                 }
             }
@@ -102,9 +117,11 @@ struct ApplicationReviewPanel: View {
         if draft.wrappedValue.direction == .include {
             Text("仅在内存中比较自有 VPN 规则。不会开启分流、修改系统设置或保存此次勾选。")
                 .font(.caption).foregroundStyle(.secondary)
+        } else if draft.wrappedValue.directCount == 0 {
+            Text("全部沿用原网络，无需开启分流。至少指定一个直连应用。").foregroundStyle(SplitStyle.amber)
         } else {
             Text(search.isEmpty
-             ? "每个应用至少选一项。仅在本机记住选择，开启前重新核验。未确认归属的共享服务不在清单中。"
+             ? "每个应用至少选一项。分组只保存在本机，开启前重新核验。仅限新建 IPv4 连接。"
              : "筛选只改变显示。「仅选匹配项」会替换该应用的选择，其他应用已选的组件仍然保留。")
                 .font(.caption).foregroundStyle(.secondary)
         }
@@ -135,8 +152,8 @@ struct ApplicationReviewPanel: View {
         do {
             // Bound the serialized request even at the widest possible interface index.
             _ = try review.plan(interfaceIndex: UInt32(Int32.max))
-            try start?(review)
             try review.remember(in: .standard)
+            try start?(review)
             dismiss()
         } catch {
             self.error = (error as? ApplicationSplitFailure)?.message ?? "未能保存本机组件选择。"
@@ -147,6 +164,7 @@ struct ApplicationReviewPanel: View {
 private struct ApplicationComponentGroup: View {
     @Binding var group: ApplicationReview.Group
     let term: String
+    let assigning: Bool
     let scope: ApplicationRouteInspection.Scope?
 
     var body: some View {
@@ -156,6 +174,16 @@ private struct ApplicationComponentGroup: View {
                 Text(group.title).fontWeight(.semibold).lineLimit(1)
                 Text("\(group.chosen.count)/\(group.candidates.count)").foregroundStyle(.secondary)
                 Spacer()
+                if assigning {
+                    Picker("处理方式", selection: $group.delivery) {
+                        Text("尝试直连").tag(ApplicationFlowPlan.Delivery.direct)
+                        Text("原网络").tag(ApplicationFlowPlan.Delivery.system)
+                    }.labelsHidden().pickerStyle(.segmented).fixedSize().accessibilityLabel(group.title + "的处理方式")
+                }
+            }
+            Text(group.owner + (group.team.map { "  ·  " + $0 } ?? "  ·  仅核验主程序"))
+                .font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+            HStack {
                 if term.isEmpty {
                     Button("仅主程序") { group.chosen = Set(group.candidates.prefix(1)) }
                     Button("建议") { group.chosen = Set(group.candidates.filter(\.suggested)) }
@@ -165,8 +193,6 @@ private struct ApplicationComponentGroup: View {
                 }
             }
             .controlSize(.small)
-            Text(group.owner + (group.team.map { "  ·  " + $0 } ?? "  ·  仅核验主程序"))
-                .font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
             if let scope {
                 switch scope {
                 case .includesSpawnedTools:

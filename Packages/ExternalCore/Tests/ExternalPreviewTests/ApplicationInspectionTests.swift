@@ -69,7 +69,7 @@ final class ApplicationInspectionTests: XCTestCase {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         XCTAssertThrowsError(try draft.remember(in: defaults))
-        XCTAssertNil(defaults.data(forKey: "applicationComponents.v1." + selected.profile.uuidString))
+        XCTAssertNil(defaults.data(forKey: "applicationComponents.v2." + selected.profile.uuidString))
     }
 
     func testNoEmptyToolFallbackAndCheckedMaterialCannotBeReplaced() throws {

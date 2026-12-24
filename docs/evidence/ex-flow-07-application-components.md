@@ -2,6 +2,8 @@
 
 2026-12-24 · 起点 `baaa23b` · S4-04 P3、RULE-06/07、T-E09、T-U03/05 · [设计与边界](../adr/ADR-EX-FLOW-07-application-components.md)
 
+当前 V5 入口见[清单内应用分组](ex-flow-09-application-groups.md)。以下为 V4 历史验证记录。
+
 ## 操作与升级
 
 仅应用直连内部签名构建 TrialV4 提供执行入口。控制版和 WireGuard 仍保留原边界。先用旧版本关闭并核对会话，主程序与扩展必须一起升级。保留用户原有方案，删除 Chrome 专属试用入口。若需回退，先用新版本停止并确认清理，再换回完整旧版。

@@ -24,11 +24,18 @@ public struct ApplicationFlowPlan: Codable, Equatable, Sendable {
         }
     }
 
+    public enum Delivery: String, Codable, Sendable {
+        case direct, system
+    }
+
     public struct Identity: Codable, Equatable, Sendable {
         public let identifier: String
         public let sources: [Source]
 
-        public init(identifier: String, sources: [Source]) {
+        public let delivery: Delivery
+
+        public init(identifier: String, sources: [Source], delivery: Delivery = .direct) {
+            self.delivery = delivery
             self.identifier = identifier
             self.sources = sources
         }
@@ -38,6 +45,9 @@ public struct ApplicationFlowPlan: Codable, Equatable, Sendable {
         }
     }
 
+    // V4 decoded every identity as DIRECT. A new required key makes both
+    // mixed-version combinations fail even outside preference negotiation.
+    private enum CodingKeys: String, CodingKey { case applications = "assignments", interfaceIndex }
     public let applications: [Identity]
     public let interfaceIndex: UInt32
 
@@ -55,6 +65,7 @@ public struct ApplicationFlowPlan: Codable, Equatable, Sendable {
         let owners = Set(applications.map(\.identifier))
         guard interfaceIndex > 0, interfaceIndex <= Int32.max,
               (1...ExternalFlowRulesWire.maxRules).contains(applications.count),
+              applications.contains(where: { $0.delivery == .direct }),
               owners.count == applications.count, owners.allSatisfy(Self.allowed) else {
             throw ApplicationFlowError.invalid
         }
@@ -66,7 +77,8 @@ public struct ApplicationFlowPlan: Codable, Equatable, Sendable {
                 guard Self.allowed(source.identifier), source.code.count == 20,
                       source.identifier == app.identifier || !owners.contains(source.identifier),
                       table[source.identifier]?[source.code] == nil else { throw ApplicationFlowError.invalid }
-                table[source.identifier, default: [:]][source.code] = .verified(owner: app.identifier, slot: count)
+                table[source.identifier, default: [:]][source.code] = app.delivery == .direct
+                    ? .verified(owner: app.identifier, slot: count) : .observed(slot: count)
                 count += 1
             }
         }
@@ -81,19 +93,23 @@ public struct ApplicationFlowPlan: Codable, Equatable, Sendable {
     public var sourceCount: Int { applications.reduce(0) { $0 + $1.sources.count } }
 
     public var rules: ExternalFlowRulesWire {
-        .init(profileName: "Applications", rules: applications.enumerated().map { index, item in
+        .init(profileName: "Applications", rules: applications.filter { $0.delivery == .direct }.enumerated().map { index, item in
             .init(kind: .application, target: "Application \(index + 1)", applicationIdentifier: item.identifier)
         })
     }
 
     public enum SourceMatch: Equatable, Sendable {
-        case unselected, unverified, verified(owner: String, slot: Int)
+        case unselected, unverified, observed(slot: Int), verified(owner: String, slot: Int)
 
         public var slot: Int? {
-            if case .verified(_, let slot) = self { return slot }
-            return nil
+            switch self {
+            case .observed(let slot), .verified(_, let slot): return slot
+            case .unselected, .unverified: return nil
+            }
         }
 
+        /// Only direct grants can feed the relay policy. Observed flows
+        /// expose their census slot and never acquire an owner for routing.
         public var owner: String? {
             if case .verified(let owner, _) = self { return owner }
             return nil
@@ -110,7 +126,7 @@ public struct ApplicationFlowPlan: Codable, Equatable, Sendable {
 }
 
 public struct ApplicationFlowRequest: Codable, Sendable {
-    public static let preference = "VPNSplitterApplicationsV4"
+    public static let preference = "VPNSplitterApplicationsV5"
     public static let maximumBytes = 32_768
     public let session: UUID
     public let sequence: UInt64
@@ -134,7 +150,10 @@ public struct ApplicationFlowReply: Codable, Sendable {
     public let report: ExternalFlowProbeReport
     public let unverifiedSources: Int
     public let sourceHits: [Int]
-    public init(request: ApplicationFlowRequest, report: ExternalFlowProbeReport, sourceHits: [Int], unverifiedSources: Int = 0) {
+    public let respondingFlows: [Int]
+    public init(request: ApplicationFlowRequest, report: ExternalFlowProbeReport, sourceHits: [Int],
+                respondingFlows: [Int], unverifiedSources: Int = 0) {
+        self.respondingFlows = respondingFlows
         self.sourceHits = sourceHits
         self.unverifiedSources = unverifiedSources
         session = request.session
@@ -150,9 +169,29 @@ public struct ApplicationFlowReply: Codable, Sendable {
               report.rulesLoaded == plan.applications.count,
               (1...256).contains(sourceHits.count), sourceHits.count == plan.sourceCount,
               sourceHits.allSatisfy({ (0...10_000_000).contains($0) }),
-              sourceHits.reduce(0, +) == report.applicationMatches,
+              respondingFlows.count == sourceHits.count,
               report.rulesRejected == 0, report.format == ExternalFlowProbeReport.schema,
-              unverifiedSources >= 0, unverifiedSources <= report.total, !report.relayPaused else { throw ApplicationFlowError.wrongSession }
+              (0...report.total).contains(unverifiedSources), !report.relayPaused else {
+            throw ApplicationFlowError.wrongSession
+        }
+        var direct = 0
+        var slot = 0
+        for app in plan.applications {
+            for _ in app.sources {
+                let hits = sourceHits[slot]
+                let responses = respondingFlows[slot]
+                guard (0...hits).contains(responses) else { throw ApplicationFlowError.invalid }
+                if app.delivery == .direct { direct += hits }
+                else if responses != 0 { throw ApplicationFlowError.invalid }
+                slot += 1
+            }
+        }
+        let started = report.relayStarted + report.relayUDPStarted
+        guard direct == report.applicationMatches,
+              sourceHits.reduce(0, +) + unverifiedSources <= report.withSourceSigningIdentifier,
+              respondingFlows.reduce(0, +) <= started, started <= direct else {
+            throw ApplicationFlowError.invalid
+        }
         return report
     }
 }

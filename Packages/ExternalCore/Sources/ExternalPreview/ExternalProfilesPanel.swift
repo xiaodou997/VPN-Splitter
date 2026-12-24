@@ -64,7 +64,7 @@ struct ExternalProfilesPanel: View {
                 }
                 Group {
                     if appTrial {
-                        Text("应用直连验证 · 仅选中应用的新 IPv4 连接尝试直连。其他连接跟随系统。")
+                        Text("开启应用开关后，可将它分配到直连组或原网络组。仅限新建 IPv4 连接。")
                     } else if managed {
                         Text("开启后，选中的 IP \(Text("走 VPN").foregroundStyle(SplitStyle.tint).bold())，其他地址直接连接。")
                     } else {
@@ -98,13 +98,13 @@ struct ExternalProfilesPanel: View {
                     SplitNotice(text: "请先停用网站、IP 和关键字规则，或新建一套应用方案。", warning: true)
                 } else if applications && !locked && !all.isEmpty {
                     HStack {
-                        Text("可按名称筛选或单独选择已启用应用的组件。").foregroundStyle(SplitStyle.muted)
+                        Text("可分组、筛选组件或交换两组。").foregroundStyle(SplitStyle.muted)
                         Spacer()
-                        Button("组件与方向…") { reviewingComponents = true }
+                        Button("分组与组件…") { reviewingComponents = true }
                             .disabled(disabled || profiles.hasUnsavedChanges || draft?.enabledRules.isEmpty != false)
                     }
                 } else if !locked && !applications {
-                    SplitNotice(text: "此构建仅验证应用直连。这里可以编辑地址规则。")
+                    SplitNotice(text: "此构建仅验证应用分流。这里可以编辑地址规则。")
                 }
             } else if applications && !managed && !all.isEmpty && !locked {
                 HStack {
@@ -164,7 +164,7 @@ struct ExternalProfilesPanel: View {
             applications = appTrial; clearSearch()
             if appTrial {
                 if all.isEmpty && !profiles.hasUnsavedChanges { sheet = .application(nil) }
-                else { error = "请打开要直连的应用开关，再点击「开启应用直连」。" }
+                else { error = "请打开要分组的应用开关，再点击「开启应用分流」。" }
                 return
             }
             if !profiles.hasUnsavedChanges {
@@ -320,7 +320,7 @@ struct ExternalProfilesPanel: View {
             if unsupported && !rule.enabled {
                 Text("仅保存").foregroundStyle(.secondary)
             } else {
-                Toggle(unsupported ? "需停用" : managed ? (rule.enabled ? "走 VPN" : "直接连接") : (rule.enabled ? "直接连接" : "跟随原 VPN"), isOn: Binding(get: { rule.enabled }, set: { enabled in
+                Toggle(unsupported ? "需停用" : appTrial && isApp ? (rule.enabled ? "已纳入" : "未纳入") : managed ? (rule.enabled ? "走 VPN" : "直接连接") : (rule.enabled ? "直接连接" : "跟随原 VPN"), isOn: Binding(get: { rule.enabled }, set: { enabled in
                     do {
                         if enabled { try checkRange([rule.target]) }
                         error = nil
@@ -328,7 +328,7 @@ struct ExternalProfilesPanel: View {
                     } catch { self.error = describe(error) }
                 })).toggleStyle(SplitSwitchStyle()).fixedSize()
                     .foregroundStyle(rule.enabled ? SplitStyle.tint : Color.secondary)
-                    .accessibilityLabel(rule.target + (managed ? " 走 WireGuard" : " 直连"))
+                    .accessibilityLabel(rule.target + (managed ? " 走 WireGuard" : appTrial && isApp ? " 纳入清单" : " 直连"))
             }
             Menu {
                 Button(isApp ? "重新选择应用…" : "编辑…") {

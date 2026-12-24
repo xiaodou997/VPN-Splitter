@@ -283,7 +283,8 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
             let connection = NWConnection(to: endpoint, using: parameters)
             let relay = ExternalFlowRelay(local: TCPFlowPipe(flow: flow),
                                           remote: ConnectionPipe(connection: connection),
-                                          limits: limits)
+                                          limits: limits,
+                                          onFirstResponse: counters.responseHandler(slot: ticket.slot))
             guard state.withLock({ s in
                 guard s.generation == ticket.generation, !s.paused, s.valid else { return false }
                 s.relays[id] = relay
@@ -318,7 +319,8 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
             let relay = ExternalFlowUDPRelay(
                 source: source,
                 factory: UDPLinkFactory(interface: interface, source: source),
-                limits: ExternalFlowUDPRelayLimits(idleTimeout: limits.idleTimeout))
+                limits: ExternalFlowUDPRelayLimits(idleTimeout: limits.idleTimeout),
+                onFirstResponse: counters.responseHandler(slot: ticket.slot))
             guard state.withLock({ s in
                 guard s.generation == ticket.generation, !s.paused, s.valid else { return false }
                 s.udpRelays[id] = relay
@@ -505,7 +507,7 @@ private final class UDPFlowSource: ExternalFlowUDPDatagramSource, @unchecked Sen
         var pairs: [(Data, NWEndpoint)] = []
         pairs.reserveCapacity(datagrams.count)
         for datagram in datagrams {
-            guard let endpoint = nwEndpoint(for: datagram.endpoint) else { continue }
+            guard let endpoint = nwEndpoint(for: datagram.endpoint) else { throw ExternalFlowRelayEngineError.connectionFailed }
             pairs.append((datagram.data, endpoint))
         }
         guard !pairs.isEmpty else { return }

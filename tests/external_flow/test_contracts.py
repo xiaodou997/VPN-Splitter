@@ -203,7 +203,7 @@ class ExternalFlowContracts(unittest.TestCase):
         spec = importlib.util.spec_from_file_location('flow_project', ROOT / 'tools/external/flow_project.py')
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
-        for applications, signed, marker in [(False, True, None), (True, False, 'ReviewV4'), (True, True, 'TrialV4')]:
+        for applications, signed, marker in [(False, True, None), (True, False, 'ReviewV5'), (True, True, 'TrialV5')]:
             with self.subTest(marker=marker), tempfile.TemporaryDirectory() as directory:
                 project = module.generate(ROOT, Path(directory), applications=applications, signed=signed)
                 graph = (project / 'project.pbxproj').read_text()
@@ -240,7 +240,7 @@ class ExternalFlowContracts(unittest.TestCase):
                 'ApplicationSplit.swift', 'ExternalApplicationCatalog.swift', 'ApplicationReview.swift']]:
             for token in ['com.google.Chrome', 'Google Chrome Helper', 'Aperitif', 'chromeHelperCode']:
                 self.assertNotIn(token, source)
-        self.assertIn('VPNSplitterApplicationsV4', wire)
+        self.assertIn('VPNSplitterApplicationsV5', wire)
         self.assertIn('s.lease?.sources?.match(', self.provider_sources())
 
     def test_product_policy_is_scoped_to_a_live_proxy_session(self):

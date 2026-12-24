@@ -79,7 +79,7 @@ struct ExternalSettingsView: View {
                                 Button("前往规则") { show(.rules) }
                             }
                         }
-                        SplitNotice(text: ApplicationSplit.available && !connections.managed ? "仅验证选中应用的新 IPv4 连接。网站与 IP 规则须先停用。" : "应用目前只能保存，暂时不能按应用分流。")
+                        SplitNotice(text: ApplicationSplit.available && !connections.managed ? "仅直连组尝试直连，原网络组只统计命中。网站与 IP 规则须先停用。" : "应用目前只能保存，暂时不能按应用分流。")
                     case .network:
                         security
                     case .about:

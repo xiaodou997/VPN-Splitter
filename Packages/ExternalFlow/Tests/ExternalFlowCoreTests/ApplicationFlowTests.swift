@@ -3,6 +3,9 @@ import ExternalFlowWire
 import ExternalFlowCore
 import Foundation
 import XCTest
+#if os(macOS)
+@testable import ExternalFlowProvider
+#endif
 
 final class ApplicationFlowTests: XCTestCase {
     private let id = UUID()
@@ -70,6 +73,100 @@ final class ApplicationFlowTests: XCTestCase {
         """
         XCTAssertThrowsError(try ApplicationFlowRequest.read(Data(legacy.utf8)))
     }
+
+    func testSystemAssignmentIsCountedButNeverAuthorizedEvenAfterSwap() throws {
+        for swap in [false, true] {
+            let assigned = [a, b].enumerated().map { offset, item in
+                ApplicationFlowPlan.Identity(identifier: item.identifier, sources: item.sources,
+                    delivery: ((offset == 0) != swap) ? .direct : .system)
+            }
+            let plan = ApplicationFlowPlan(applications: assigned, interfaceIndex: 7)
+            let request = ApplicationFlowRequest(session: id, sequence: 0, plan: plan)
+            var lease = ApplicationFlowLease(session: id, now: .now)
+            try lease.accept(ApplicationFlowRequest.read(JSONEncoder().encode(request)), now: .now)
+            let index = try XCTUnwrap(lease.sources)
+            let policy = try ExternalFlowPolicy(rulesWire: plan.rules)
+            XCTAssertEqual(plan.rules.rules.map(\.applicationIdentifier), [swap ? b.identifier : a.identifier])
+            for (slot, app) in assigned.enumerated() {
+                let source = app.sources[0]
+                let result = index.match(identifier: source.identifier, code: source.code)
+                XCTAssertEqual(result.slot, slot)
+                let direct = app.delivery == .direct
+                XCTAssertEqual(result.owner, direct ? app.identifier : nil)
+                for endpoint: String? in ["192.0.2.1", nil] {
+                    let descriptor = ExternalFlowDescriptor(sourceAppSigningIdentifier: result.owner ?? source.identifier,
+                        remoteHostname: nil, remoteEndpointHost: endpoint)
+                    XCTAssertEqual(ExternalFlowRelayGate.decide(policy: result.owner == nil ? nil : policy,
+                        paused: false, descriptor: descriptor, hasInterface: true), direct ? .relay : .passThrough)
+                    if !direct { XCTAssertEqual(policy.evaluate(descriptor), .systemDefault) }
+                }
+                XCTAssertNil(index.match(identifier: source.identifier, code: Data()).slot)
+            }
+            XCTAssertEqual(index.match(identifier: "not.selected", code: aCode), .unselected)
+        }
+        let observe = ApplicationFlowPlan.Identity(identifier: a.identifier, sources: a.sources, delivery: .system)
+        XCTAssertThrowsError(try ApplicationFlowPlan(applications: [observe], interfaceIndex: 7).validated())
+    }
+
+    func testV5DoesNotDecodeImplicitDirectOrAcceptSystemResponses() throws {
+        let other = ApplicationFlowPlan.Identity(identifier: b.identifier, sources: b.sources, delivery: .system)
+        let plan = ApplicationFlowPlan(applications: [a, other], interfaceIndex: 7)
+        let request = ApplicationFlowRequest(session: id, sequence: 0, plan: plan)
+        let encoded = String(decoding: try JSONEncoder().encode(request), as: UTF8.self)
+        for broken in [encoded.replacingOccurrences(of: "assignments", with: "applications"),
+                       encoded.replacingOccurrences(of: "delivery", with: "obsolete"),
+                       encoded.replacingOccurrences(of: "system", with: "unknown")] {
+            XCTAssertThrowsError(try ApplicationFlowRequest.read(Data(broken.utf8)))
+        }
+        var report = ExternalFlowProbeReport()
+        report.rulesLoaded = 2
+        report.record(transport: .tcp, category: .other, hasSource: true, hasHostname: false, applicationMatched: true)
+        report.record(transport: .udp, category: .other, hasSource: true, hasHostname: false)
+        func verify(_ hits: [Int], _ responses: [Int]) throws {
+            let reply = ApplicationFlowReply(request: request, report: report, sourceHits: hits, respondingFlows: responses)
+            _ = try reply.verified(for: request, plan: plan)
+        }
+        XCTAssertThrowsError(try verify([1, 1], [1, 0]))
+        report.relayStarted = 1
+        try verify([1, 1], [1, 0])
+        for responses in [[1], [0, 1], [2, 0], [-1, 0], [Int.max, Int.max]] {
+            XCTAssertThrowsError(try verify([1, 1], responses))
+        }
+        XCTAssertThrowsError(try verify([1, 2], [1, 0]))
+        XCTAssertThrowsError(try verify([0, 1], [0, 0]))
+    }
+
+    #if os(macOS)
+    func testProviderCountersSeparateObservedAndDirectSlotsAcrossSessions() throws {
+        let control = ApplicationFlowPlan.Identity(identifier: b.identifier, sources: b.sources, delivery: .system)
+        let plan = ApplicationFlowPlan(applications: [control, a], interfaceIndex: 7)
+        let request = ApplicationFlowRequest(session: id, sequence: 0, plan: plan)
+        let index = try plan.sourceIndex()
+        let policy = try ExternalFlowPolicy(rulesWire: plan.rules)
+        let old = ProbeCounters()
+        let next = ProbeCounters()
+        for counters in [old, next] {
+            counters.recordRulesLoaded(2, sources: 2)
+            for source in [a.sources[0], b.sources[0], b.sources[0]] {
+                let match = index.match(identifier: source.identifier, code: source.code)
+                let evaluation = match.owner.map { owner in
+                    policy.evaluateWithDiagnostics(.init(sourceAppSigningIdentifier: owner, remoteHostname: nil, destinationIPv4: nil))
+                }
+                counters.record(.tcp, source: source.identifier, hasHostname: false, evaluation: evaluation, slot: match.slot)
+            }
+            counters.recordRelayStarted()
+        }
+        let deliver = try XCTUnwrap(old.responseHandler(slot: 1))
+        deliver()
+        old.recordRelayEnded(.completed)
+        let reply = try JSONDecoder().decode(ApplicationFlowReply.self, from: JSONEncoder().encode(old.reply(request)))
+        XCTAssertEqual(try reply.verified(for: request, plan: plan).applicationMatches, 1)
+        XCTAssertEqual(reply.sourceHits, [2, 1])
+        XCTAssertEqual(reply.respondingFlows, [0, 1])
+        XCTAssertEqual(next.reply(request).respondingFlows, [0, 0])
+        XCTAssertNil(next.responseHandler(slot: nil))
+    }
+    #endif
 
     func testIPv4ProxyPrefixesAreAlignedAndDoNotOverlap() {
         for byte in 0...255 {
@@ -142,7 +239,7 @@ final class ApplicationFlowTests: XCTestCase {
         report.rulesLoaded = 2
         report.record(transport: .udp, category: .other, hasSource: true, hasHostname: false, applicationMatched: true)
         func check(_ hits: [Int]) throws {
-            let reply = ApplicationFlowReply(request: request, report: report, sourceHits: hits)
+            let reply = ApplicationFlowReply(request: request, report: report, sourceHits: hits, respondingFlows: [0, 0])
             _ = try reply.verified(for: request, plan: plan)
         }
         try check([0, 1])
@@ -155,15 +252,15 @@ final class ApplicationFlowTests: XCTestCase {
         var report = ExternalFlowProbeReport()
         report.rulesLoaded = 2
         let request = ApplicationFlowRequest(session: id, sequence: 0, plan: plan)
-        let response = ApplicationFlowReply(request: request, report: report, sourceHits: [0, 0])
+        let response = ApplicationFlowReply(request: request, report: report, sourceHits: [0, 0], respondingFlows: [0, 0])
         XCTAssertEqual(try response.verified(for: request, plan: plan), report)
         XCTAssertFalse(String(decoding: try JSONEncoder().encode(response), as: UTF8.self).contains(a.identifier))
         XCTAssertThrowsError(try response.verified(for: request, plan: .init(applications: [a], interfaceIndex: 7)))
         XCTAssertThrowsError(try response.verified(for: .init(session: UUID(), sequence: 0), plan: plan))
         XCTAssertThrowsError(try response.verified(for: .init(session: id, sequence: 1), plan: plan))
-        XCTAssertThrowsError(try ApplicationFlowReply(request: request, report: report, sourceHits: [0, 0], unverifiedSources: 1)
+        XCTAssertThrowsError(try ApplicationFlowReply(request: request, report: report, sourceHits: [0, 0], respondingFlows: [0, 0], unverifiedSources: 1)
             .verified(for: request, plan: plan))
         report.relayPaused = true
-        XCTAssertThrowsError(try ApplicationFlowReply(request: request, report: report, sourceHits: [0, 0]).verified(for: request, plan: plan))
+        XCTAssertThrowsError(try ApplicationFlowReply(request: request, report: report, sourceHits: [0, 0], respondingFlows: [0, 0]).verified(for: request, plan: plan))
     }
 }

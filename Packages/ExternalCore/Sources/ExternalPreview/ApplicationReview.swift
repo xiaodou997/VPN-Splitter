@@ -20,6 +20,7 @@ struct ApplicationReview: Sendable {
         let candidates: [ApplicationComponent]
         let excluded: Int
         var chosen: Set<ApplicationComponent>
+        var delivery: ApplicationFlowPlan.Delivery = .direct
 
         var selected: [ApplicationComponent] { candidates.filter(chosen.contains) }
 
@@ -28,16 +29,18 @@ struct ApplicationReview: Sendable {
         }
 
         var remembered: Preference {
-            .init(rule: id, owner: owner, team: team, components: Set(chosen.map(Key.init)))
+            .init(rule: id, owner: owner, team: team, components: Set(chosen.map(Key.init)), delivery: delivery)
         }
 
         mutating func recall(_ preference: Preference) {
             guard preference.rule == id, preference.owner == owner else { return }
             chosen = []
-            guard team == preference.team else { return }
+            delivery = .system
+            guard team == preference.team, let delivery = preference.delivery else { return }
             let matches = candidates.filter { preference.components.contains(Key($0)) }
             guard matches.count == preference.components.count,
                   Set(matches.map(Key.init)) == preference.components else { return }
+            self.delivery = delivery
             chosen = Set(matches)
         }
     }
@@ -58,6 +61,7 @@ struct ApplicationReview: Sendable {
         let owner: String
         let team: String?
         let components: Set<Key>
+        var delivery: ApplicationFlowPlan.Delivery?
     }
 
     let selection: ApplicationSelection
@@ -72,9 +76,20 @@ struct ApplicationReview: Sendable {
         }
     }
     var complete: Bool { !groups.isEmpty && groups.allSatisfy { !$0.chosen.isEmpty } }
-    var ready: Bool { !selection.inspectionOnly && direction.available && complete }
+    var directCount: Int { groups.filter { $0.delivery == .direct }.count }
+    var canExchange: Bool {
+        !selection.inspectionOnly && direction == .bypass && directCount > 0 && directCount < groups.count
+    }
+    var ready: Bool { !selection.inspectionOnly && direction.available && complete && directCount > 0 }
+
+    mutating func exchangeGroups() {
+        guard canExchange else { return }
+        for i in groups.indices {
+            groups[i].delivery = groups[i].delivery == .direct ? .system : .direct
+        }
+    }
     var total: Int { groups.reduce(0) { $0 + $1.chosen.count } }
-    private var preferenceKey: String { "applicationComponents.v1." + selection.profile.uuidString }
+    private var preferenceKey: String { "applicationComponents.v2." + selection.profile.uuidString }
 
     init(selection: ApplicationSelection, installed: [ExternalInstalledApplication]) throws {
         self.selection = selection
@@ -92,9 +107,26 @@ struct ApplicationReview: Sendable {
         if selection.inspectionOnly { direction = .include }
     }
 
-    mutating func restore(from defaults: UserDefaults) {
-        guard !selection.inspectionOnly, direction == .bypass, let data = defaults.data(forKey: preferenceKey),
-              let preferences = try? JSONDecoder().decode([Preference].self, from: data) else { return }
+    // V4 only had explicit direct selections. Don't let it read a system
+    // assignment as a direct grant on downgrade.
+    private func preferences(in defaults: UserDefaults) throws -> [Preference] {
+        let legacy = defaults.object(forKey: preferenceKey) == nil
+        let key = legacy ? "applicationComponents.v1." + selection.profile.uuidString : preferenceKey
+        guard let stored = defaults.object(forKey: key) else { return [] }
+        guard let data = stored as? Data, data.count <= 4 * 1024 * 1024,
+              var values = try? JSONDecoder().decode([Preference].self, from: data),
+              values.count <= 64, Set(values.map(\.rule)).count == values.count else {
+            throw ApplicationSplitFailure.changed
+        }
+        if legacy {
+            for i in values.indices { values[i].delivery = .direct }
+        }
+        return values
+    }
+
+    mutating func restore(from defaults: UserDefaults) throws {
+        guard !selection.inspectionOnly, direction == .bypass else { return }
+        let preferences = try preferences(in: defaults)
         for index in groups.indices {
             if let saved = preferences.first(where: { $0.rule == groups[index].id }) {
                 groups[index].recall(saved)
@@ -104,10 +136,12 @@ struct ApplicationReview: Sendable {
 
     func remember(in defaults: UserDefaults) throws {
         guard ready else { throw ApplicationSplitFailure.unsupported }
-        let previous = defaults.data(forKey: preferenceKey).flatMap { try? JSONDecoder().decode([Preference].self, from: $0) } ?? []
+        let previous = try preferences(in: defaults)
         let keep = previous.filter { pref in !groups.contains { $0.id == pref.rule } }
         let hints = groups.map(\.remembered) + keep.prefix(64 - groups.count)
-        defaults.set(try JSONEncoder().encode(hints), forKey: preferenceKey)
+        let data = try JSONEncoder().encode(hints)
+        guard data.count <= 4 * 1024 * 1024 else { throw ApplicationSplitFailure.capacity }
+        defaults.set(data, forKey: preferenceKey)
     }
 
     // Shared scope validation returns no installable action or interface.
@@ -142,13 +176,13 @@ struct ApplicationReview: Sendable {
     }
 
     func plan(interfaceIndex: UInt32) throws -> ApplicationFlowPlan {
-        guard !selection.inspectionOnly, direction == .bypass else { throw ApplicationSplitFailure.unsupported }
+        guard ready else { throw ApplicationSplitFailure.unsupported }
         try checkScope()
         let applications = groups.map { group -> ApplicationFlowPlan.Identity in
             let sources = group.selected.map {
                 ApplicationFlowPlan.Source(identifier: $0.identifier, code: $0.code)
             }
-            return .init(identifier: group.owner, sources: sources)
+            return .init(identifier: group.owner, sources: sources, delivery: group.delivery)
         }
         let plan = ApplicationFlowPlan(applications: applications, interfaceIndex: interfaceIndex)
         do {

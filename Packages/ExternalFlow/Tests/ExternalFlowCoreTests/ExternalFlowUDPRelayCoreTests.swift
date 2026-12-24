@@ -226,6 +226,29 @@ final class ExternalFlowUDPRelayCoreTests: XCTestCase {
         XCTAssertTrue(factory.links.allSatisfy { $0.closed })
     }
 
+    func testMultipleUDPResponsesCountAsOneFlow() async {
+        let source = FakeDatagramSource([.batch([
+            .init(endpoint: endpoint1, data: Data([1])), .init(endpoint: endpoint2, data: Data([2]))
+        ])])
+        let count = LockedBox(0)
+        let factory = FakeLinkFactory()
+        let relay = ExternalFlowUDPRelay(source: source, factory: factory, onFirstResponse: {
+            count.withLock { $0 += 1 }
+        })
+        let run = Task { await relay.run() }
+        guard await waitUntil(2, { factory.links.count == 2 }) else {
+            await relay.cancel()
+            return XCTFail("Two endpoints expected")
+        }
+        XCTAssertEqual(count.withLock { $0 }, 0)
+        for link in factory.links { link.push(Data([3])); link.push(Data([4])) }
+        let complete = await waitUntil { source.written.count == 4 }
+        source.endReads()
+        _ = await run.value
+        XCTAssertTrue(complete)
+        XCTAssertEqual(count.withLock { $0 }, 1)
+    }
+
     func testEndpointLimitClosesFlowAndFails() async {
         let source = FakeDatagramSource([.batch([
             .init(endpoint: endpoint1, data: Data("a".utf8)),

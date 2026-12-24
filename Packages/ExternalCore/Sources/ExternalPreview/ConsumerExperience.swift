@@ -170,7 +170,7 @@ struct ConsumerMenu: View {
         } else if split.phase == .recovery || helper.needsRecovery || tunnel.recovery {
             Button("检查网络…") { show(.recovery) }
         } else {
-            Button(connections.managed ? (tunnel.trial ? "连接 VPN…" : "检查分流范围…") : (ApplicationSplit.available ? "开启应用直连…" : ExternalDetection.hasEmbeddedHelper ? "开启分流…" : "预览规则…")) { show(.start) }
+            Button(connections.managed ? (tunnel.trial ? "连接 VPN…" : "检查分流范围…") : (ApplicationSplit.available ? "开启应用分流…" : ExternalDetection.hasEmbeddedHelper ? "开启分流…" : "预览规则…")) { show(.start) }
                 .disabled(split.locked || tunnel.locked || helper.locksRules || connections.busy)
         }
         Button("设置…") { NSApp.activate(); openSettings() }

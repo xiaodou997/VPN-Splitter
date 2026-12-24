@@ -34,7 +34,7 @@ private final class FakeApplicationPort: ApplicationProxyPort {
         report.rulesLoaded = lease?.plan?.applications.count ?? 0
         report.record(transport: .tcp, category: .other, hasSource: true, hasHostname: false, applicationMatched: true)
         return .init(request: wrongReply ? .init(session: UUID(), sequence: request.sequence) : request,
-                     report: report, sourceHits: [1])
+                     report: report, sourceHits: [1], respondingFlows: [0])
     }
     func remove(_ id: UUID) async throws {
         guard !failCleanup, owner == id else { throw ApplicationSplitFailure.ownership }
@@ -151,18 +151,18 @@ final class ApplicationSplitTests: XCTestCase {
         XCTAssertEqual(index.match(identifier: id, code: two.code), .verified(owner: app.id, slot: 0))
         XCTAssertEqual(index.match(identifier: app.id, code: try XCTUnwrap(app.verifiedCode)), .unselected)
         try review.remember(in: f.defaults)
-        let data = try XCTUnwrap(f.defaults.data(forKey: "applicationComponents.v1." + selection.profile.uuidString))
+        let data = try XCTUnwrap(f.defaults.data(forKey: "applicationComponents.v2." + selection.profile.uuidString))
         XCTAssertFalse(String(decoding: data, as: UTF8.self).contains(two.code.base64EncodedString()))
         XCTAssertFalse(String(decoding: data, as: UTF8.self).contains("/synthetic"))
         let newBuild = ApplicationComponent(name: two.name, identifier: id, code: Data(repeating: 13, count: 20), kind: "app")
         app.components = [one, newBuild, update]
         var next = try ApplicationReview(selection: selection, installed: [app])
-        next.restore(from: f.defaults)
+        try next.restore(from: f.defaults)
         XCTAssertEqual(next.groups[0].chosen, [newBuild])
         XCTAssertThrowsError(try review.rechecked(next, interfaceIndex: 7))
         app.team = "DIFFERENT"
         var changed = try ApplicationReview(selection: selection, installed: [app])
-        changed.restore(from: f.defaults)
+        try changed.restore(from: f.defaults)
         XCTAssertFalse(changed.ready)
         XCTAssertThrowsError(try changed.plan(interfaceIndex: 7))
     }
@@ -193,6 +193,67 @@ final class ApplicationSplitTests: XCTestCase {
         XCTAssertThrowsError(try review.plan(interfaceIndex: 7)) { error in
             guard case ApplicationSplitFailure.capacity = error else { return XCTFail("Expected byte limit") }
         }
+    }
+
+    @MainActor func testAssignmentsSwapOnlyReviewedApplicationsAndPersistSeparately() throws {
+        typealias F = ApplicationFixture
+        let f = F()
+        defer { f.cleanup() }
+        let rule = ExternalSavedRule(kind: .application, target: "Music", applicationIdentifier: "org.example.music")
+        var off = ExternalSavedRule(kind: .application, target: "Off", applicationIdentifier: "org.example.off")
+        off.enabled = false
+        let selection = try ApplicationSelection(F.workspace([F.rule, off, rule]))
+        let second = ExternalInstalledApplication(displayName: rule.target, signingIdentifier: "org.example.music",
+            bundleIdentifier: nil, location: URL(fileURLWithPath: "/synthetic/Music.app"),
+            verifiedCode: Data(repeating: 9, count: 20))
+        let original = try ApplicationReview(selection: selection, installed: [second, F.app])
+        var review = original
+        XCTAssertFalse(review.canExchange)
+        review.groups[0].delivery = .system
+        XCTAssertTrue(review.canExchange)
+        let before = try review.rechecked(original, interfaceIndex: 7)
+        XCTAssertEqual(before.rules.rules.map(\.applicationIdentifier), [second.id])
+        XCTAssertEqual(before.applications.map(\.identifier), [F.id, second.id])
+        review.exchangeGroups()
+        XCTAssertEqual(review.groups.map(\.selected), original.groups.map(\.selected))
+        XCTAssertEqual(try review.plan(interfaceIndex: 7).rules.rules.map(\.applicationIdentifier), [F.id])
+        try review.remember(in: f.defaults)
+        var loaded = original
+        try loaded.restore(from: f.defaults)
+        XCTAssertEqual(loaded.groups, review.groups)
+        loaded.direction = .include
+        XCTAssertFalse(loaded.canExchange)
+        XCTAssertThrowsError(try loaded.plan(interfaceIndex: 7))
+        loaded.direction = .bypass
+        XCTAssertEqual(loaded.groups, review.groups)
+        loaded.groups[0].delivery = .system
+        XCTAssertFalse(loaded.ready)
+        XCTAssertFalse(loaded.canExchange)
+        XCTAssertThrowsError(try loaded.plan(interfaceIndex: 7))
+    }
+
+    @MainActor func testOldComponentHintsMigrateWithoutExposingNewAssignmentsToV4() throws {
+        let f = ApplicationFixture()
+        defer { f.cleanup() }
+        var original = try f.review
+        let id = original.selection.profile.uuidString
+        let legacyKey = "applicationComponents.v1." + id
+        let key = "applicationComponents.v2." + id
+        var old = original.groups[0].remembered
+        old.delivery = nil
+        let legacy = try JSONEncoder().encode([old])
+        f.defaults.set(legacy, forKey: legacyKey)
+        original.groups[0].chosen.removeAll()
+        try original.restore(from: f.defaults)
+        XCTAssertTrue(original.ready)
+        try original.remember(in: f.defaults)
+        XCTAssertEqual(f.defaults.data(forKey: legacyKey), legacy)
+        XCTAssertNotNil(f.defaults.data(forKey: key))
+        f.defaults.set(legacy, forKey: key)
+        try original.restore(from: f.defaults)
+        XCTAssertFalse(original.ready)
+        f.defaults.set(Data("bad".utf8), forKey: key)
+        XCTAssertThrowsError(try original.restore(from: f.defaults))
     }
 
     @MainActor func testIncludeCannotArmOrPersistAndChangedBuildCannotStart() async throws {

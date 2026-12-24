@@ -34,7 +34,7 @@ struct ExternalRootView: View {
     private var selectedRules: [ExternalSavedRule] { profiles.editor.draft?.enabledRules ?? [] }
     private var title: String {
         if split.phase == .recovery { return "检查网络" }
-        if split.canStop { return "关闭应用直连" }
+        if split.canStop { return "关闭应用分流" }
         if split.phase == .stopping { return "正在关闭…" }
         if split.phase == .authorizing { return "取消等待授权" }
         if helper.active { return "关闭分流" }
@@ -55,7 +55,7 @@ struct ExternalRootView: View {
         if !profiles.batchText.isEmpty { return "完成添加" }
         if ApplicationSplit.available {
             if profiles.hasUnsavedChanges { return "完成编辑" }
-            return selectedRules.isEmpty ? "选择应用" : "开启应用直连"
+            return selectedRules.isEmpty ? "选择应用" : "开启应用分流"
         }
         if profiles.hasRouteUnsupportedRules { return "检查规则" }
         if profiles.hasUnsavedChanges { return "完成编辑" }
@@ -130,7 +130,7 @@ struct ExternalRootView: View {
                 split.activate(profiles.editor.workspace, consent: true)
             }
         } message: {
-            Text("请确认已获测试授权，并已准备隔离环境和独立恢复方式。批准后，可从当前页面开启所选应用的新 IPv4 连接直连。")
+            Text("请确认已获测试授权，并已准备隔离环境和独立恢复方式。批准后，仍需确认分组才能开启。原网络组只统计所选组件的命中次数。")
         }
         .onChange(of: selection, initial: true) { _, next in
             if next == .start {

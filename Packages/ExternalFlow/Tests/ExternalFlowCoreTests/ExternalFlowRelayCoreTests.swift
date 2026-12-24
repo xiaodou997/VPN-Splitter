@@ -114,6 +114,21 @@ final class ExternalFlowRelayCoreTests: XCTestCase {
         return await relay.run()
     }
 
+    func testTCPResponseRequiresSuccessfulWriteBackAndCountsOnce() async {
+        for (chunks, failWrite) in [(0, false), (2, false), (1, true)] {
+            let count = LockedBox(0)
+            let local = FakePipe([.data(Data([1])), .eof])
+            if failWrite { local.writeError = FakeFailure() }
+            let remote = FakePipe(Array(repeating: .data(Data([2])), count: chunks) + [.eof])
+            let relay = ExternalFlowRelay(local: local, remote: remote, onFirstResponse: {
+                count.withLock { $0 += 1 }
+            })
+            let outcome = await boundedRun(relay)
+            XCTAssertEqual(outcome, failWrite ? .failed : .completed)
+            XCTAssertEqual(count.withLock { $0 }, chunks > 0 && !failWrite ? 1 : 0)
+        }
+    }
+
     func testBidirectionalCopyCompletes() async {
         let local = FakePipe([.data(Data("GET / HTTP/1.1\r\n\r\n".utf8)), .eof])
         let remote = FakePipe([.data(Data("HTTP/1.1 200 OK\r\n\r\n".utf8)), .eof])

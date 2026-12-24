@@ -14,7 +14,7 @@ enum ApplicationSplitFailure: Error {
         switch self {
         case .vpnMissing: "未检测到原 VPN。请先在原客户端连接，再回来重试。"
         case .ambiguous: "检测到多条网络路径，无法确定原 VPN 和直连网络。本次未开启。"
-        case .restart: "macOS 要求重新启动才能使用网络扩展。重启后请再次开启应用直连。"
+        case .restart: "macOS 要求重新启动才能使用网络扩展。重启后请再次开启应用分流。"
         case .cancelled: "已取消系统授权。你的应用方案已保留。"
         case .invalidExtension: "系统未接受此扩展。请核对安装位置、签名和公证状态，不要关闭系统保护。"
         case .restricted: "此 Mac 的系统策略禁止启用该网络扩展。请联系管理员。"
@@ -127,7 +127,7 @@ final class ApplicationSplit: ObservableObject {
     static let available: Bool = {
         #if VPN_APPLICATION_HOST
         return Bundle.main.bundleIdentifier == "io.github.xiaodou997.VPNSplitter.FlowProbe" &&
-            Bundle.main.object(forInfoDictionaryKey: "VPNApplicationSplit") as? String == "TrialV4"
+            Bundle.main.object(forInfoDictionaryKey: "VPNApplicationSplit") as? String == "TrialV5"
         #else
         return false
         #endif
@@ -142,7 +142,19 @@ final class ApplicationSplit: ObservableObject {
         let name: String
     }
     private(set) var components: [UUID: [ComponentRow]] = [:]
+    private(set) var assignments: [UUID: ApplicationFlowPlan.Delivery] = [:]
     @Published private(set) var sourceHits: [Int] = []
+    @Published private(set) var respondingFlows: [Int] = []
+
+    func hits(_ row: ComponentRow) -> Int { sourceHits.indices.contains(row.id) ? sourceHits[row.id] : 0 }
+    func responses(_ row: ComponentRow) -> Int {
+        respondingFlows.indices.contains(row.id) ? respondingFlows[row.id] : 0
+    }
+    var observedSystemFlows: Int {
+        assignments.filter { $0.value == .system }.keys.reduce(0) { sum, id in
+            sum + (components[id] ?? []).reduce(0) { $0 + hits($1) }
+        }
+    }
     @Published private(set) var unverifiedSources = 0
     @Published private(set) var authorized = false
     @Published private(set) var extensionStatus: ApplicationExtensionStatus = .unknown
@@ -181,9 +193,9 @@ final class ApplicationSplit: ObservableObject {
 
     var status: String {
         switch phase {
-        case .idle: "应用直连 · 试用版"
+        case .idle: "应用分流 · 试用版"
         case .authorizing: preparing ? "正在检查应用和网络" : "等待系统授权"
-        case .starting: "正在开启应用直连"
+        case .starting: "正在开启应用分流"
         case .running: "规则已载入 · 出口待核实"
         case .stopping: "正在关闭并核对"
         case .recovery: "上次关闭待核对"
@@ -258,7 +270,7 @@ final class ApplicationSplit: ObservableObject {
                 try Task.checkCancellation()
                 extensionStatus = .enabled
                 authorized = true
-                feedback = "网络扩展已获授权。准备好后，点击「开启应用直连」。"
+                feedback = "网络扩展已获授权。准备好后，点击「开启应用分流」。"
             } catch {
                 guard !Task.isCancelled else { return }
                 extensionStatus = .unknown
@@ -286,8 +298,10 @@ final class ApplicationSplit: ObservableObject {
         }
         self.selection = selection
         sourceHits = []
+        respondingFlows = []
         var slot = 0
         for group in review.groups {
+            assignments[group.id] = group.delivery
             components[group.id] = group.selected.map { component in
                 defer { slot += 1 }
                 return ComponentRow(id: slot, name: component.name)
@@ -324,7 +338,7 @@ final class ApplicationSplit: ObservableObject {
                 let id = UUID()
                 pending = id
                 activity = ProcessInfo.processInfo.beginActivity(options: [.userInitiatedAllowingIdleSystemSleep],
-                    reason: "保持应用直连期间的网络核查")
+                    reason: "保持应用分流期间的网络核查")
                 try await port.start(id)
                 var sequence: UInt64 = 0
                 while true {
@@ -337,6 +351,7 @@ final class ApplicationSplit: ObservableObject {
                     try Task.checkCancellation()
                     report = try response.verified(for: request, plan: plan)
                     sourceHits = response.sourceHits
+                    respondingFlows = response.respondingFlows
                     unverifiedSources = response.unverifiedSources
                     phase = .running
                     sequence += 1
@@ -378,7 +393,9 @@ final class ApplicationSplit: ObservableObject {
                 job = nil
                 selection = nil
                 components = [:]
+                assignments = [:]
                 sourceHits = []
+                respondingFlows = []
                 if let activity { ProcessInfo.processInfo.endActivity(activity); self.activity = nil }
             }
             do {
@@ -387,7 +404,7 @@ final class ApplicationSplit: ObservableObject {
                 pending = nil
                 failed = failure != nil
                 feedback = failure ?? (id == nil ? "已确认没有待清理的应用代理配置。" :
-                    "已关闭应用直连并核对代理配置。请重新打开测试应用，确认已恢复原网络。")
+                    "已关闭应用分流并核对代理配置。请重新打开测试应用，确认已恢复原网络。")
                 phase = .idle
             } catch {
                 feedback = "无法确认已清理。请保留记录并重新检查。\(Self.message(error))"
