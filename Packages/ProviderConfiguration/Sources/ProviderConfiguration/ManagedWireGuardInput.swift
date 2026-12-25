@@ -157,8 +157,11 @@ public enum ManagedWireGuardInput {
     /// input or reconstructs configuration bytes. Explicit CIDR bases prevent
     /// quietly widening an address when a user intended a single host.
     public static func reviewDraft(_ metadata: WGMetadata, targets: String, scope: ManagedTrafficScope = .listed) throws -> Int {
-        guard targets.utf8.count <= maximumBytes else { throw ManagedWireGuardInputError.policyLimit }
         try validateDraftScope(metadata)
+        return try routeCount(ManagedIPv4Part(metadata), policy: draftPolicy(targets, scope: scope))
+    }
+    static func draftPolicy(_ targets: String, scope: ManagedTrafficScope) throws -> IPv4Policy {
+        guard targets.utf8.count <= maximumBytes else { throw ManagedWireGuardInputError.policyLimit }
         let lines = targets.split(whereSeparator: \.isNewline)
             .map { String($0).trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
         guard scope.count.contains(lines.count) else { throw ManagedWireGuardInputError.policyLimit }
@@ -169,8 +172,7 @@ public enum ManagedWireGuardInput {
             }
             return text
         }
-        let policy = try decodePolicy(encodePolicy(cidrs.joined(separator: "\n"), scope: scope))
-        return try routeCount(ManagedIPv4Part(metadata), policy: policy)
+        return try decodePolicy(encodePolicy(cidrs.joined(separator: "\n"), scope: scope))
     }
 
     /// Keeps the tunnel's own addresses, servers, gateway and the local network direct
@@ -200,10 +202,7 @@ public enum ManagedWireGuardInput {
         do {
             // Known from the file alone. A server name is resolved, and the local network
             // is read, when the tunnel starts; the same rules are then checked again.
-            var fixed = try reservedRanges.enumerated().map { index, text in
-                InfrastructureRequirement(id: "managed-reserved-\(index)", role: .systemReserved,
-                                          cidr: try IPv4CIDR(text))
-            }
+            var fixed = try reserved()
             fixed += try part.addresses.enumerated().map { index, address in
                 InfrastructureRequirement(id: "wg-address-\(index + 1)", role: .localAddress,
                                           cidr: try IPv4CIDR(address.address + "/32"))
@@ -221,19 +220,21 @@ public enum ManagedWireGuardInput {
             let count = checked.routes.filter { $0.action == .vpn }.count
             guard count > 0 else { throw ManagedWireGuardInputError.policy }
             return count
-        } catch let error as PolicyCompilationError {
-            if error.diagnostics.contains(where: { $0.code == .infrastructureConflict }) {
-                throw ManagedWireGuardInputError.infrastructureConflict
-            }
-            if error.diagnostics.contains(where: { $0.code == .peerUnreachableRange }) {
-                throw policy.defaultAction == .vpn ? ManagedWireGuardInputError.partialAllowedIPs : .outsideAllowedIPs
-            }
-            if error.diagnostics.contains(where: { $0.code == .limitExceeded }) {
-                throw ManagedWireGuardInputError.resourceLimit
-            }
-            throw ManagedWireGuardInputError.policy
-        } catch let error as ManagedWireGuardInputError { throw error }
+        } catch let error as PolicyCompilationError { throw reason(error, policy) }
+        catch let error as ManagedWireGuardInputError { throw error }
         catch { throw ManagedWireGuardInputError.configuration }
+    }
+    static func reserved() throws -> [InfrastructureRequirement] {
+        try reservedRanges.enumerated().map { index, text in
+            InfrastructureRequirement(id: "managed-reserved-\(index)", role: .systemReserved, cidr: try IPv4CIDR(text))
+        }
+    }
+    static func reason(_ error: PolicyCompilationError, _ policy: IPv4Policy) -> ManagedWireGuardInputError {
+        if error.diagnostics.contains(where: { $0.code == .infrastructureConflict }) { return .infrastructureConflict }
+        if error.diagnostics.contains(where: { $0.code == .peerUnreachableRange }) {
+            return policy.defaultAction == .vpn ? .partialAllowedIPs : .outsideAllowedIPs
+        }
+        return error.diagnostics.contains(where: { $0.code == .limitExceeded }) ? .resourceLimit : .policy
     }
 
     /// Useful at explicit file selection; policy constraints are still checked by prepare.
@@ -301,7 +302,7 @@ public enum ManagedWireGuardInput {
 
     static func decodePolicy(_ data: Data) throws -> IPv4Policy { try decode(data).policy }
 
-    private static func decode(_ data: Data) throws -> (policy: IPv4Policy, scope: ManagedTrafficScope) {
+    static func decode(_ data: Data) throws -> (policy: IPv4Policy, scope: ManagedTrafficScope) {
         do {
             var format = PropertyListSerialization.PropertyListFormat.binary
             guard let fields = try PropertyListSerialization.propertyList(from: data, options: [], format: &format) as? [String: Any],

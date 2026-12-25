@@ -9,7 +9,7 @@ import os
 from pathlib import Path
 import plistlib
 
-SOURCES = ("ManagedWireGuardNativeInput.swift", "ManagedServerNames.swift", "ManagedUnderlayMonitor.swift", "ManagedPacketFlowSession.swift")
+SOURCES = ("ManagedWireGuardNativeInput.swift", "ManagedServerNames.swift", "ManagedUnderlayMonitor.swift", "ManagedTunnelSession.swift", "ManagedPacketFlowSession.swift")
 
 def load_generator(root: Path):
     spec = importlib.util.spec_from_file_location("s1_generator", root / "tools/s1/generate-project.py")

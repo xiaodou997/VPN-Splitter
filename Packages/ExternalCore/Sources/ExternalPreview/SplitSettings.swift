@@ -100,7 +100,7 @@ private struct SplitPermissions: View {
 
     var body: some View {
         SplitSettingsGroup(name: "系统权限") {
-            SplitSettingsRow(title: "网络扩展", detail: product.offersWireGuard ? "识别你选择的应用，也用于 WireGuard 连接。" : "识别你选择的应用。") {
+            SplitSettingsRow(title: "网络扩展", detail: product.offersConnections ? "识别你选择的应用，也用来连接你添加的 VPN。" : "识别你选择的应用。") {
                 Text(split.checkingExtension ? "正在读取…" : split.extensionStatus == .enabled ? "已允许" : split.extensionStatus.label)
                     .foregroundStyle(split.extensionStatus == .enabled ? SplitStyle.mint : SplitStyle.muted)
             }
@@ -175,7 +175,7 @@ private struct SplitAdvanced: View {
 
     /// Counts and states only. Never addresses, names or raw failure text.
     private var summary: [(String, String)] {
-        var rows = [("使用的 VPN", product.managed ? "WireGuard" : "已有的 VPN 应用"), ("状态", product.summary.title)]
+        var rows = [("使用的 VPN", product.connection.map { $0.openVPN == nil ? "WireGuard" : "OpenVPN" } ?? "已有的 VPN 应用"), ("状态", product.summary.title)]
         if split.phase == .running, let report = split.report {
             let failures = report.relayFailed + report.relayUDPFailed
             let refused = report.relayRefusedLimit + report.relayUDPRefusedLimit + report.relayRefusedPaused + report.relayRefusedInterface

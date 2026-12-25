@@ -3,14 +3,13 @@
 import AppCore
 import AppKit
 import SwiftUI
-import UniformTypeIdentifiers
 import ExternalCore
 
 /// The one window of the product: a switch, what it does now, and one list.
 struct SplitHome: View {
     private enum Sheet: Identifiable {
         case applications(UUID?), targets, edit(ExternalSavedRule), create, rename, importing(ExternalSavedProfile)
-        case wireGuard, connections, help, scope
+        case connect(URL?), account(ProfileDraft, connects: Bool), connections, help, scope
         var id: String {
             switch self {
             case .applications(let id): "applications" + (id?.uuidString ?? "")
@@ -19,7 +18,8 @@ struct SplitHome: View {
             case .create: "create"
             case .rename: "rename"
             case .importing(let list): list.id.uuidString
-            case .wireGuard: "wireGuard"
+            case .connect: "connect"
+            case .account(let draft, _): "account" + draft.id.uuidString
             case .connections: "connections"
             case .help: "help"
             case .scope: "scope"
@@ -48,16 +48,15 @@ struct SplitHome: View {
 
     var body: some View {
         Group {
-            if product.isNew && product.offersWireGuard && !preferences.welcomed {
+            if product.isNew && product.offersConnections && !preferences.welcomed {
                 ConsumerWelcome {
                     preferences.welcomed = true
                     sheet = .applications(nil)
-                } importFile: { sheet = .wireGuard }
+                } importFile: { sheet = .connect(nil) }
             } else {
                 VStack(alignment: .leading, spacing: 16) {
-                    SplitSwitchCard(product: product)
-                    if product.offersWireGuard { connection }
-                    if product.power.state == .asking || product.managed && product.wireGuard.phase == .authorizing {
+                    SplitSwitchCard(product: product) { if product.offersConnections { connection } }
+                    if product.power.state == .asking || product.managed && product.tunnel.phase == .authorizing {
                         SplitPermissionCard(split: product.split, applications: product.managed || SplitCounts(list.editor.draft).applications > 0,
                                             service: !product.managed)
                     }
@@ -69,7 +68,8 @@ struct SplitHome: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             }
         }
-        .frame(minWidth: 620, minHeight: 560).background(SplitStyle.background).tint(SplitStyle.tint)
+        .frame(minWidth: 620, minHeight: 600).background(SplitStyle.background).tint(SplitStyle.tint)
+        .dropDestination(for: URL.self) { urls, _ in _ = dropped(urls) }
         .task(id: product.connections.selected?.draft.id) { await loadDrafts() }
         .task { await product.split.refreshExtensionStatus() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
@@ -95,30 +95,42 @@ struct SplitHome: View {
 
     // MARK: Which VPN
 
-    private var connection: some View {
-        HStack(spacing: 12) {
+    /// Two questions with their answers. Both can only change while nothing runs.
+    @ViewBuilder private var connection: some View {
+        Divider()
+        line("使用的 VPN", now: product.connection?.name ?? "已有的 VPN 应用") {
             Menu {
                 Button { product.connections.select(nil) } label: { choice("已有的 VPN 应用", product.connection == nil) }
                 ForEach(drafts) { draft in
                     Button { product.connections.select(draft) } label: { choice(draft.name, product.connection?.id == draft.id) }
                 }
                 Divider()
-                Button("添加 WireGuard 配置…") { sheet = .wireGuard }
+                Button("添加 VPN 连接…") { sheet = .connect(nil) }
+                if let draft = product.connection, draft.openVPN.map({ $0.needsAccount || $0.lockedKey }) == true {
+                    Button("账号和密码…") { sheet = .account(draft, connects: false) }
+                }
                 if !drafts.isEmpty { Button("管理连接…") { sheet = .connections } }
-            } label: {
-                Label(product.connection?.name ?? "已有的 VPN 应用", systemImage: product.managed ? "shield" : "link")
-                    .lineLimit(1).truncationMode(.middle)
-            }.fixedSize().accessibilityLabel("使用哪个 VPN")
-            if product.managed {
+            } label: { Text(product.connection?.name ?? "已有的 VPN 应用").lineLimit(1).truncationMode(.middle) }
+                .fixedSize().accessibilityLabel("使用的 VPN")
+        }
+        if product.managed {
+            Divider().padding(.leading, 20)
+            line("哪些流量走 VPN", now: product.mode.choice) {
                 Menu {
-                    ForEach(SplitRuleMode.connection, id: \.self) { mode in
+                    ForEach(SplitRuleMode.connection.reversed(), id: \.self) { mode in
                         Button { product.connections.choose(mode) } label: { choice(mode.choice, mode == product.mode) }
                     }
                 } label: { Text(product.mode.choice) }.fixedSize().accessibilityLabel("哪些流量走 VPN")
             }
+        }
+    }
+    private func line(_ title: String, now: String, @ViewBuilder _ menu: () -> some View) -> some View {
+        HStack(spacing: 12) {
+            Text(title)
             Spacer()
-            if product.active { Text("关闭后可以更换").font(.callout).foregroundStyle(SplitStyle.muted) }
-        }.disabled(!product.switchable)
+            if product.active { Text(now).foregroundStyle(SplitStyle.muted).lineLimit(1).truncationMode(.middle).help("关闭后可以更换") }
+            else { menu().disabled(!product.switchable) }
+        }.padding(.horizontal, 20).frame(minHeight: 46)
     }
     @ViewBuilder private func choice(_ title: String, _ current: Bool) -> some View {
         if current { Label(title, systemImage: "checkmark") } else { Text(title) }
@@ -134,6 +146,8 @@ struct SplitHome: View {
                 case .permissions: Button("查看权限") { settings(.permissions) }
                 case .advanced: Button("高级设置") { settings(.advanced) }
                 case .file: Button("选择文件…") { chooseFile() }
+                case .account:
+                    if let draft = product.connection { Button("重新输入…") { sheet = .account(draft, connects: true) } }
                 case nil: EmptyView()
                 }
                 if product.power.state != .recovery {
@@ -159,6 +173,11 @@ struct SplitHome: View {
 
     private var header: some View {
         HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(product.mode.heading.entries).font(.title3.bold())
+                Text(product.mode.heading.others + (product.tunnel.locked ? "断开后可以修改清单。" : "")).font(.callout).foregroundStyle(SplitStyle.muted)
+            }
+            Spacer()
             if list.editor.workspace.profiles.count > 1 {
                 Menu {
                     ForEach(list.editor.workspace.profiles) { item in
@@ -166,10 +185,7 @@ struct SplitHome: View {
                     }
                 } label: { Text(list.editor.draft?.name ?? "选择清单").lineLimit(1).truncationMode(.middle) }
                     .fixedSize().disabled(!editable).accessibilityLabel("使用哪份清单")
-            } else {
-                Text(product.managed && product.mode != .wireGuardBypass ? "走 VPN" : "不走 VPN").font(.title3.bold())
             }
-            Spacer()
             if product.rules.count > 8 {
                 TextField("搜索", text: $query).textFieldStyle(.roundedBorder).frame(width: 140)
             }
@@ -229,10 +245,10 @@ struct SplitHome: View {
     }
     private var empty: String {
         switch product.mode {
-        case .external: "选择不需要 VPN 的应用，或添加网站和 IP。其他流量继续走原来的 VPN。"
-        case .wireGuard: "添加需要通过 VPN 访问的 IP 地址，其他地址直接连接。"
-        case .wireGuardBypass: "现在所有流量都走 VPN。可以添加不走 VPN 的 IP 地址。"
-        case .wireGuardApplications: "选择需要通过 VPN 上网的应用，其他应用直接连接。"
+        case .external: "哪些应用或网站不需要 VPN？\n可以把应用或网址直接拖到这里。"
+        case .wireGuard: "需要通过 VPN 访问哪些 IP 地址？"
+        case .wireGuardBypass: "清单是空的，所有流量都走 VPN。\n有不需要 VPN 的 IP 地址时，加到这里。"
+        case .wireGuardApplications: "哪些应用需要通过 VPN 上网？\n可以把应用直接拖到这里。"
         }
     }
 
@@ -290,13 +306,27 @@ struct SplitHome: View {
         openSettings()
     }
     private func chooseFile() {
-        let panel = NSOpenPanel()
-        panel.allowedContentTypes = [UTType(filenameExtension: "conf") ?? .data]
-        panel.resolvesAliases = false
-        if panel.runModal() == .OK, let url = panel.url { product.wireGuard.supply(url, product.connections) }
+        guard let url = ConnectionImportSheet.panel("选择添加这个连接时用的 .conf 文件").first else { return }
+        product.tunnel.supply(url, product.connections)
+    }
+    /// Applications and web addresses go to the list, a VPN file starts an import.
+    private func dropped(_ urls: [URL]) -> Bool {
+        guard sheet == nil else { return false }
+        if let file = urls.first(where: { ["ovpn", "conf"].contains($0.pathExtension.lowercased()) }) {
+            guard product.offersConnections, product.switchable else { return false }
+            sheet = .connect(file)
+            return true
+        }
+        guard editable else { return false }
+        let apps = editor.takesApplications ? urls.compactMap(ExternalApplicationCatalog.dropped) : []
+        let sites = editor.takesTargets ? urls.filter { !$0.isFileURL }.compactMap { $0.host() } : []
+        guard !apps.isEmpty || !sites.isEmpty else { return false }
+        preferences.welcomed = true
+        attempt { if apps.isEmpty { try editor.add(sites.joined(separator: "\n")) } else { try editor.add(apps) } }
+        return true
     }
     private func loadDrafts() async {
-        guard product.offersWireGuard, let saved = try? await product.connections.drafts.update() else { return }
+        guard product.offersConnections, let saved = try? await product.connections.drafts.update() else { return }
         drafts = saved
     }
     private func transfer(importing: Bool) {
@@ -345,16 +375,12 @@ struct SplitHome: View {
             RuleImportSheet(incoming: incoming, mode: product.mode, applicationsRun: true) {
                 try list.insert(incoming.rules, asNew: incoming.name)
             }
-        case .wireGuard:
-            ExternalConnections(detected: "", connections: product.connections, locked: !product.switchable, trial: false, importOnly: true) {
-                preferences.welcomed = true
-                sheet = nil
-            }.padding(24).frame(width: 470, height: 360)
-        case .connections:
-            VStack {
-                ExternalConnections(detected: "使用你原来的 VPN 应用", connections: product.connections, locked: !product.switchable, trial: false) { sheet = nil }
-                HStack { Spacer(); Button("完成") { sheet = nil }.keyboardShortcut(.defaultAction) }
-            }.padding(24).frame(width: 560, height: 480)
+        case .connect(let file):
+            ConnectionImportSheet(connections: product.connections, locked: !product.switchable, dropped: file) { preferences.welcomed = true }
+        case .account(let draft, let connects):
+            ConnectionAccountSheet(connections: product.connections, draft: draft,
+                                   connect: connects ? { product.dismissNotice(); product.press() } : nil)
+        case .connections: ConnectionManager(connections: product.connections, locked: !product.switchable)
         case .help: SplitHelp(product: product)
         case .scope: SplitScope(mode: product.mode)
         }
@@ -362,8 +388,9 @@ struct SplitHome: View {
 }
 
 /// The state in one line, what follows from it, and the switch.
-struct SplitSwitchCard: View {
+struct SplitSwitchCard<Details: View>: View {
     @ObservedObject var product: SplitProduct
+    @ViewBuilder let details: () -> Details
 
     var body: some View {
         let summary = product.summary
@@ -388,6 +415,7 @@ struct SplitSwitchCard: View {
                         .accessibilityLabel(product.managed ? "连接 VPN" : "开启分流").accessibilityValue(summary.title)
                 }
             }.padding(20)
+            details()
         }
     }
     private func color(_ tone: SplitSummary.Tone) -> Color {
@@ -409,7 +437,7 @@ struct SplitPermissionCard: View {
     var body: some View {
         SplitPanel {
             VStack(alignment: .leading, spacing: 12) {
-                if applications { line("网络扩展", service ? "用来识别你选择的应用。" : "用来建立 WireGuard 连接。", split.extensionStatus == .enabled) }
+                if applications { line("网络扩展", service ? "用来识别你选择的应用。" : "用来连接你添加的 VPN。", split.extensionStatus == .enabled) }
                 if applications && service {
                     Text("开启前会试着连接 223.5.5.5，确认能直接上网。对方能看到你的公网 IP。").font(.callout).foregroundStyle(SplitStyle.muted)
                 }
@@ -444,7 +472,7 @@ struct SplitHelp: View {
             SplitHeading(symbol: "questionmark.circle", title: "打不开怎么办？")
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
-                    ForEach(Self.answers(product.mode), id: \.0) { question, answer in
+                    ForEach(Self.answers(product.mode, account: product.connection?.openVPN?.needsAccount == true), id: \.0) { question, answer in
                         VStack(alignment: .leading, spacing: 5) {
                             Text(question).font(.headline)
                             Text(answer).foregroundStyle(SplitStyle.muted).lineSpacing(3).fixedSize(horizontal: false, vertical: true)
@@ -462,10 +490,11 @@ struct SplitHelp: View {
         }.padding(24).frame(width: 500, height: 470)
     }
 
-    static func answers(_ mode: SplitRuleMode) -> [(String, String)] {
+    static func answers(_ mode: SplitRuleMode, account: Bool = false) -> [(String, String)] {
         let off = ("什么都打不开", "先关掉开关。关掉后还是打不开，就和 VPN Splitter 无关，请检查网络和 VPN。")
         guard !mode.managed else {
-            return [("连接后，走 VPN 的打不开", "看一下上方是不是「服务器没有回应」。如果是，请向提供方确认配置仍然有效，或换一个网络再试。"),
+            let password = ("提示账号或密码不对", "在「使用的 VPN」菜单里选「账号和密码…」，重新输入一次。仍然不对时，请向提供方确认。")
+            return (account ? [password] : []) + [("连接后，走 VPN 的打不开", "看一下上方是不是「服务器没有回应」。如果是，请向提供方确认配置仍然有效，或换一个网络再试。"),
                     ("选中的没有走 VPN", mode.listsApplications ? "完全退出这个应用再打开。已经建立的连接不会改变。" : "这里只认 IPv4 地址。网站换了地址，或者走 IPv6 时，不受影响。"), off]
         }
         return [("清单里的应用打不开", "它可能需要 VPN 才能用。先在清单里关掉它，再重新打开应用。关掉后能用，就让它继续走 VPN。"),

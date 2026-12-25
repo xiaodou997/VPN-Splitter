@@ -67,7 +67,7 @@ struct SplitSummary: Equatable {
         }
     }
 
-    static func wireGuard(_ phase: WireGuardConnection.Phase, _ mode: SplitRuleMode, _ counts: SplitCounts,
+    static func managed(_ phase: ManagedConnection.Phase, _ mode: SplitRuleMode, _ counts: SplitCounts,
                           answered: Bool, unanswered: Bool, ready: Bool) -> Self {
         switch phase {
         case .idle:
@@ -86,7 +86,7 @@ struct SplitSummary: Equatable {
                              tone: .attention, press: .turnOff)
             }
             return .init(title: answered ? "已连接" : "等服务器回应", detail: mode.consequence, tone: answered ? .on : .busy, press: .turnOff)
-        case .waiting: return .init(title: "网络中断", detail: "网络恢复后自动继续，不用再点。", tone: .busy, press: .turnOff)
+        case .waiting: return .init(title: "正在重新连接", detail: "网络或服务器恢复后自动继续，不用再点。", tone: .busy, press: .turnOff)
         case .stopping: return .init(title: "正在断开", detail: "正在恢复直接连接。", tone: .busy)
         }
     }

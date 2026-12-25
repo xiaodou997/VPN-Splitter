@@ -97,13 +97,13 @@ final class SplitSwitch: ObservableObject {
 
     convenience init(split: ApplicationSplit, sites: SiteSplit, profiles: ExternalProfilesModel) {
         let events = ExternalNetworkEvents()
-        var observer: AnyCancellable?
+        var observers: Set<AnyCancellable> = []
         self.init(split: split, sites: sites, workspace: { try await profiles.confirmedWorkspace() }, watch: { changed in
-            observer = nil
+            observers.removeAll()
             guard let changed else { events.stop(); return }
-            observer = NotificationCenter.default.publisher(for: .splitNetworkChanged).sink { _ in
+            NotificationCenter.default.publisher(for: .splitNetworkChanged).sink { _ in
                 Task { @MainActor in changed() }
-            }
+            }.store(in: &observers)
             events.subscribe()
         })
         profiles.onSaved = { [weak self] in self?.listSaved() }

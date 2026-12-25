@@ -16,7 +16,7 @@ final class SplitProduct: ObservableObject {
     let split: ApplicationSplit
     let sites: SiteSplit
     let power: SplitSwitch
-    let wireGuard: WireGuardConnection
+    let tunnel: ManagedConnection
     let connections: ConnectionSelection
     /// The lists of an existing VPN.
     let external: ExternalProfilesModel
@@ -24,59 +24,59 @@ final class SplitProduct: ObservableObject {
     private var subscriptions: [AnyCancellable] = []
     private var quitting = false
 
-    init(split: ApplicationSplit, sites: SiteSplit, power: SplitSwitch, wireGuard: WireGuardConnection,
+    init(split: ApplicationSplit, sites: SiteSplit, power: SplitSwitch, tunnel: ManagedConnection,
          connections: ConnectionSelection, external: ExternalProfilesModel) {
         self.split = split; self.sites = sites; self.power = power
-        self.wireGuard = wireGuard; self.connections = connections; self.external = external
-        for changes in [split.objectWillChange, sites.objectWillChange, power.objectWillChange, wireGuard.objectWillChange,
+        self.tunnel = tunnel; self.connections = connections; self.external = external
+        for changes in [split.objectWillChange, sites.objectWillChange, power.objectWillChange, tunnel.objectWillChange,
                         connections.objectWillChange, external.objectWillChange] {
             subscriptions.append(changes.sink { [weak self] _ in self?.objectWillChange.send() })
         }
     }
     convenience init() {
         let split = ApplicationSplit(), sites = SiteSplit(routes: split.routes), external = ExternalProfilesModel()
-        let files = WireGuardConnection.files()
+        let files = ManagedConnection.files()
         self.init(split: split, sites: sites, power: SplitSwitch(split: split, sites: sites, profiles: external),
-                  wireGuard: WireGuardConnection(split: split, files: files), connections: ConnectionSelection(files: files),
+                  tunnel: ManagedConnection(split: split, files: files), connections: ConnectionSelection(files: files),
                   external: external)
     }
 
-    /// Without the engine a saved WireGuard choice stays on disk and is not offered.
-    var offersWireGuard: Bool { wireGuard.enabled }
-    var managed: Bool { offersWireGuard && connections.managed }
+    /// Without the engines a saved connection stays on disk and is not offered.
+    var offersConnections: Bool { tunnel.enabled }
+    var managed: Bool { offersConnections && connections.managed }
     var connection: ProfileDraft? { managed ? connections.selected?.draft : nil }
     var list: ExternalProfilesModel { managed ? connections.selected?.rules ?? external : external }
     var mode: SplitRuleMode { managed ? connections.selected?.mode ?? .external : .external }
-    var editor: RuleListEditor { .init(profiles: list, metadata: connection?.wireGuard) }
+    var editor: RuleListEditor { .init(profiles: list, metadata: connection.flatMap(ManagedConnectionMetadata.init)) }
     var rules: [ExternalSavedRule] { list.editor.draft?.rules ?? [] }
     /// Any of the two ways is on, or on its way there or back.
-    var active: Bool { power.state != .off || wireGuard.locked }
+    var active: Bool { power.state != .off || tunnel.locked }
 
     private var listReady: Bool { list.editor.loaded && !list.editor.mustReload && !list.hasUnsavedChanges }
     /// A list of an existing VPN can change while it is used; the switch then takes it over.
     var editable: Bool {
-        !list.busy && listReady && !connections.busy && !wireGuard.locked && power.state != .recovery && power.state != .closing
+        !list.busy && listReady && !connections.busy && !tunnel.locked && power.state != .recovery && power.state != .closing
     }
     var switchable: Bool { !active && !list.busy && listReady && !connections.locked }
 
     var summary: SplitSummary {
         let counts = SplitCounts(list.editor.draft)
-        guard managed else { return .external(power.state, counts, ready: listReady && !wireGuard.locked) }
+        guard managed else { return .external(power.state, counts, ready: listReady && !tunnel.locked) }
         // Whatever the other way left has to be cleaned up first.
         if power.state != .off { return .external(power.state, counts) }
-        return .wireGuard(wireGuard.phase, mode, counts, answered: wireGuard.answered, unanswered: wireGuard.unanswered,
+        return .managed(tunnel.phase, mode, counts, answered: tunnel.answered, unanswered: tunnel.unanswered,
                           ready: connections.canReview)
     }
     func press() {
         switch summary.press {
         case .none: return
-        case .turnOn: if managed { wireGuard.connect(connections) } else { power.turnOn() }
-        case .turnOff: if power.state != .off { power.turnOff() } else { wireGuard.stop() }
+        case .turnOn: if managed { tunnel.connect(connections) } else { power.turnOn() }
+        case .turnOff: if power.state != .off { power.turnOff() } else { tunnel.stop() }
         }
     }
 
     func status(_ rule: ExternalSavedRule) -> RuleRowStatus {
-        guard !managed else { return .wireGuard(rule, mode, connected: wireGuard.phase == .connected) }
+        guard !managed else { return .managed(rule, mode, connected: tunnel.phase == .connected) }
         var live = RuleRowStatus.Live(state: power.state)
         if rule.kind == .application {
             let rows = split.components[rule.id] ?? []
@@ -92,7 +92,7 @@ final class SplitProduct: ObservableObject {
     }
 
     struct Notice: Equatable {
-        enum Action { case permissions, advanced, file }
+        enum Action { case permissions, advanced, file, account }
         let text: String
         var warning = true
         var action: Action?
@@ -104,11 +104,11 @@ final class SplitProduct: ObservableObject {
             let action: Notice.Action? = switch problem.remedy { case .permissions: .permissions; case .advanced: .advanced; case nil: nil }
             return .init(text: problem.text, action: action)
         }
-        if managed, let feedback = wireGuard.feedback {
-            return .init(text: feedback, warning: wireGuard.failed, action: wireGuard.needsFile ? .file : nil)
+        if managed, let feedback = tunnel.feedback {
+            return .init(text: feedback, warning: tunnel.failed, action: tunnel.needs.map { $0 == .file ? .file : .account })
         }
         if power.state == .recovery, let feedback = sites.phase == .recovery ? sites.feedback : split.feedback { return .init(text: feedback) }
-        if managed || offersWireGuard, let notice = connections.notice { return .init(text: notice, warning: connections.warning) }
+        if managed || offersConnections, let notice = connections.notice { return .init(text: notice, warning: connections.warning) }
         if sites.phase == .running, sites.choice.omitted > 0 {
             return .init(text: "网站的地址太多，有 \(sites.choice.omitted) 个没有加入，访问到它们时仍走 VPN。")
         }
@@ -116,7 +116,7 @@ final class SplitProduct: ObservableObject {
     }
     func dismissNotice() {
         list.forgetFailure()
-        power.dismiss(); wireGuard.dismiss(); connections.dismissNotice()
+        power.dismiss(); tunnel.dismiss(); connections.dismissNotice()
     }
 
     /// First use: nothing saved, nothing chosen.
@@ -126,11 +126,11 @@ final class SplitProduct: ObservableObject {
     func mayQuit(ask: () -> Bool, go: @escaping () -> Void) -> Bool {
         if quitting { return power.state != .closing }
         guard list.confirmDiscard() else { return false }
-        let on = power.state != .off && power.state != .recovery || wireGuard.locked
+        let on = power.state != .off && power.state != .recovery || tunnel.locked
         guard !on || ask() else { return false }
         quitting = true
         if power.turnOff(then: go) { return false }
-        return !wireGuard.stop(beforeQuitting: go)
+        return !tunnel.stop(beforeQuitting: go)
     }
 }
 #endif

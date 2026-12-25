@@ -44,7 +44,33 @@ public final class NEPacketTunnelNetworkSettings {
     public init(tunnelRemoteAddress: String) { self.tunnelRemoteAddress = tunnelRemoteAddress }
 }
 public enum NETunnelProviderRoutingMethod: Int, Sendable { case destinationIP = 1, sourceApplication }
+/// Both ends of the tunnel in memory: what the Mac sends, and what came for it.
+public final class NEPacketTunnelFlow: @unchecked Sendable {
+    public typealias Reader = @Sendable ([Data], [NSNumber]) -> Void
+    private let lock = NSLock()
+    private var reader: Reader?, waiting: [Data] = [], arrived: [Data] = []
+    fileprivate init() {}
+    public func readPackets(completionHandler: @escaping Reader) {
+        lock.lock(); precondition(reader == nil); reader = completionHandler; lock.unlock()
+        send([])
+    }
+    public func writePackets(_ packets: [Data], withProtocols protocols: [NSNumber]) -> Bool {
+        precondition(protocols.count == packets.count && protocols.allSatisfy { $0.int32Value == AF_INET })
+        lock.lock(); arrived += packets; lock.unlock()
+        return true
+    }
+    /// Like the system: what is sent before the extension asks for it waits.
+    public func send(_ packets: [Data]) {
+        lock.lock(); waiting += packets
+        guard !waiting.isEmpty, let reply = reader else { lock.unlock(); return }
+        let batch = waiting; waiting = []; reader = nil; lock.unlock()
+        reply(batch, batch.map { _ in NSNumber(value: AF_INET) })
+    }
+    public var received: [Data] { lock.lock(); defer { lock.unlock() }; return arrived }
+    public var pendingRead: Bool { lock.lock(); defer { lock.unlock() }; return reader != nil }
+}
 public final class NEPacketTunnelProvider: @unchecked Sendable {
+    public let packetFlow = NEPacketTunnelFlow()
     public var routingMethod = NETunnelProviderRoutingMethod.destinationIP
     public var reasserting = false { didSet { Trace.shared.record("reasserting=\(reasserting)") } }
     public init() {}

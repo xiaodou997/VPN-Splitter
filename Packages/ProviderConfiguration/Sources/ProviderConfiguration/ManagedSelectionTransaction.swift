@@ -69,7 +69,8 @@ final class ManagedSelectionTransaction {
     }
 
     @discardableResult
-    func save(_ material: ManagedCredentialMaterial, binding: (draft: UUID, revision: UUID)? = nil) async throws -> ManagedCredentialHandle {
+    func save(_ material: ManagedCredentialMaterial, binding: (draft: UUID, revision: UUID)? = nil,
+              kind: ManagedProtocol = .wireGuard) async throws -> ManagedCredentialHandle {
         guard !busy else { throw ManagedTransferError.busy }
         guard loaded, !publicationUnconfirmed else { throw ManagedTransferError.selectionMissing }
         busy = true; defer { busy = false }
@@ -84,7 +85,7 @@ final class ManagedSelectionTransaction {
             guard (previous?.profile.generation ?? 0) < UInt64.max else { throw ManagedTransferError.capacity }
             let profile = try ManagedProfileDescriptor(
                 profileID: binding?.draft ?? previous?.profile.profileID ?? UUID(), credentialID: UUID(),
-                policyRevision: binding?.revision ?? UUID(), generation: (previous?.profile.generation ?? 0) + 1)
+                policyRevision: binding?.revision ?? UUID(), generation: (previous?.profile.generation ?? 0) + 1, kind: kind)
             let candidate = try await vault.prepare(profile: profile, material: material)
             prepared = candidate
             try check(mark)
@@ -113,6 +114,12 @@ final class ManagedSelectionTransaction {
             }
             throw sanitized(error)
         }
+    }
+
+    /// Whether the selected record was made from exactly these bytes.
+    func holds(_ configuration: Data) async -> Bool {
+        guard loaded, let selected, let material = try? await vault.load(selected) else { return false }
+        return material.withContents { value, _ in value == configuration }
     }
 
     func authorizeDelivery() async throws -> ManagedDeliveryAuthorization {

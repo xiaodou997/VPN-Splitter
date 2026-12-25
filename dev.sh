@@ -7,7 +7,7 @@ MODE=${1:-doctor}
 if [[ $# -gt 0 ]]; then shift; fi
 usage() {
     cat <<'TEXT'
-用法：/bin/bash dev.sh [doctor [app|engine]|run|test|engine [--fetch]|engine-flow [--fetch]|engine-test|provider-test|packet-flow-test|provider-build [--fetch] [--sign] [--unified [--route-trial]]|provider-runtime-test|external-run|external-build|external-test|external-executor-build|external-execution-test|external-helper-build [--identity NAME --team-id TEAM] [--route-trial [--sustained]]|external-helper-test|external-flow-signing-preflight [--team-id TEAM]|external-flow-build [--applications [--wireguard [--fetch]]] [--sign --identity NAME --team-id TEAM --app-profile NAME --extension-profile NAME]|external-flow-test]
+用法：/bin/bash dev.sh [doctor [app|engine]|run|test|engine [--fetch]|engine-flow [--fetch]|engine-test|provider-test|packet-flow-test|provider-build [--fetch] [--sign] [--unified [--route-trial]]|provider-runtime-test|external-run|external-build|external-test|external-executor-build|external-execution-test|external-helper-build [--identity NAME --team-id TEAM] [--route-trial [--sustained]]|external-helper-test|external-flow-signing-preflight [--team-id TEAM]|external-flow-build [--applications [--wireguard [--openvpn] [--fetch]]] [--sign --identity NAME --team-id TEAM --app-profile NAME --extension-profile NAME]|external-flow-test|openvpn-engine-build [--fetch]|openvpn-test]
   doctor          只读检查，一次列出全部环境问题；默认检查界面开发环境
   doctor engine   检查原生引擎构建环境，包括 Go；不下载、不构建
   run             构建并打开 LocalDev；不需要 Go，不连接 VPN
@@ -28,8 +28,10 @@ usage() {
   external-helper-build 构建独立控制 App/受限 Helper；默认不可授权、不安装、不运行；签名/试写显式选择
   external-helper-test 会话、身份合同、客户端/界面与构建离线回归，不注册服务或修改网络
   external-flow-signing-preflight 只读列出 Developer ID identity 与匹配 Flow Probe 的 provisioning profile 候选
-  external-flow-build 加 --applications 构建 VPN Splitter、网络扩展与内嵌路由服务；再加 --wireguard 编入 WireGuard 连接（需要 Go，首次用 --fetch 下载固定依赖）；默认 unsigned；--sign 显式 Developer ID 签名；永不安装/激活
+  external-flow-build 加 --applications 构建 VPN Splitter、网络扩展与内嵌路由服务；再加 --wireguard 编入 WireGuard 连接（需要 Go），再加 --openvpn 编入 OpenVPN 连接；首次用 --fetch 下载固定依赖；默认 unsigned；--sign 显式 Developer ID 签名；永不安装/激活
   external-flow-test 规则 first-match、wire、签名合同离线回归；不激活 Network Extension
+  openvpn-engine-build 编译固定版本的 OpenVPN 核心与本机测试服务端；首次用 --fetch 下载；不安装
+  openvpn-test    OpenVPN 离线合同、扩展会话与真实协议回归；只用本机 127.0.0.1，不修改网络
 不需要历史补丁或 ZIP；本入口不执行 git pull 或安装任何软件。
 TEXT
 }
@@ -137,6 +139,16 @@ case "$MODE" in
         [[ $# == 0 ]] || { usage >&2; exit 2; }
         require_python
         exec /bin/bash "$ROOT/tools/external/flow-test.sh"
+        ;;
+    openvpn-engine-build)
+        [[ $# == 0 || ( $# == 1 && $1 == --fetch ) ]] || { usage >&2; exit 2; }
+        require_python
+        exec python3 "$ROOT/tools/openvpn/engine.py" --tests "$@"
+        ;;
+    openvpn-test)
+        [[ $# == 0 ]] || { usage >&2; exit 2; }
+        require_python
+        exec python3 "$ROOT/tests/openvpn/parallel.py"
         ;;
     help|-h|--help) usage ;;
     *) usage >&2; exit 2 ;;

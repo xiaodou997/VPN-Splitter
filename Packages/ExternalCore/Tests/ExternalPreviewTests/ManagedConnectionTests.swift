@@ -7,7 +7,7 @@ import ExternalCore
 @testable import ProviderConfiguration
 @testable import ExternalPreview
 
-private final class Items: ManagedConfigurationFileBackend, @unchecked Sendable {
+final class SavedItems: ManagedConfigurationFileBackend, @unchecked Sendable {
     var items: [String: Data] = [:]
     func value(account: String) throws -> Data? { items[account] }
     func store(account: String, value: Data) throws { items[account] = value }
@@ -15,7 +15,7 @@ private final class Items: ManagedConfigurationFileBackend, @unchecked Sendable 
 }
 
 @MainActor
-private final class Port: WireGuardPort {
+final class ConnectionPort: ManagedConnectionPort {
     var selectedProfile: ManagedProfileDescriptor?
     var state = ManagedTunnelState.idle
     var changed: (@MainActor () -> Void)?
@@ -40,11 +40,12 @@ private final class Port: WireGuardPort {
     func refresh() async throws { if let refreshError { throw refreshError } }
     func save(configuration: Data, policyArchive: Data, binding: ManagedDraftBinding?) async throws {
         let binding = try XCTUnwrap(binding)
-        try binding.check(ManagedWireGuardInput.prepare(configuration: configuration, policyArchive: policyArchive))
+        try binding.check(CheckedManagedInput.prepare(binding.kind, configuration: configuration, policyArchive: policyArchive))
         saves += 1; saved = configuration; applications = selected
         selectedProfile = try ManagedProfileDescriptor(profileID: binding.draft, credentialID: UUID(),
-            policyRevision: binding.revision, generation: UInt64(saves))
+            policyRevision: binding.revision, generation: UInt64(saves), kind: binding.kind)
     }
+    func holds(_ configuration: Data) async -> Bool { saved == configuration }
     func deliver(_ purpose: ManagedDeliveryPurpose, binding: ManagedDraftBinding,
                  revalidate: @escaping @MainActor () async throws -> Void) async throws -> UUID {
         XCTAssertEqual(purpose, .run); XCTAssertTrue(binding.matches(selectedProfile))
@@ -61,13 +62,13 @@ private final class Port: WireGuardPort {
 }
 
 @MainActor
-final class WireGuardConnectionTests: XCTestCase {
+final class ManagedConnectionTests: XCTestCase {
     private var root: URL!
     private var suite = ""
     private var source: ConnectionSelection!
     private var draft: ProfileDraft!
-    private let items = Items()
-    private let port = Port()
+    private let items = SavedItems(), own = SavedItems()
+    private let port = ConnectionPort()
     private var otherVPN = false
     private var extensionAsks = false
     private var extensionError: (any Error)?
@@ -92,13 +93,13 @@ final class WireGuardConnectionTests: XCTestCase {
         XCTFail("timed out: \(what)")
         throw ManagedTransferError.expired
     }
-    private func prepare(keepingFile: Bool = true) async throws -> WireGuardConnection {
+    private func prepare(keepingFile: Bool = true) async throws -> ManagedConnection {
         // WorkspaceLease deliberately rejects symlink ancestors such as /var.
         root = FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent(".vpn-splitter-test-" + UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         suite = UUID().uuidString
-        let files = ManagedConfigurationFiles(backend: items)
+        let files = ManagedConfigurationFiles(backend: items, own: own)
         defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         source = ConnectionSelection(drafts: ConnectionDrafts(directory: root), files: files, defaults: defaults)
         draft = ProfileDraft(name: "Synthetic")
@@ -108,8 +109,8 @@ final class WireGuardConnectionTests: XCTestCase {
         try await addRule("10.20.1.8")
         return open()
     }
-    private func open() -> WireGuardConnection {
-        WireGuardConnection(enabled: true, files: source.files, openPort: { self.port }, otherVPN: { self.otherVPN }, allowExtension: { asking in
+    private func open() -> ManagedConnection {
+        ManagedConnection(enabled: true, files: source.files, openPort: { self.port }, otherVPN: { self.otherVPN }, allowExtension: { asking in
             if self.extensionAsks { asking() }
             if let error = self.extensionError { throw error }
             if self.extensionAsks { try await Task.sleep(for: .milliseconds(100)) }
@@ -143,7 +144,7 @@ final class WireGuardConnectionTests: XCTestCase {
         try await wait { link.answered }
         XCTAssertEqual(link.status, "已连接")
         // A lost network is not an end, and coming back needs nothing from the user.
-        port.become(.waiting); XCTAssertTrue(link.running); XCTAssertEqual(link.status, "网络中断，恢复后自动继续")
+        port.become(.waiting); XCTAssertTrue(link.running); XCTAssertEqual(link.status, "正在重新连接")
         port.become(.connected); XCTAssertEqual(link.status, "已连接")
         link.stop(); link.stop()
         XCTAssertEqual(port.cancels, 1); XCTAssertEqual(link.phase, .stopping)
@@ -165,26 +166,26 @@ final class WireGuardConnectionTests: XCTestCase {
         let link = try await prepare(); defer { clean() }
         otherVPN = true
         link.connect(source); try await wait { !link.locked }
-        XCTAssertEqual(link.feedback, WireGuardConnection.Failure.otherVPN.message)
+        XCTAssertEqual(link.feedback, ManagedConnection.Failure.otherVPN.message)
         XCTAssertEqual(port.saves, 0)
         // It appears at the last moment.
         otherVPN = false; port.beforeCommit = { self.otherVPN = true }
         link.connect(source); try await wait { !link.locked }
-        XCTAssertEqual(link.feedback, WireGuardConnection.Failure.otherVPN.message)
+        XCTAssertEqual(link.feedback, ManagedConnection.Failure.otherVPN.message)
         XCTAssertEqual(port.deliveries, 0)
     }
 
     func testAnOlderConnectionAsksForItsFileOnceAndRefusesAnother() async throws {
         let link = try await prepare(keepingFile: false); defer { clean() }
         link.connect(source); try await wait { !link.locked }
-        XCTAssertTrue(link.needsFile); XCTAssertEqual(port.saves, 0)
+        XCTAssertEqual(link.needs, .file); XCTAssertEqual(port.saves, 0)
         let wrong = root.appendingPathComponent("wrong.conf"), right = root.appendingPathComponent("right.conf")
         try Data(config.replacingOccurrences(of: "10.250.0.2", with: "10.250.0.3").utf8).write(to: wrong)
         try Data(config.utf8).write(to: right)
         link.supply(wrong, source); try await wait { !link.locked }
-        XCTAssertEqual(link.feedback, WireGuardConnection.Failure.differentFile.message); XCTAssertTrue(items.items.isEmpty)
+        XCTAssertEqual(link.feedback, ManagedConnection.Failure.differentFile.message); XCTAssertTrue(items.items.isEmpty)
         link.supply(right, source); try await wait { link.phase == .connecting }
-        XCTAssertEqual(items.items[draft.id.uuidString], Data(config.utf8)); XCTAssertFalse(link.needsFile)
+        XCTAssertEqual(items.items[draft.id.uuidString], Data(config.utf8)); XCTAssertNil(link.needs)
     }
 
     func testReasonsReachTheUserAndAFailedStartWritesTheCopyAgain() async throws {
@@ -192,7 +193,7 @@ final class WireGuardConnectionTests: XCTestCase {
         port.reason = .serverName
         link.connect(source); try await wait { link.phase == .connecting }
         port.become(.idle); try await wait { link.feedback != nil }
-        XCTAssertEqual(link.feedback, WireGuardConnection.message(.serverName)); XCTAssertTrue(link.failed)
+        XCTAssertEqual(link.feedback, ManagedConnection.message(.serverName)); XCTAssertTrue(link.failed)
         port.reason = nil
         link.connect(source); XCTAssertNil(link.feedback); try await wait { link.phase == .connecting }
         XCTAssertEqual(port.saves, 2)
@@ -204,7 +205,7 @@ final class WireGuardConnectionTests: XCTestCase {
         XCTAssertTrue(link.failed)
         port.deliveryError = nil; port.refreshError = .selectionChanged
         link.connect(source); try await wait { !link.locked }
-        XCTAssertEqual(link.feedback, WireGuardConnection.Failure.foreign.message)
+        XCTAssertEqual(link.feedback, ManagedConnection.Failure.foreign.message)
         extensionError = ApplicationSplitFailure.restart
         link.connect(source); try await wait { !link.locked }
         XCTAssertEqual(link.feedback, ApplicationSplitFailure.restart.message)
@@ -239,6 +240,76 @@ final class WireGuardConnectionTests: XCTestCase {
         XCTAssertEqual(source.selected?.rules.editor.draft?.enabledRules.map(\.target), ["10.20.1.8/32"])
         link.connect(source); try await wait { link.phase == .connecting }
         XCTAssertEqual(port.saves, 3)
+    }
+
+    /// An OpenVPN file with an account, from the import to a refused and a corrected password.
+    func testAnOpenVPNConnectionKeepsItsAccountInTheOwnFolderAndAsksAgain() async throws {
+        let link = try await prepare(); defer { clean() }
+        let file = root.appendingPathComponent("Office.ovpn"), authority = root.appendingPathComponent("ca.crt")
+        try Data("client\nremote vpn.example.com 1194\nauth-user-pass\nca keys/ca.crt\nup /bin/true\nredirect-gateway def1\n".utf8).write(to: file)
+        try Data("-----BEGIN CERTIFICATE-----\nU1lOVEhFVElD\n-----END CERTIFICATE-----\n".utf8).write(to: authority)
+        var item = try ConnectionImport.read(file)
+        XCTAssertEqual(item.kind, .openVPN); XCTAssertEqual(item.name, "Office"); XCTAssertEqual(item.missing, ["ca.crt"])
+        XCTAssertThrowsError(try item.connection(named: "x", username: "", password: "", keyPassword: ""))
+        item = try item.adding([file]); XCTAssertEqual(item.missing, ["ca.crt"]) // Not the file that was asked for.
+        item = try item.adding([authority]); XCTAssertEqual(item.missing, [])
+        XCTAssertEqual(item.modes, [.wireGuardApplications, .wireGuardBypass, .wireGuard]); XCTAssertEqual(item.notes.count, 2)
+        let account = ConnectionAccount(username: "tester")
+        XCTAssertFalse(account.complete(item.openVPN?.profile?.metadata))
+        let (saved, bytes) = try item.connection(named: "Office", username: "tester", password: "first", keyPassword: "")
+        _ = try await source.add(saved, file: bytes, mode: .wireGuardBypass)
+        try await wait { !self.source.locked && self.source.canReview }
+        XCTAssertEqual(Array(own.items.keys), [saved.id.uuidString]); XCTAssertEqual(Array(items.items.keys), [draft.id.uuidString])
+        for name in try FileManager.default.contentsOfDirectory(atPath: root.path) where name.hasSuffix(".json") {
+            XCTAssertFalse(try String(contentsOf: root.appendingPathComponent(name), encoding: .utf8).contains("first"))
+        }
+
+        link.connect(source); try await wait { link.phase == .connecting }
+        XCTAssertEqual(port.saved, bytes); XCTAssertEqual(port.selectedProfile?.kind, .openVPN)
+        port.reason = .credentials
+        port.become(.idle); try await wait { link.feedback != nil }
+        XCTAssertEqual(link.needs, .account); XCTAssertEqual(link.feedback, ManagedConnection.message(.credentials))
+        port.reason = nil
+        let old = try await source.openVPNFile(saved.id)
+        XCTAssertEqual(old.username, "tester")
+        try await source.save(.init(profile: old.profile, username: "tester", password: "second", keyPassword: ""), for: saved.id)
+        link.connect(source); try await wait { link.phase == .connecting }
+        XCTAssertNil(link.needs); XCTAssertEqual(try ManagedOpenVPNFile(XCTUnwrap(port.saved)).password, "second")
+        port.become(.connected); link.stop(); port.become(.idle)
+        // Only a changed file is delivered again.
+        let saves = port.saves
+        link.connect(source); try await wait { link.phase == .connecting }
+        XCTAssertEqual(port.saves, saves)
+        port.become(.connected); link.stop(); port.become(.idle)
+        try await source.save(.init(profile: old.profile, username: "tester", password: "third", keyPassword: ""), for: saved.id)
+        link.connect(source); try await wait { link.phase == .connecting }
+        XCTAssertEqual(port.saves, saves + 1)
+        port.become(.connected); link.stop(); port.become(.idle)
+
+        own.items = [:]
+        link.connect(source); try await wait { !link.locked }
+        XCTAssertEqual(link.feedback, ManagedConnection.Failure.lost.message); XCTAssertNil(link.needs)
+        try await source.save(.init(profile: old.profile, username: "tester", password: "", keyPassword: ""), for: saved.id)
+        link.connect(source); try await wait { !link.locked }
+        XCTAssertEqual(link.needs, .account)
+        _ = try await source.remove(saved.id)
+        XCTAssertTrue(own.items.isEmpty); XCTAssertEqual(items.items.count, 1)
+    }
+
+    func testAFileThatOnlyReachesSomeAddressesOffersOnlyThatChoice() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("import-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let url = folder.appendingPathComponent("Office.conf")
+        try Data(config.utf8).write(to: url)
+        var item = try ConnectionImport.read(url)
+        XCTAssertEqual(item.kind, .wireGuard); XCTAssertEqual(item.modes.count, 3)
+        XCTAssertTrue(ConnectionAccount().complete(item.openVPN?.profile?.metadata))
+        try Data(config.replacingOccurrences(of: "0.0.0.0/0, ::/0", with: "10.20.0.0/16").utf8).write(to: url)
+        item = try ConnectionImport.read(url)
+        XCTAssertEqual(item.modes, [.wireGuard])
+        try Data("hello".utf8).write(to: url)
+        XCTAssertThrowsError(try ConnectionImport.read(url)) { XCTAssertFalse(ConnectionImport.message($0).isEmpty) }
     }
 
     private func chooseApplications(_ names: String...) async throws {
@@ -294,7 +365,7 @@ final class WireGuardConnectionTests: XCTestCase {
         XCTAssertTrue(link.stop { left += 1 }); XCTAssertEqual(left, 0)
         port.releaseError = .publicationUnconfirmed
         port.become(.idle); try await wait { left == 1 }
-        XCTAssertEqual(link.feedback, WireGuardConnection.Failure.held.message)
+        XCTAssertEqual(link.feedback, ManagedConnection.Failure.held.message)
         XCTAssertFalse(link.stop { left += 1 }) // The app may leave now, and tries again next time.
         port.releaseError = nil; link = open()
         try await wait { !link.locked }
@@ -312,7 +383,7 @@ final class WireGuardConnectionTests: XCTestCase {
             port.become(.connected)
             XCTAssertEqual(link.phase, .stopping)
             port.become(.idle); try await wait { !link.locked }
-            XCTAssertEqual(link.feedback, WireGuardConnection.Failure.everyone.message); XCTAssertTrue(link.failed)
+            XCTAssertEqual(link.feedback, ManagedConnection.Failure.everyone.message); XCTAssertTrue(link.failed)
             network = own
         }
         XCTAssertEqual(port.cancels, 2); XCTAssertEqual(port.releases, 2)
@@ -326,7 +397,7 @@ final class WireGuardConnectionTests: XCTestCase {
         let link = try await prepare(); defer { clean() }
         try await chooseApplications("Unsigned")
         link.connect(source); try await wait { !link.locked }
-        XCTAssertEqual(link.feedback, WireGuardConnection.Failure.applications.message)
+        XCTAssertEqual(link.feedback, ManagedConnection.Failure.applications.message)
         XCTAssertEqual(port.saves, 0); XCTAssertEqual(port.releases, 0)
     }
 

@@ -20,9 +20,9 @@ import ExternalCore
         let power = SplitSwitch(split: split, sites: sites, pace: pace, workspace: { try await profiles.confirmedWorkspace() }, watch: { _ in })
         profiles.onSaved = { [weak power] in power?.listSaved() }
         struct Closed: Error {}
-        let tunnel = WireGuardConnection(enabled: false, files: nil, openPort: { throw Closed() }, otherVPN: { false },
+        let tunnel = ManagedConnection(enabled: false, files: nil, openPort: { throw Closed() }, otherVPN: { false },
                                          allowExtension: { _ in }, defaults: base.defaults)
-        product = SplitProduct(split: split, sites: sites, power: power, wireGuard: tunnel,
+        product = SplitProduct(split: split, sites: sites, power: power, tunnel: tunnel,
             connections: ConnectionSelection(drafts: ConnectionDrafts(directory: root.appendingPathComponent("drafts")), defaults: base.defaults),
             external: profiles)
     }
@@ -118,15 +118,15 @@ final class SplitProductTests: XCTestCase {
             XCTAssertEqual(summary.press, press); XCTAssertEqual(summary.recovers, state == .recovery)
         }
         XCTAssertEqual(SplitSummary.external(.off, some, ready: false).press, .none)
-        for phase in [WireGuardConnection.Phase.idle, .preparing, .authorizing, .connecting, .connected, .waiting, .stopping] {
+        for phase in [ManagedConnection.Phase.idle, .preparing, .authorizing, .connecting, .connected, .waiting, .stopping] {
             for mode in SplitRuleMode.connection {
-                let summary = SplitSummary.wireGuard(phase, mode, some, answered: true, unanswered: false, ready: true)
+                let summary = SplitSummary.managed(phase, mode, some, answered: true, unanswered: false, ready: true)
                 XCTAssertEqual(summary.press, phase == .idle ? .turnOn : phase == .stopping ? .none : .turnOff)
                 XCTAssertFalse(summary.title.isEmpty || summary.detail.isEmpty)
             }
         }
-        XCTAssertEqual(SplitSummary.wireGuard(.connected, .wireGuard, some, answered: false, unanswered: true, ready: true).tone, .attention)
-        XCTAssertEqual(SplitSummary.wireGuard(.idle, .wireGuardApplications, .init(), answered: false, unanswered: false, ready: false).title,
+        XCTAssertEqual(SplitSummary.managed(.connected, .wireGuard, some, answered: false, unanswered: true, ready: true).tone, .attention)
+        XCTAssertEqual(SplitSummary.managed(.idle, .wireGuardApplications, .init(), answered: false, unanswered: false, ready: false).title,
                        "先添加要走 VPN 的应用")
     }
 
@@ -141,8 +141,8 @@ final class SplitProductTests: XCTestCase {
         XCTAssertTrue(RuleRowStatus.external(app, Live(state: .on, running: true, followsVPN: true)).text.contains("原 VPN"))
         XCTAssertEqual(RuleRowStatus.external(name, Live(state: .on, running: true, addresses: 0)).tone, .attention)
         XCTAssertEqual(RuleRowStatus.external(word, Live()).tone, .attention)
-        XCTAssertEqual(RuleRowStatus.wireGuard(app, .wireGuard, connected: true).tone, .quiet) // A list of addresses.
-        XCTAssertEqual(RuleRowStatus.wireGuard(app, .wireGuardApplications, connected: true), .init(text: "走 VPN", tone: .good))
+        XCTAssertEqual(RuleRowStatus.managed(app, .wireGuard, connected: true).tone, .quiet) // A list of addresses.
+        XCTAssertEqual(RuleRowStatus.managed(app, .wireGuardApplications, connected: true), .init(text: "走 VPN", tone: .good))
         XCTAssertFalse(SplitHelp.answers(.external).isEmpty)
     }
 }

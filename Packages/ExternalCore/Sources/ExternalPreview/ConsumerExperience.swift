@@ -41,12 +41,12 @@ final class ConsumerPreferences: ObservableObject {
         remind = store.object(forKey: "splitQuitReminder") as? Bool ?? true
     }
 
-    func confirmQuit(wireGuard: Bool, endsConnection: Bool = false, endsSplit: Bool = false) -> Bool {
+    func confirmQuit(connection: Bool, endsConnection: Bool = false, endsSplit: Bool = false) -> Bool {
         guard remind else { return true }
         let alert = NSAlert()
-        alert.messageText = endsConnection ? "退出并断开 VPN？" : endsSplit ? "退出并关闭分流？" : wireGuard ? "先停止 VPN 连接？" : "退出 VPN Splitter？"
-        alert.informativeText = endsConnection ? "WireGuard 连接会一起断开，网络恢复为直接连接。" : endsSplit ? "清单里的应用和网站会重新走原来的 VPN。" : wireGuard ? "我们将请求断开连接。请检查网络恢复结果后再退出。" : "原 VPN 仍由原应用管理。"
-        alert.addButton(withTitle: endsConnection ? "退出" : wireGuard ? "停止连接" : "退出")
+        alert.messageText = endsConnection ? "退出并断开 VPN？" : endsSplit ? "退出并关闭分流？" : connection ? "先停止 VPN 连接？" : "退出 VPN Splitter？"
+        alert.informativeText = endsConnection ? "VPN 会一起断开，网络恢复为直接连接。" : endsSplit ? "清单里的应用和网站会重新走原来的 VPN。" : connection ? "我们将请求断开连接。请检查网络恢复结果后再退出。" : "原 VPN 仍由原应用管理。"
+        alert.addButton(withTitle: endsConnection ? "退出" : connection ? "停止连接" : "退出")
         alert.addButton(withTitle: "取消")
         return alert.runModal() == .alertFirstButtonReturn
     }
@@ -77,7 +77,7 @@ struct ConsumerWelcome: View {
                         .font(.system(size: 15)).foregroundStyle(SplitStyle.muted).padding(.bottom, 16)
                     choice("我在用其他 VPN 应用", ApplicationSplit.available ? "用原来的 VPN 连接，在这里选择不走 VPN 的应用、网站和 IP。" : "继续用原来的应用连接，在这里选择哪些网站直接访问。",
                            "link", primary: true, action: useExisting)
-                    choice("我有 WireGuard 配置文件", "导入 .conf 文件，再选择哪些应用或 IP 走 VPN。",
+                    choice("我有 VPN 配置文件", "公司或服务商给你的 OpenVPN（.ovpn）或 WireGuard（.conf）文件。添加后在这里直接连接。",
                            "doc.text", primary: false, action: importFile)
                     Button("不确定怎么选？", systemImage: "questionmark.circle") { help = true }
                         .buttonStyle(.borderless).padding(.top, 12)
@@ -88,7 +88,7 @@ struct ConsumerWelcome: View {
         .alert("从哪里开始？", isPresented: $help) {
             Button("知道了", role: .cancel) {}
         } message: {
-            Text("如果已有 VPN 应用，请使用第一项。公司或服务商给了你 WireGuard 文件时，请使用第二项。VPN Splitter 不提供服务器或账号。")
+            Text("如果已有 VPN 应用，请使用第一项。公司或服务商给了你 .ovpn 或 .conf 文件时，请使用第二项。VPN Splitter 不提供服务器或账号。")
         }
     }
 
@@ -128,8 +128,8 @@ struct SplitScope: View {
             } else {
                 Text("网站按解析到的 IPv4 地址直接连接。共用这些 IP 的网站也可能直连。域名后缀只处理填写的域名本身，不自动包含子域名。")
             }
-            Text((mode.managed ? "" : "保留原有域名解析（DNS）设置。") + "IPv6 不在此次分流范围内，断线后不会自动阻止网络访问。")
-            SplitNotice(text: "分流状态只说明规则是否已应用，实际出口仍需另行核实。")
+            Text((mode.managed ? "" : "原有的域名解析（DNS）设置不变。") + "只处理 IPv4 连接，IPv6 不受影响。VPN 意外断开时，VPN Splitter 不会拦住流量，它们可能直接连接。")
+            SplitNotice(text: "想确认是否生效，可以分别在走 VPN 和不走 VPN 的应用里打开显示公网 IP 的网站，对比两边的地址。")
             HStack { Spacer(); Button("知道了") { dismiss() }.keyboardShortcut(.cancelAction) }
         }.lineSpacing(4).padding(26).frame(width: 450)
     }
@@ -152,7 +152,7 @@ struct ConsumerMenu: View {
     @ObservedObject var tunnel: UnifiedTunnel
     @ObservedObject var split: ApplicationSplit
     @ObservedObject var sites: SiteSplit
-    @ObservedObject var wireGuard: WireGuardConnection
+    @ObservedObject var wireGuard: ManagedConnection
     private var parts: SplitParts { .init(apps: split, sites: sites) }
     @Environment(\.openWindow) private var openWindow
     @Environment(\.openSettings) private var openSettings

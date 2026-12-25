@@ -48,11 +48,11 @@ final class ManagedWireGuardInputTests: XCTestCase {
     func testPublishedDraftBindsMetadataPolicyAndRevision() throws {
         let input = try prepare()
         let draft = UUID(), revision = UUID()
-        let binding = try ManagedDraftBinding(draft: draft, revision: revision, metadata: input.metadata,
+        let binding = try ManagedDraftBinding(draft: draft, revision: revision, metadata: .wireGuard(input.metadata),
                                               targets: "10.20.1.0/24")
-        try binding.check(input)
-        XCTAssertThrowsError(try binding.check(prepare(rules: "10.20.2.0/24")))
-        XCTAssertThrowsError(try binding.check(prepare(source(endpoint: "198.51.100.10:51820"))))
+        try binding.check(.wireGuard(input))
+        XCTAssertThrowsError(try binding.check(.wireGuard(prepare(rules: "10.20.2.0/24"))))
+        XCTAssertThrowsError(try binding.check(.wireGuard(prepare(source(endpoint: "198.51.100.10:51820")))))
         XCTAssertFalse(binding.matches(nil))
         XCTAssertTrue(binding.matches(try ManagedProfileDescriptor(profileID: draft, credentialID: UUID(),
                                                                     policyRevision: revision, generation: 1)))
@@ -224,9 +224,9 @@ final class ManagedWireGuardInputTests: XCTestCase {
         let rules = try ManagedWireGuardInput.encodePolicy("192.0.2.0/24", scope: .unlisted)
         XCTAssertEqual(try ManagedWireGuardInput.decodePolicy(rules).rules.map(\.action), [.direct])
         // The rules mean the opposite of the other direction and never bind to it.
-        let binding = try ManagedDraftBinding(draft: UUID(), revision: UUID(), metadata: input.metadata, targets: "192.0.2.0/24", scope: .unlisted)
-        try binding.check(ManagedWireGuardInput.prepare(configuration: whole, policyArchive: rules))
-        XCTAssertThrowsError(try binding.check(prepare(whole, rules: "192.0.2.0/24")))
+        let binding = try ManagedDraftBinding(draft: UUID(), revision: UUID(), metadata: .wireGuard(input.metadata), targets: "192.0.2.0/24", scope: .unlisted)
+        try binding.check(.wireGuard(ManagedWireGuardInput.prepare(configuration: whole, policyArchive: rules)))
+        XCTAssertThrowsError(try binding.check(.wireGuard(prepare(whole, rules: "192.0.2.0/24"))))
         // A server that carries a part only cannot carry everything.
         reject(.partialAllowedIPs) { _ = try ManagedWireGuardInput.prepare(configuration: source(), policyArchive: empty) }
         reject(.partialAllowedIPs) { _ = try ManagedWireGuardInput.reviewDraft(WireGuardImport.parse(source()), targets: "", scope: .unlisted) }
@@ -245,9 +245,9 @@ final class ManagedWireGuardInputTests: XCTestCase {
         // The same routes, but a tunnel for everything must never start in its place.
         let everything = try ManagedWireGuardInput.prepare(configuration: whole, policyArchive: ManagedWireGuardInput.encodePolicy("", scope: .unlisted))
         XCTAssertEqual(everything.policy, input.policy); XCTAssertEqual(everything.scope, .unlisted)
-        let binding = try ManagedDraftBinding(draft: UUID(), revision: UUID(), metadata: input.metadata, targets: "", scope: .applications)
-        try binding.check(input)
-        XCTAssertThrowsError(try binding.check(everything))
+        let binding = try ManagedDraftBinding(draft: UUID(), revision: UUID(), metadata: .wireGuard(input.metadata), targets: "", scope: .applications)
+        try binding.check(.wireGuard(input))
+        XCTAssertThrowsError(try binding.check(.wireGuard(everything)))
         reject(.policyLimit) { _ = try ManagedWireGuardInput.encodePolicy("192.0.2.0/24", scope: .applications) }
         reject(.partialAllowedIPs) { _ = try ManagedWireGuardInput.prepare(configuration: source(), policyArchive: archive) }
         reject(.policy) {

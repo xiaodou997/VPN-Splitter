@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: MIT
 import Foundation
 
-/// Why the extension did not start, or ended, a WireGuard connection. Only this number
+/// Why the extension did not start, or ended, a managed connection. Only this number
 /// crosses to the app: no addresses, names or framework text.
 public enum ManagedRunFailure: Int, Error, Sendable, CaseIterable {
     case unavailable = 1, configuration, network, otherVPN, serverName, ruleConflict, engine, settings, cleanup, routing
+    // OpenVPN tells more than WireGuard: the server answers with a reason.
+    case credentials, oneTimeCode, serverIdentity, clientIdentity, refused, keyPassword, noAddress, encryption, silent
 
     public static let domain = "VPNSplitter.WireGuard"
     public var error: NSError { NSError(domain: Self.domain, code: rawValue) }

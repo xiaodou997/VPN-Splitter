@@ -12,7 +12,7 @@ import ProviderConfiguration
 struct RuleListEditor {
     let profiles: ExternalProfilesModel
     /// The connection whose addresses a list may use. Nil for an existing VPN.
-    var metadata: WGMetadata?
+    var metadata: ManagedConnectionMetadata?
 
     private var mode: SplitRuleMode { profiles.mode }
     private var rules: [ExternalSavedRule] { profiles.editor.draft?.rules ?? [] }
@@ -32,7 +32,7 @@ struct RuleListEditor {
         }
         guard !targets.isEmpty, !mode.listsApplications else { return }
         guard let metadata else { throw ExternalProfileError.wireGuardRules }
-        _ = try ManagedWireGuardInput.reviewDraft(metadata, targets: targets.joined(separator: "\n"), scope: mode.scope)
+        _ = try metadata.review(targets: targets.joined(separator: "\n"), scope: mode.scope)
     }
     func contains(_ rule: ExternalSavedRule, excluding: UUID? = nil) -> Bool {
         rules.contains { $0.id != excluding && $0.kind == rule.kind && $0.target == rule.target }
@@ -112,7 +112,7 @@ struct RuleRowStatus: Equatable {
         return .init(text: "正在直接连接", tone: .good)
     }
 
-    static func wireGuard(_ rule: ExternalSavedRule, _ mode: SplitRuleMode, connected: Bool) -> Self {
+    static func managed(_ rule: ExternalSavedRule, _ mode: SplitRuleMode, connected: Bool) -> Self {
         if mode.listsApplications != (rule.kind == .application) { return .init(text: "在这种方式下不起作用") }
         if rule.kind == .application, rule.applicationIdentifier == nil { return .init(text: "请重新选择这个应用", tone: .attention) }
         guard rule.enabled, connected else { return .init() }

@@ -77,8 +77,9 @@ class RuntimeProjectTests(unittest.TestCase):
     def test_provider_and_legacy_check_have_distinct_paths(self):
         provider = (ROOT / 'apps/macos/PacketTunnel/PacketTunnelProvider.swift').read_text()
         self.assertIn('if received.purpose == .run', provider)
-        self.assertIn('ManagedPacketFlowSession.make(provider: self', provider)
+        self.assertIn('ManagedPacketFlowSession.make(provider: provider', provider)
         self.assertIn('session.start', provider); self.assertIn('session.stop', provider)
+        self.assertIn('ManagedOpenVPNSession.make(provider: provider', provider)
         self.assertEqual(provider.count('#if os(macOS)'), 5)
         host = (ROOT / 'integrations/wireguard/ManagedPacketFlowSession.swift').read_text()
         for token in ['ProviderSessionController(', 'PreparedWireGuardPlan.prepare(', 'SplitterPacketFlowBackend.start(', 'setTunnelNetworkSettings(nil)', 'monitor.start']:
@@ -87,7 +88,8 @@ class RuntimeProjectTests(unittest.TestCase):
         self.assertNotIn('generateNetworkSettings(', host)
     def test_all_new_native_sources_parse_with_runtime_condition(self):
         sources = ['apps/macos/PacketTunnel/PacketTunnelProvider.swift', 'apps/macos/App/ManagedConfigurationView.swift',
-            'integrations/wireguard/ManagedServerNames.swift', 'integrations/wireguard/ManagedUnderlayMonitor.swift', 'integrations/wireguard/ManagedPacketFlowSession.swift',
+            'integrations/wireguard/ManagedServerNames.swift', 'integrations/wireguard/ManagedUnderlayMonitor.swift', 'integrations/wireguard/ManagedTunnelSession.swift', 'integrations/wireguard/ManagedPacketFlowSession.swift',
+            'integrations/openvpn/OpenVPNEngine.swift', 'integrations/openvpn/ManagedOpenVPNSession.swift',
             'Packages/ProviderConfiguration/Sources/ProviderConfiguration/ManagedNativeApp.swift',
             'Packages/ProviderConfiguration/Sources/ProviderConfiguration/ManagedAuthenticatedXPC.swift']
         p = subprocess.run(['swiftc', '-frontend', '-parse', '-target', 'arm64-apple-macos26.0',

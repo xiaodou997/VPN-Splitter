@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 import Foundation
 
-/// Bounded secret material for the containing App's private Keychain only.
+/// Bounded secret material for the containing App's private storage only: the Keychain for
+/// WireGuard, the app's own folder for OpenVPN.
 /// This is NOT a validated WireGuard configuration, a compiled policy, or an IPC format.
 /// The existing parsers/compiler must still validate both archives before execution.
 public struct ManagedCredentialMaterial: Sendable, Equatable, CustomStringConvertible,
@@ -47,8 +48,9 @@ public struct ManagedCredentialHandle: Sendable, Equatable, CustomStringConverti
         self.persistentReference = persistentReference.withUnsafeBytes { Data($0) }
     }
     var account: String { Self.account(profile: profile, ownerUID: ownerUID) }
+    static let openVPN = "v1-openvpn:"
     static func account(profile: ManagedProfileDescriptor, ownerUID: UInt32) -> String {
-        "v1:\(ownerUID):\(profile.profileID.uuidString):\(profile.credentialID.uuidString):\(profile.policyRevision.uuidString):\(profile.generation)"
+        (profile.kind == .openVPN ? openVPN : "v1:") + "\(ownerUID):\(profile.profileID.uuidString):\(profile.credentialID.uuidString):\(profile.policyRevision.uuidString):\(profile.generation)"
     }
     public var description: String { "ManagedCredentialHandle(<redacted>; app-local-reference)" }
     public var debugDescription: String { description }

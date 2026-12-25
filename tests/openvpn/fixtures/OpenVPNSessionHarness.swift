@@ -1,0 +1,137 @@
+// SPDX-License-Identifier: MIT
+import Foundation
+import NetworkExtension
+@testable import ProviderConfiguration
+
+private func profile(_ servers: String...) -> Data {
+    let lines = servers.map { "remote \($0) 1194" }.joined(separator: "\n")
+    return Data("client\n\(lines)\nauth-user-pass\n<ca>\n-----BEGIN CERTIFICATE-----\nU1lOVEhFVElD\n-----END CERTIFICATE-----\n</ca>".utf8)
+}
+
+@main struct OpenVPNSessionHarness {
+    @MainActor static func main() async throws {
+        var scenarios = 0
+        var engine: OpenVPNEngine { OpenVPNEngine.latest }
+        /// The engine always ends before the settings are removed, and what was never asked for is not removed.
+        func finished(started: Bool = true, settings: Bool = true) async {
+            await wait { count("finishRun") > 0 }
+            precondition(count("engineStop") == (started ? 1 : 0) && count("clear") == (settings ? 1 : 0), "\(Trace.shared.read())")
+            if settings { precondition(index("engineStop") < index("clear")) }
+            precondition(count("backend_quiescent_network_restore_NOT_OBSERVED") == 1)
+            Trace.shared.reset(); ManagedUnderlayMonitor.first = .success(.init()); ManagedServerNames.become([:]); scenarios += 1
+        }
+        func running(_ data: Data = profile("203.0.113.9"), rules: String = "10.77.0.0/24", scope: ManagedTrafficScope = .listed,
+                     separates: NETunnelProviderRoutingMethod = .destinationIP, dns: [String] = [], mtu: Int = 0) async throws -> Run {
+            let run = try Run(data, rules: rules, scope: scope, separates: separates)
+            await wait { count("engineStart") == 1 }
+            engine.assign(mtu: mtu, dns: dns)
+            await run.connected()
+            precondition(index("engineStart") < index("apply") && index("apply") < index("engineOpen"))
+            return run
+        }
+
+        // The server assigns, the system takes the settings, then packets pass. The proposed
+        // routes and resolvers change nothing for listed targets.
+        var run = try await running(dns: ["10.77.0.53"])
+        precondition(applied().hasPrefix("10.77.0.0,10.77.0.3,") && !applied().contains("dns 10"), applied())
+        precondition(count("assigned routes=2 default=1 dns=1 mtu=0") == 1 && count("reasserting") == 0)
+        run.stop(); await finished()
+        // Everything but the rules: every server, the local network and the rules stay direct.
+        run = try await running(profile("203.0.113.9", "203.0.113.10"), rules: "198.51.100.0/24", scope: .unlisted, dns: ["10.8.0.1", "198.51.100.7", "10.8.0.1"])
+        precondition(applied() == "0.0.0.0 - 192.168.1.0,198.51.100.0,203.0.113.9,203.0.113.10 dns 10.8.0.1", applied())
+        run.stop(); await finished()
+        // Selected applications.
+        run = try await running(rules: "", scope: .applications, separates: .sourceApplication)
+        run.stop(); await finished()
+        for (scope, separates) in [(ManagedTrafficScope.applications, NETunnelProviderRoutingMethod.destinationIP), (.unlisted, .sourceApplication)] {
+            do { _ = try Run(profile("203.0.113.9"), rules: "", scope: scope, separates: separates); fatalError("started") }
+            catch { precondition(error as? ManagedRunFailure == .routing) }
+            precondition(Trace.shared.read().isEmpty); scenarios += 1
+        }
+
+        // Every reason of the server or the core reaches the app before anything was changed.
+        for reason in [ManagedRunFailure.credentials, .oneTimeCode, .serverIdentity, .clientIdentity, .refused, .keyPassword, .noAddress, .encryption, .engine] {
+            run = try Run(profile("203.0.113.9")); await wait { count("engineStart") == 1 }
+            engine.say(.ended(reason)); await wait { run.result != nil }
+            precondition(run.session.reason == reason && count("cancel") == 0); await finished(settings: false)
+        }
+        // The server says nothing in the time of a start (the harness shortens nothing: stopped by the user here).
+        run = try Run(profile("203.0.113.9")); await wait { count("engineStart") == 1 }
+        run.stop(); await wait { run.result != nil }; await finished(settings: false)
+        // Stopped while the system still applies the settings: removed after it answered, nothing passes.
+        Trace.shared.holdsSettings = true
+        run = try Run(profile("203.0.113.9")); await wait { count("engineStart") == 1 }
+        engine.assign(); await wait { count("apply") == 1 }
+        run.stop(); await wait { run.result != nil }
+        precondition(count("clear") == 0 && count("engineOpen") == 0); Trace.shared.release(); await finished()
+        // The system refuses the settings.
+        Trace.shared.refusesSettings = true
+        run = try Run(profile("203.0.113.9")); await wait { count("engineStart") == 1 }
+        engine.assign(); await wait { run.result != nil }
+        precondition(run.session.reason == .settings && count("engineOpen") == 0); await finished()
+        // The server assigns an address that cannot be used, or one inside its own way out.
+        for address in ["127.0.0.1", "0.0.0.0"] {
+            run = try Run(profile("203.0.113.9")); await wait { count("engineStart") == 1 }
+            engine.assign(address); await wait { run.result != nil }
+            precondition(run.session.reason == .noAddress, "\(String(describing: run.session.reason))"); await finished(settings: false)
+        }
+        // The app is gone; the server ends a running session.
+        run = try await running(); run.broker.close(run.connection); await finished()
+        run = try await running(); engine.say(.ended(.refused)); await wait { count("cancel 15") == 1 }; await finished()
+
+        // The core lost the server: routes stay, nothing passes, the same assignment needs no new settings.
+        run = try await running()
+        engine.say(.reconnecting); await wait { run.provider.reasserting }
+        precondition(count("engineOpen") == 1)
+        engine.assign(); await wait { !run.provider.reasserting && count("engineOpen 2") == 1 }
+        precondition(count("apply") == 1 && count("resumed") == 1)
+        // Another address needs them. A session lost meanwhile is not opened.
+        Trace.shared.holdsSettings = true
+        engine.say(.reconnecting); engine.assign("10.77.0.9"); await wait { count("apply") == 2 }
+        engine.say(.reconnecting); await wait { count("reconnecting") == 3 }
+        Trace.shared.holdsSettings = false; Trace.shared.release()
+        try await Task.sleep(for: .milliseconds(50))
+        precondition(count("engineOpen") == 2 && run.provider.reasserting)
+        engine.assign("10.77.0.9"); await wait { count("engineOpen 4") == 1 && !run.provider.reasserting }
+        // Another network: settings for it first, then a new session. No network: no attempts.
+        let network = ManagedUnderlayMonitor.latest!
+        network.become(.success(.init(gateway: "10.77.0.129", lan: "10.77.0.128/25")))
+        await wait { count("engineReconnect") == 1 }
+        precondition(count("apply") == 3 && !applied().contains("10.77.0.128") && run.provider.reasserting)
+        engine.assign("10.77.0.9"); await wait { !run.provider.reasserting }
+        network.become(.failure(.network)); await wait { count("enginePause") == 1 && run.provider.reasserting }
+        network.become(.success(.init())); await wait { count("engineReconnect") == 2 }
+        engine.assign("10.77.0.9"); await wait { !run.provider.reasserting }
+        run.session.woke(); await wait { count("engineReconnect") == 3 }
+        engine.assign("10.77.0.9"); await wait { !run.provider.reasserting }
+        // A network that makes the rule impossible ends the run and says why.
+        network.become(.success(.init(gateway: "10.0.0.1", lan: "10.0.0.0/8")))
+        await wait { count("cancel 6") == 1 }; await finished()
+
+        // Names: the server moved while the session was lost. A late word of the old core is ignored.
+        ManagedServerNames.become(["a.invalid": "203.0.113.9", "b.invalid": "203.0.113.10"])
+        run = try await running(profile("a.invalid", "gone.invalid", "b.invalid"))
+        precondition(count("engineStart 203.0.113.9,203.0.113.10") == 1)
+        ManagedServerNames.become(["a.invalid": "203.0.113.77"])
+        engine.say(.reconnecting); await wait { count("engineStart 203.0.113.77,203.0.113.10") == 1 }
+        engine.say(.ended(.credentials), run: 1); engine.assign(run: 1)
+        engine.assign(server: "203.0.113.77"); await wait { !run.provider.reasserting }
+        precondition(count("engineOpen") == 2 && count("cancel") == 0)
+        run.stop(); await finished()
+
+        // Reasons found before the core exists.
+        for (first, server, rules, reason) in [
+            (.failure(.network), "203.0.113.9", "10.77.0.0/24", .network), (.failure(.otherVPN), "203.0.113.9", "10.77.0.0/24", .otherVPN),
+            (.success(.init()), "missing.invalid", "10.77.0.0/24", .serverName)
+        ] as [(ManagedUnderlayMonitor.State, String, String, ManagedRunFailure)] {
+            ManagedUnderlayMonitor.first = first
+            run = try Run(profile(server), rules: rules); await wait { run.result != nil }
+            precondition(run.session.reason == reason); await finished(started: false, settings: false)
+        }
+        // The rule lies inside the local network.
+        run = try Run(profile("203.0.113.9"), rules: "192.168.1.0/25"); await wait { count("engineStart") == 1 }
+        engine.assign(); await wait { run.result != nil }
+        precondition(run.session.reason == .ruleConflict); await finished(settings: false)
+        print("openvpn-session=PASS scenarios=\(scenarios) session_controller_planning_delivery=ACTUAL system_network_engine=TEST_DOUBLES network=NOT_APPLIED")
+    }
+}

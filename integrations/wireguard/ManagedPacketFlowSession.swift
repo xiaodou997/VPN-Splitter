@@ -8,22 +8,6 @@ import ProviderConfiguration
 import ProviderSession
 import WireGuardKit
 
-/// One live run bound to the authenticated connection of the app that asked for it.
-private final class FlowEpoch: @unchecked Sendable {
-    let identity: ProviderSessionIdentity
-    let authorization: ManagedRunAuthorization
-    private let lock = NSLock()
-    private var valid = true
-    init(identity: ProviderSessionIdentity, authorization: ManagedRunAuthorization) {
-        self.identity = identity; self.authorization = authorization
-    }
-    func current() -> ProviderSessionIdentity? {
-        lock.lock(); let permitted = valid; lock.unlock()
-        return permitted && authorization.isCurrent() ? identity : nil
-    }
-    func invalidate() { lock.lock(); valid = false; lock.unlock(); authorization.invalidate() }
-}
-
 /// Owns the actual WG-INT-09 backend. All potentially blocking C/Go work is confined
 /// to this worker; stop is queued only after start settles. No actor blocks on Go.
 private final class FlowEngineWorker: @unchecked Sendable {
@@ -175,8 +159,7 @@ private final class FlowPreparedBackend: PreparedProviderBackend {
 /// network it waits. Only the app, a rule that the network makes impossible, or an engine
 /// failure ends it. Success means settings and engine are up, NOT a handshake.
 @MainActor
-final class ManagedPacketFlowSession {
-    private static var retained: ManagedPacketFlowSession?
+final class ManagedPacketFlowSession: ManagedTunnelSession {
     private let monitor = ManagedUnderlayMonitor()
     private let epoch: FlowEpoch
     private weak var provider: NEPacketTunnelProvider?
@@ -192,24 +175,13 @@ final class ManagedPacketFlowSession {
     private var changed = false
     private var found: [String?]?
     private var controller: ProviderSessionController!
-    /// The most specific reason seen, for the error the system hands to the app.
     private(set) var reason: ManagedRunFailure?
 
     private init(provider: NEPacketTunnelProvider, input: CheckedManagedWireGuardInput,
                  received: ManagedReceivedConfiguration, event: @escaping (String) -> Void) throws {
-        guard received.purpose == .run, let authorization = received.authorization, authorization.isCurrent() else {
-            throw ManagedRunFailure.unavailable
-        }
-        // The system, not the app, says whether it separates programs or addresses here.
-        guard provider.routingMethod == (input.scope == .applications ? .sourceApplication : .destinationIP) else {
-            throw ManagedRunFailure.routing
-        }
+        epoch = try FlowEpoch(received, provider: provider, scope: input.scope)
         self.provider = provider; self.input = input; self.event = event
-        let p = received.request.profile
-        let id = ProviderSessionIdentity(provider: UUID(), session: received.request.attemptID,
-            profile: p.profileID, credential: p.credentialID, ownershipNonce: p.policyRevision,
-            generation: p.generation, networkEpoch: 1)
-        epoch = FlowEpoch(identity: id, authorization: authorization)
+        let id = epoch.identity
         context = PlanContext(sessionID: id.session.uuidString, backendID: "wireguard", generation: id.generation, networkEpoch: 1)
         controller = ProviderSessionController(identity: id, currentIdentity: { [epoch] in epoch.current() },
             timeouts: try .init(load: .seconds(20), start: .seconds(15), stop: .seconds(10)),
@@ -217,10 +189,7 @@ final class ManagedPacketFlowSession {
     }
     static func make(provider: NEPacketTunnelProvider, input: CheckedManagedWireGuardInput,
                      received: ManagedReceivedConfiguration, event: @escaping (String) -> Void) throws -> ManagedPacketFlowSession {
-        guard retained == nil else { throw ManagedRunFailure.unavailable }
-        let session = try ManagedPacketFlowSession(provider: provider, input: input, received: received, event: event)
-        retained = session // Retain pending native callbacks and block replacement on uncertainty.
-        return session
+        try ManagedSessionSlot.take { try ManagedPacketFlowSession(provider: provider, input: input, received: received, event: event) }
     }
     func start(completion: @escaping ProviderSessionController.Completion) {
         epoch.authorization.whenEnded { [weak self] in Task { @MainActor in self?.end(nil) } }
@@ -331,7 +300,7 @@ final class ManagedPacketFlowSession {
             epoch.invalidate(); monitor.stop()
             ManagedExtensionRuntime.shared?.finishRun(epoch.identity.session)
             event("backend_quiescent_network_restore_NOT_OBSERVED")
-            if Self.retained === self { Self.retained = nil }
+            ManagedSessionSlot.release(self)
         case .systemTeardownObserved:
             // No caller fabricates this event from a stop callback or nil-settings ACK.
             event("independent_system_teardown_observed")

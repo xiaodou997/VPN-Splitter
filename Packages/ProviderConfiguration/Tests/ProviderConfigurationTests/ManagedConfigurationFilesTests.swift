@@ -18,7 +18,7 @@ private final class FileItems: ManagedConfigurationFileBackend, @unchecked Senda
 
 final class ManagedConfigurationFilesTests: XCTestCase {
     func testOneFilePerConnection() async throws {
-        let items = FileItems(), files = ManagedConfigurationFiles(backend: items), first = UUID(), second = UUID()
+        let items = FileItems(), files = ManagedConfigurationFiles(backend: items, own: FileItems()), first = UUID(), second = UUID()
         let none = try await files.read(first)
         XCTAssertNil(none)
         try await files.save(Data("one".utf8), for: first)
@@ -30,7 +30,7 @@ final class ManagedConfigurationFilesTests: XCTestCase {
         XCTAssertEqual(items.items, [second.uuidString: Data("two".utf8)])
     }
     func testLimitsAndALockedKeychainAreErrorsAndNotAMissingFile() async throws {
-        let items = FileItems(), files = ManagedConfigurationFiles(backend: items), id = UUID()
+        let items = FileItems(), files = ManagedConfigurationFiles(backend: items, own: FileItems()), id = UUID()
         for value in [Data(), Data(count: ManagedWireGuardInput.maximumBytes + 1)] {
             do { try await files.save(value, for: id); XCTFail() } catch { XCTAssertEqual(error as? ManagedTransferError, .capacity) }
         }

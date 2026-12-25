@@ -3,6 +3,7 @@
 // The harness links the ACTUAL importer, credential validation, policy compiler,
 // ManagedLaunch, ManagedWireGuardInput and a test copy of the formal Provider.
 import Foundation
+import AppCore
 import NetworkExtension
 import ProviderConfiguration
 
@@ -15,6 +16,7 @@ struct SyntheticReceivedMaterial {
     }
 }
 struct SyntheticReceivedConfiguration {
+    let request: ManagedStartRequest
     let material: SyntheticReceivedMaterial
 }
 @MainActor
@@ -26,7 +28,7 @@ final class ManagedExtensionRuntime {
         // Merely an injected source, NOT an authentication/replay implementation.
         guard ownerUID == 501, let value = material else { throw ManagedTransferError.deliveryMissing }
         material = nil; consumed += 1
-        return SyntheticReceivedConfiguration(material: value)
+        return SyntheticReceivedConfiguration(request: launch.request, material: value)
     }
     func discard() { material = nil }
 }
@@ -101,12 +103,29 @@ struct MaterialAdmissionHarness {
         // T-MAI09: old explicit smoke remains distinct; not a credential path.
         let smoke = await result(provider(), options: ["S1SmokeTest": NSNumber(value: true), "S1Attempt": UUID().uuidString as NSString])
         precondition(smoke.code == 1001)
+        // T-MAI11: the protocol of the checked request decides how the material is read.
+        let pem = { (label: String) in "<\(label)>\n-----BEGIN CERTIFICATE-----\nU1lOVEhFVElD\n-----END CERTIFICATE-----\n</\(label)>" }
+        let file = try ManagedOpenVPNFile(profile: OpenVPNImport.read(Data(("client\ndev tun\nremote 198.51.100.9 1194\nauth-user-pass\n" +
+            pem("ca")).utf8)).profile!, username: "SYNTHETIC-SENTINEL", password: "SYNTHETIC-SENTINEL")
+        let openVPN = try ManagedProfileDescriptor(profileID: UUID(), credentialID: UUID(), policyRevision: UUID(), generation: 1, kind: .openVPN)
+        let openVPNOptions = ManagedLaunchContract.startOptions(for: ManagedStartRequest(profile: openVPN))
+        func openVPNProvider() -> PacketTunnelProvider {
+            let result = provider(), p = result.protocolConfiguration as! NETunnelProviderProtocol
+            p.providerConfiguration = ManagedLaunchContract.providerConfiguration(for: openVPN, reference: Data("vpnsplitter-file:synthetic".utf8))
+            p.passwordReference = nil
+            return result
+        }
+        stage(String(decoding: try file.encoded(), as: UTF8.self))
+        let accepted = await result(openVPNProvider(), options: openVPNOptions)
+        precondition(accepted.code == 2001 && !accepted.localizedDescription.contains("SYNTHETIC-SENTINEL"))
+        stage(source)
+        let otherProtocol = await result(openVPNProvider(), options: openVPNOptions); precondition(otherProtocol.code == 2004)
         // T-MAI10: actual stop branch discards unconsumed test material.
         stage(source)
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
             provider().stopTunnel(with: .userInitiated) { continuation.resume() }
         }
         precondition(ManagedExtensionRuntime.shared?.material == nil)
-        print("material-provider-harness=PASS scenarios=10 parser_policy=ACTUAL framework_delivery=TEST_DOUBLES bundle=INJECTED native_auth=NOT_TESTED network=NOT_APPLIED")
+        print("material-provider-harness=PASS scenarios=11 parser_policy=ACTUAL framework_delivery=TEST_DOUBLES bundle=INJECTED native_auth=NOT_TESTED network=NOT_APPLIED")
     }
 }

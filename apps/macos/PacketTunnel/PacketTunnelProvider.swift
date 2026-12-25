@@ -8,7 +8,7 @@ import os
 final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
     static let log = Logger(subsystem: "io.github.xiaodou997.VPNSplitter.S1", category: "packet-tunnel")
     #if VPNSPLITTER_PACKET_FLOW_RUNTIME
-    @MainActor private var flowSession: ManagedPacketFlowSession?
+    @MainActor private var flowSession: (any ManagedTunnelSession)?
     #endif
     override func startTunnel(options: [String: NSObject]?, completionHandler: @escaping (Error?) -> Void) {
         // Route explicit Managed requests first so mixed smoke/Managed options cannot
@@ -68,10 +68,10 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
                     throw ManagedTransferError.deliveryMissing
                 }
                 let received = try runtime.consume(launch, ownerUID: ownerUID)
-                let admitted: CheckedManagedWireGuardInput
+                let admitted: CheckedManagedInput
                 do {
                     admitted = try received.material.withContents {
-                        try ManagedWireGuardInput.prepare(configuration: $0, policyArchive: $1)
+                        try CheckedManagedInput.prepare(received.request.profile.kind, configuration: $0, policyArchive: $1)
                     }
                 } catch {
                     #if VPNSPLITTER_PACKET_FLOW_RUNTIME
@@ -79,19 +79,18 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
                     #endif
                     Self.log.notice("MANAGED_MATERIAL_REJECTED network_settings=NOT_APPLIED")
                     reply.finish(NSError(domain: "VPNSplitter.Managed", code: 2004,
-                        userInfo: [NSLocalizedDescriptionKey: "WireGuard configuration or policy was rejected. No VPN was started."]))
+                        userInfo: [NSLocalizedDescriptionKey: "Configuration or policy was rejected. No VPN was started."]))
                     return
                 }
                 #if VPNSPLITTER_PACKET_FLOW_RUNTIME
                 if received.purpose == .run {
                     do {
-                        let session = try ManagedPacketFlowSession.make(provider: self, input: admitted, received: received,
-                            event: { value in Self.log.notice("WG_RUNTIME event=\(value, privacy: .public)") })
+                        let session = try Self.session(for: self, admitted, received)
                         self.flowSession = session
                         session.start { result in
                             switch result {
                             case .success:
-                                Self.log.notice("WG_RUNTIME_ENGINE_READY attempt=\(launch.request.attemptID.uuidString, privacy: .public) handshake=NOT_VERIFIED")
+                                Self.log.notice("MANAGED_ENGINE_READY attempt=\(launch.request.attemptID.uuidString, privacy: .public) handshake=NOT_VERIFIED")
                                 reply.finish(nil)
                             case .failure:
                                 // The session names its reason right after this callback.
@@ -125,6 +124,25 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
             userInfo: [NSLocalizedDescriptionKey: "Native credential delivery is unavailable on this platform."]))
         #endif
     }
+    #if VPNSPLITTER_PACKET_FLOW_RUNTIME
+    @MainActor
+    private static func session(for provider: PacketTunnelProvider, _ input: CheckedManagedInput,
+                                _ received: ManagedReceivedConfiguration) throws -> any ManagedTunnelSession {
+        switch input {
+        case .wireGuard(let value):
+            return try ManagedPacketFlowSession.make(provider: provider, input: value, received: received,
+                event: { log.notice("WG_RUNTIME event=\($0, privacy: .public)") })
+        case .openVPN(let value):
+            #if VPNSPLITTER_OPENVPN_RUNTIME
+            return try ManagedOpenVPNSession.make(provider: provider, input: value, received: received,
+                event: { log.notice("OVPN_RUNTIME event=\($0, privacy: .public)") })
+            #else
+            _ = value
+            throw ManagedRunFailure.unavailable
+            #endif
+        }
+    }
+    #endif
     override func stopTunnel(with reason: NEProviderStopReason, completionHandler: @escaping () -> Void) {
         #if os(macOS)
         let reply = ManagedProviderCompletion { _ in completionHandler() }
@@ -133,7 +151,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider, @unchecked Sendable {
             #if VPNSPLITTER_PACKET_FLOW_RUNTIME
             if let session = self.flowSession {
                 session.stop { result in
-                    if case .failure = result { Self.log.notice("WG_RUNTIME_STOP cleanup=UNCONFIRMED network_restore=NOT_OBSERVED") }
+                    if case .failure = result { Self.log.notice("MANAGED_RUNTIME_STOP cleanup=UNCONFIRMED network_restore=NOT_OBSERVED") }
                     else if self.flowSession === session { self.flowSession = nil }
                     reply.finish(nil)
                 }

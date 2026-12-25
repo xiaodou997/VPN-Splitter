@@ -35,7 +35,9 @@ def parse_args(argv: list[str] | None = None):
                         help="Build the shared SwiftUI application-split integration target")
     parser.add_argument("--wireguard", action="store_true",
                         help="Also build the WireGuard packet tunnel into the extension (needs Go, see tools/wireguard)")
-    parser.add_argument("--fetch", action="store_true", help="Allow the pinned WireGuard downloads")
+    parser.add_argument("--openvpn", action="store_true",
+                        help="Also build the OpenVPN core into the packet tunnel (see tools/openvpn)")
+    parser.add_argument("--fetch", action="store_true", help="Allow the pinned WireGuard and OpenVPN downloads")
     parser.add_argument("--sign", action="store_true")
     parser.add_argument("--identity")
     parser.add_argument("--team-id")
@@ -43,6 +45,7 @@ def parse_args(argv: list[str] | None = None):
     parser.add_argument("--extension-profile")
     args = parser.parse_args(argv)
     if args.wireguard and not args.applications: parser.error("--wireguard requires --applications")
+    if args.openvpn and not args.wireguard: parser.error("--openvpn requires --wireguard")
     if args.fetch and not args.wireguard: parser.error("--fetch requires --wireguard")
     supplied = [args.identity, args.team_id, args.app_profile, args.extension_profile]
     if args.sign:
@@ -137,6 +140,12 @@ def build_engine(run: Path, fetch: bool):
                    GOMODCACHE=str(output / "gomodcache"), GIT_CEILING_DIRECTORIES=str(output))
         engine.build(engine.Commands(env, run / "build.log"), lock, tools, output, run, fetch, packet_flow=True)
 
+def build_openvpn(run: Path, fetch: bool):
+    """The pinned OpenVPN core with our C bridge: built once, then copied from its checked cache."""
+    sys.path.insert(0, str(ROOT / "tools/openvpn"))
+    import engine
+    shutil.copytree(engine.prepare(fetch)["engine"], run / "openvpn")
+
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     if platform.system() != "Darwin" or platform.machine() != "arm64":
@@ -156,8 +165,9 @@ def main(argv: list[str] | None = None) -> int:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         run = Path(tempfile.mkdtemp(prefix="flow.", dir=ROOT / ".local/external"))
         if args.wireguard: build_engine(run, args.fetch)
+        if args.openvpn: build_openvpn(run, args.fetch)
         project = generate(ROOT, run, applications=args.applications, signed=args.sign,
-                           wireguard=args.wireguard, team=args.team_id)
+                           wireguard=args.wireguard, openvpn=args.openvpn, team=args.team_id)
         configuration = "DeveloperID" if args.sign else "Release"
         log_path = run / "build.log"
         command = ["/usr/bin/xcodebuild", "-project", str(project), "-target", "VPN-Splitter-FlowProbe",
@@ -215,6 +225,9 @@ def main(argv: list[str] | None = None) -> int:
         if args.wireguard:
             from packet_flow_assets import require_packet_flow_symbols
             require_packet_flow_symbols(output(["/usr/bin/xcrun", "nm", "-gU", str(binary)]))
+        if args.openvpn:
+            defined = {line.split()[-1] for line in output(["/usr/bin/xcrun", "nm", "-U", str(binary)]).splitlines() if line}
+            if not {"_splitter_ovpn_" + name for name in ("start", "open", "send", "stop")} <= defined: raise ValueError("openvpn-core")
         app_info = plistlib.loads((app / "Contents/Info.plist").read_bytes())
         if app_info.get("CFBundleIdentifier") != APP_ID: raise ValueError("app-bundle-id")
         marker = ("Product1" if args.sign else "Unsigned") if args.applications else None
@@ -258,6 +271,7 @@ def main(argv: list[str] | None = None) -> int:
             "provider_roundtrip=NOT_RUN\n"
             f"flow_copying={'TCP_UDP_APPLICATION' if args.applications else 'TCP_UDP_TRIAL'}\n"
             f"wireguard={'COMPILED' if args.wireguard else 'NOT_BUILT'}\n"
+            f"openvpn={'COMPILED' if args.openvpn else 'NOT_BUILT'}\n"
             f"extension_sha256={digest}\n"
         )
         (run / "result.txt").write_text(result_text)
@@ -269,7 +283,7 @@ def main(argv: list[str] | None = None) -> int:
         # Engine errors are its own fixed messages. Other text may hold local paths.
         engine_error = type(error).__name__ == "BuildError"
         if not engine_error and not isinstance(error, (OSError, ValueError, subprocess.SubprocessError)): raise
-        if engine_error: print("WireGuard engine: " + str(error), file=sys.stderr)
+        if engine_error: print("VPN engine: " + str(error), file=sys.stderr)
         elif type(error) is ValueError: print("Check: " + str(error), file=sys.stderr)
         print("E_EXTERNAL_FLOW_BUILD: build/sign verification failed; no provider was installed or activated", file=sys.stderr)
         if run: print("Local build log: " + str(run / "build.log"), file=sys.stderr)

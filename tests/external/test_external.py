@@ -102,7 +102,7 @@ class ExternalContracts(unittest.TestCase):
         self.assertIn({'byName':['AppCore', None]}, app_target['dependencies'])
         self.assertIn({'byName':['ProviderConfiguration', None]}, app_target['dependencies'])
         connections = (PACKAGE / 'Sources/ExternalPreview/ExternalConnections.swift').read_text()
-        self.assertIn('ManagedWireGuardInput.reviewDraft(', connections)
+        self.assertIn('metadata.review(', connections)
         for token in ['ManagedAppWorkflow', 'readCredentials(', 'startVPNTunnel', 'SecItem', 'saveToPreferences']:
             self.assertNotIn(token, connections)
         self.assertIn('Settings {', app)

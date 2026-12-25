@@ -2,6 +2,8 @@
 
 ## 当前交付与下一步
 
+2026-12-25 · S3 [OV-INT-01 正式版直接连接 OpenVPN](evidence/ov-int-01-openvpn-product.md)，决策见 [ADR-OV-INT-01](adr/ADR-OV-INT-01-openvpn-in-the-product.md)。.ovpn 和 .conf 用同一个入口添加，三种走法、重连和停止与 WireGuard 相同。账号和密码由应用自己的文件保存，不用钥匙串。真实协议已在本机回环地址上跑通，苹果 SDK 编译链接通过。签名、安装和真实服务器未执行。用户决定功能做完后统一真机测试，测试单是 [VPN 配置文件](mac-test-vpn-file.md)、[应用分流](mac-test-stage-2.md)和[网站与 IP](mac-test-sites.md)。
+
 2026-12-24 · S4-04 P3 [EX-UI-02 正式版新界面和自动恢复](evidence/ex-ui-02-one-list-one-switch.md)，决策见 [ADR-EX-UI-02](adr/ADR-EX-UI-02-one-list-one-switch.md)。应用、网站和 IP 放在一份清单，一个总开关。开着时遇到睡眠、换网络或原 VPN 重连会自动重新核对并继续。诊断、组件和恢复检查放进“设置 → 高级”。流程测试在 Linux 通过，苹果 SDK 编译和真机界面未执行。后续依次是 OpenVPN、WireGuard 按域名和 IPv6。
 
 2026-12-24 · S4-04 P2.3 [WG-INT-12 正式版直接连接 WireGuard](evidence/wg-int-12-wireguard-product.md)，决策见 [ADR-WG-INT-12](adr/ADR-WG-INT-12-wireguard-in-the-product.md)。导入 .conf 后点一次连接，可以只让选中的 IP 走 VPN、除选中的 IP 外都走 VPN，或只让选中的应用走 VPN，换网络和睡眠后自动继续。与应用分流共用一个扩展，构建时加 `--wireguard`。真实引擎已在 Linux 上跑通，苹果 SDK 编译、签名和真机连接未执行。按应用走 VPN 依靠系统识别应用，能否成立要在真机确认，实验列在证据末尾。后续依次是按域名走 VPN，再到 OpenVPN。
@@ -81,7 +83,7 @@
 | External UI | EX-UI-01 已将概览、规则与分流会话合并，左侧连接和设置，更多菜单保留诊断、恢复与 Flow 实验。应用选择仅保存显示名和签名标识 |
 | 持续 IP 试用 | 用户确认优先交付实际试用；显式 sustained 签名候选取消 60 秒活动上限，保留心跳/身份/网络变化撤销。原实验入口仍限时；见 [试用证据](evidence/ex-int-03b-sustained-preview.md)及 ADR-EX-INT-05，非完整发行稳定性通过 |
 | External 下一主线 | 协议 v2 整合与真机回归、route-trial 真实双出口对照、sustained 长会话真机、FLOW-02/03 relay 数据面（TCP+UDP）与隔离守卫、DNS 拦截层排除已完成。关键结论：互联网 DIRECT 在 StrongVPN kill switch 下只能走内核路由层（Helper route-trial），Flow 接口绑定层受限。剩余验收：Flow 睡眠/切网样本、EX-FLOW-04 hostname 可见率分桶受控实验（定性分析已完成，前置分桶计数 [ADR-EX-FLOW-04](adr/ADR-EX-FLOW-04-hostname-bucketing.md) 已立、schema v2 已在 EX-FLOW-04A 离线实现，实际分布待测）、route-trial/sustained 多目标与切网中途撤销样本、分钟级以上稳定性（已达小时级：run1 4.5 分钟被 churn 误杀 → ADR-EX-INT-11 豁免修复 → run2 30 分钟 / run3 65 分钟真实 VPN 断开正确 fail-closed / run4 117 分钟疑似睡眠前网络调整正确 fail-closed，详见 ex-int-10-route-domain-realmachine.md；churn 压测采样工具 [sample-neighbor-churn.py](../tools/external/sample-neighbor-churn.py) 已入库，压测样本与睡眠/切网中途样本仍缺；GUI 幻影小窗缺陷已修（WindowGroup defaultSize + 唤醒 frame 自愈 + 禁用 frame 恢复，真机显示器睡眠验证待做）；真机实验协议见 [external-mvp-closure-runbook](external-mvp-closure-runbook.md)）；之后回到 WireGuard 真机闭环（离线准备：go1.27.1 本地 SDK + Signing.local.xcconfig 已就位，缺 Xcode development profile 与系统批准），OpenVPN 最后 |
-| OpenVPN Backlog | 暂停实现；不占当前 External 主线资源。保留原 S3 需求和后续兼容路线 |
+| OpenVPN | [OV-INT-01](evidence/ov-int-01-openvpn-product.md) 代码完成，编译和本机协议测试通过；签名和真机未执行 |
 | WireGuard 暂存 | WG-INT-10 + FIX-01 已有正式集成 unsigned USER_REPORTED PASS；运行/签名/双出口/独立恢复仍未验收，暂不催办签名或重建 |
 | LocalDev | LD-03B 及用户原操作/数据保留；本批不修改其 UI、凭据权限或草稿格式 |
 | S0 | 原 D 直连、V 保持 VPN 和路径恢复样本保留；不要求为 EX-INT-01 重做手工写路由实验 |
@@ -102,7 +104,7 @@ EX-INT-03B 为既有页面增加 Helper 操作面板，普通 `external-run` 仍
 
 ## 1. 执行规则
 
-原 S0 -> S1 -> S2 -> S3 -> S4 -> S5 的开发排队由 ADR-EX-INT-01 及后续用户优先级调整：先把 External 做到基本可用；WireGuard 保留现有成果、在 External MVP 后补最小真机闭环；OpenVPN 暂列 Backlog。S0–S5 任务编号与退出条件保留，不同时开发三个完整运行后端。可按 ADR-007 并行做不依赖后端的 LocalDev 界面、配置管理、规则编辑、纯逻辑测试、文档和合成配置，不绕过阶段的事实门槛。
+原 S0 -> S1 -> S2 -> S3 -> S4 -> S5 的开发排队由 ADR-EX-INT-01 及后续用户优先级调整：先把 External 做到基本可用；WireGuard 保留现有成果、在 External MVP 后补最小真机闭环；OpenVPN 于 2026-12-25 按用户要求恢复，见 ADR-OV-INT-01。S0–S5 任务编号与退出条件保留，不同时开发三个完整运行后端。可按 ADR-007 并行做不依赖后端的 LocalDev 界面、配置管理、规则编辑、纯逻辑测试、文档和合成配置，不绕过阶段的事实门槛。
 
 每个实现 PR 只覆盖一个可验证问题，引用任务编号、需求编号和测试 ID，说明改变的能力、风险、回滚与未执行测试。提交源码不等于完成任务；阶段关闭需要证据。
 
@@ -153,6 +155,8 @@ EX-INT-03B 为既有页面增加 Helper 操作面板，普通 `external-run` 仍
 
 ## 5. S3：OpenVPN Managed
 
+状态：S3-01～03、05 的代码和文档已完成，S3-04 完成离线部分，见 [OV-INT-01](evidence/ov-int-01-openvpn-product.md)。退出条件里的真实配置认证和访问未执行，S3 没有关闭。S3-05 的决策记录为 ADR-OV-INT-01。
+
 | 任务 | 交付 | 依赖/验收 |
 | --- | --- | --- |
 | S3-01 | OpenVPN 3 固定 revision、MPL 路径许可审查、C++ 构建清单 | 许可通过后才能作为发行依赖 |
@@ -198,7 +202,7 @@ EX-INT-03B 为既有页面增加 Helper 操作面板，普通 `external-run` 仍
 
 一个任务完成需代码/文档一致、测试可重复、错误/权限/恢复路径覆盖、无秘密、依赖许可记录齐全、诊断可解释、未测项明确。影响系统网络的变更额外提供前后状态及撤销证据。
 
-新依赖、数据面机制、默认出口、DNS 隐私行为或保证等级变化必须先更新 ADR。当前可执行项：先把 External Route/Flow Bypass、恢复和实际场景做到基本可用；WG 原生构建成功证据保留，External MVP 后补最小真机闭环；OpenVPN 暂列 Backlog。不以 LocalDev 完善或组件数量代替实际双出口。签名在首次真实隧道前恢复，但不是唯一剩余工作。S0 收尾独立保留，不要求重做已完成单目标实验。不 Fork 整个参考应用，不以本批构建通过宣告 S1–S5 通过。
+新依赖、数据面机制、默认出口、DNS 隐私行为或保证等级变化必须先更新 ADR。当前可执行项：先把 External Route/Flow Bypass、恢复和实际场景做到基本可用；WG 原生构建成功证据保留，External MVP 后补最小真机闭环；OpenVPN 代码已完成，待统一真机测试。不以 LocalDev 完善或组件数量代替实际双出口。签名在首次真实隧道前恢复，但不是唯一剩余工作。S0 收尾独立保留，不要求重做已完成单目标实验。不 Fork 整个参考应用，不以本批构建通过宣告 S1–S5 通过。
 
 ## main 工作流与 S1-01 交付
 

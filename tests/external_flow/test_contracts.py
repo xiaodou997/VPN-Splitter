@@ -246,11 +246,11 @@ class ExternalFlowContracts(unittest.TestCase):
         spec.loader.exec_module(module)
         rights_key = 'com.apple.developer.networking.networkextension'
         group_key = 'com.apple.security.application-groups'
-        for wireguard in [False, True]:
-            with self.subTest(wireguard=wireguard), tempfile.TemporaryDirectory(prefix='with space ') as directory:
+        for wireguard, openvpn in [(False, False), (True, False), (True, True)]:
+            with self.subTest(wireguard=wireguard, openvpn=openvpn), tempfile.TemporaryDirectory(prefix='with space ') as directory:
                 run = Path(directory)
                 generator = module.load_generator(ROOT)
-                project = module.generate(ROOT, run, generator, applications=True, signed=True, wireguard=wireguard, team='ABCDE12345')
+                project = module.generate(ROOT, run, generator, applications=True, signed=True, wireguard=wireguard, openvpn=openvpn, team='ABCDE12345')
                 folder = project.parent
                 app, extension = [plistlib.loads((folder / (n + '-Info.plist')).read_bytes()) for n in ['app', 'extension']]
                 app_rights, extension_rights = [plistlib.loads((folder / (n + '.entitlements')).read_bytes()) for n in ['app', 'extension']]
@@ -281,6 +281,10 @@ class ExternalFlowContracts(unittest.TestCase):
                 self.assertTrue({'ExternalFlowProvider', 'ProviderConfiguration', 'WireGuardKit', 'ManagedSettingsApple'} <= set(products))
                 self.assertIn(str(run.resolve() / 'lib/libwg-go.a'), settings['OTHER_LDFLAGS'])
                 self.assertIn('VPNSPLITTER_PACKET_FLOW_RUNTIME', settings['SWIFT_ACTIVE_COMPILATION_CONDITIONS'])
+                self.assertEqual({'OpenVPNEngine.swift', 'ManagedOpenVPNSession.swift'} <= sources, openvpn)
+                self.assertEqual('VPNSPLITTER_OPENVPN_RUNTIME' in settings['SWIFT_ACTIVE_COMPILATION_CONDITIONS'], openvpn)
+                self.assertEqual(str(run.resolve() / 'openvpn/libsplitter-openvpn.a') in settings['OTHER_LDFLAGS'], openvpn)
+                for info in (app, extension): self.assertEqual(info.get('VPNOpenVPNRuntime'), True if openvpn else None)
                 for info, rights in [(app, app_rights), (extension, extension_rights)]:
                     self.assertTrue(info['VPNPacketFlowRuntime'])
                     self.assertEqual(info['VPNManagedAppIdentifier'], module.APP_ID)
@@ -293,10 +297,13 @@ class ExternalFlowContracts(unittest.TestCase):
                 self.assertNotIn('com.apple.security.network.server', app_rights)
         with tempfile.TemporaryDirectory() as directory, self.assertRaises(ValueError):
             module.generate(ROOT, Path(directory), wireguard=True)
+        with tempfile.TemporaryDirectory() as directory, self.assertRaises(ValueError):
+            module.generate(ROOT, Path(directory), applications=True, openvpn=True)
         spec = importlib.util.spec_from_file_location('flow_build', ROOT / 'tools/external/flow-build.py')
         build = importlib.util.module_from_spec(spec); spec.loader.exec_module(build)
         self.assertTrue(build.parse_args(['--applications', '--wireguard', '--fetch']).wireguard)
-        for wrong in [['--wireguard'], ['--applications', '--fetch']]:
+        self.assertTrue(build.parse_args(['--applications', '--wireguard', '--openvpn']).openvpn)
+        for wrong in [['--wireguard'], ['--applications', '--fetch'], ['--applications', '--openvpn']]:
             with self.assertRaises(SystemExit): build.parse_args(wrong)
 
     def test_an_updated_app_replaces_the_running_service_before_a_session(self):

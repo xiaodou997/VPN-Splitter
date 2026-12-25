@@ -28,13 +28,13 @@ class MaterialAdmissionTests(unittest.TestCase):
 
     def test_formal_save_validates_exact_snapshot_before_any_transaction(self):
         source = (S / 'ManagedNativeApp.swift').read_text().split('public func save(configuration:', 1)[1].split('public func checkDelivery()', 1)[0]
-        self.assertLess(source.index('ManagedWireGuardInput.prepare('), source.index('transaction.save('))
+        self.assertLess(source.index('CheckedManagedInput.prepare('), source.index('transaction.save('))
         self.assertIn('checked.withValidatedSource', source)
         self.assertIn('ManagedCredentialMaterial(configuration: $0, policyArchive: $1)', source)
 
     def test_authenticated_loading_then_recheck_precedes_staging(self):
         source = (S / 'ManagedNativeApp.swift').read_text().split('public func checkDelivery()', 1)[1]
-        tokens = ['client.hello(', 'transaction.material(', 'ManagedWireGuardInput.prepare(', 'client.stage(', 'transaction.validateForStart(', 'store.submit(']
+        tokens = ['client.hello(', 'transaction.material(', 'CheckedManagedInput.prepare(', 'client.stage(', 'transaction.validateForStart(', 'store.submit(']
         self.assertEqual([source.index(t) for t in tokens], sorted(source.index(t) for t in tokens))
         self.assertIn('checked.withValidatedSource', source)
         self.assertIn('client.close()', source)
@@ -42,7 +42,7 @@ class MaterialAdmissionTests(unittest.TestCase):
     def test_provider_revalidates_after_consumption_before_engine_blocker(self):
         source = read('apps/macos/PacketTunnel/PacketTunnelProvider.swift')
         start = source.split('let received = try runtime.consume', 1)[1]
-        self.assertLess(start.index('ManagedWireGuardInput.prepare('), start.index('code: 2001'))
+        self.assertLess(start.index('CheckedManagedInput.prepare('), start.index('code: 2001'))
         self.assertIn('code: 2004', start)
         for forbidden in ['completionHandler(nil)', 'setTunnelNetworkSettings(', 'WireGuardAdapter(', 'readPackets(']:
             self.assertNotIn(forbidden, source)
@@ -78,8 +78,8 @@ class MaterialAdmissionTests(unittest.TestCase):
             for name, marker in [('Credentials.swift', '/// Only this internal envelope'), ('WireGuardPlanning.swift', '/// Confirmation creates a NEW profile')]:
                 source = (app / name).read_text()
                 (build / name).write_text(source.split(marker, 1)[0])
-            library('AppCore', [app / 'WireGuardImport.swift', build / 'Credentials.swift', build / 'WireGuardPlanning.swift'], ['PolicyCore'])
-            library('ProviderConfiguration', [S / 'ManagedLaunch.swift', S / 'ManagedWireGuardInput.swift'], ['AppCore', 'PolicyCore'])
+            library('AppCore', [app / 'WireGuardImport.swift', app / 'OpenVPNImport.swift', build / 'Credentials.swift', build / 'WireGuardPlanning.swift'], ['PolicyCore'])
+            library('ProviderConfiguration', [S / n for n in ['ManagedLaunch.swift', 'ManagedWireGuardInput.swift', 'ManagedOpenVPNInput.swift']], ['AppCore', 'PolicyCore'])
             (build / 'NetworkExtension.swift').write_text('''// TEST DOUBLE: no native framework behavior.
 import Foundation
 public enum NEProviderStopReason { case userInitiated }
@@ -116,7 +116,7 @@ open class NEPacketTunnelProvider {
             env = dict(os.environ)
             env['DYLD_LIBRARY_PATH' if sys.platform == 'darwin' else 'LD_LIBRARY_PATH'] = str(build)
             result = run([str(executable)], env=env)
-            self.assertIn('material-provider-harness=PASS scenarios=10 parser_policy=ACTUAL', result.stdout)
+            self.assertIn('material-provider-harness=PASS scenarios=11 parser_policy=ACTUAL', result.stdout)
             self.assertIn('native_auth=NOT_TESTED', result.stdout)
             print(result.stdout.strip())
 

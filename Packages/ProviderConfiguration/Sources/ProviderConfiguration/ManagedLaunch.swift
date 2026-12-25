@@ -1,18 +1,38 @@
 // SPDX-License-Identifier: MIT
 import Foundation
 
+/// The protocol of a managed connection. It decides how the delivered material is read
+/// and where the app keeps it.
+public enum ManagedProtocol: String, Sendable, CaseIterable {
+    case wireGuard = "wireguard-single-peer-ipv4-include-v1", openVPN = "openvpn-ipv4-v1"
+    public var name: String { self == .wireGuard ? "WireGuard" : "OpenVPN" }
+}
+
+/// A record in the app's own folder. Not a secret and not a permission: the extension
+/// cannot resolve it, only compare it.
+enum ManagedPrivateRecord {
+    private static let prefix = "vpnsplitter-file:"
+    static func isReference(_ data: Data) -> Bool { data.starts(with: Data(prefix.utf8)) }
+    static func reference(_ name: String) -> Data { Data((prefix + name).utf8) }
+    static func name(_ reference: Data) -> String? {
+        guard isReference(reference), let text = String(data: reference, encoding: .utf8) else { return nil }
+        return String(text.dropFirst(prefix.count))
+    }
+}
+
 /// Public metadata only. These identifiers correlate requests; they do NOT prove
 /// caller identity, Keychain access, record ownership, freshness, or tunnel ownership.
 public struct ManagedProfileDescriptor: Equatable, Sendable {
-    public static let scope = "wireguard-single-peer-ipv4-include-v1"
+    public let kind: ManagedProtocol
     public let profileID: UUID
     public let credentialID: UUID
     public let policyRevision: UUID
     public let generation: UInt64
 
     public init(profileID: UUID, credentialID: UUID, policyRevision: UUID,
-                generation: UInt64) throws {
+                generation: UInt64, kind: ManagedProtocol = .wireGuard) throws {
         guard generation > 0 else { throw ManagedLaunchError.invalidMetadata }
+        self.kind = kind
         self.profileID = profileID
         self.credentialID = credentialID
         self.policyRevision = policyRevision
@@ -22,14 +42,14 @@ public struct ManagedProfileDescriptor: Equatable, Sendable {
     /// All fields are strings deliberately: avoid Bool/NSNumber and floating-point
     /// generation coercion when Foundation bridges property lists across processes.
     public var propertyList: [String: String] {
-        ["version": "1", "scope": Self.scope, "profile": profileID.uuidString,
+        ["version": "1", "scope": kind.rawValue, "profile": profileID.uuidString,
          "credential": credentialID.uuidString, "policyRevision": policyRevision.uuidString,
          "generation": String(generation)]
     }
 
     public init(propertyList: [String: String]) throws {
         guard propertyList.count == Self.keys.count, Set(propertyList.keys) == Self.keys,
-              propertyList["version"] == "1", propertyList["scope"] == Self.scope,
+              propertyList["version"] == "1", let kind = propertyList["scope"].flatMap(ManagedProtocol.init),
               let profile = Self.uuid(propertyList["profile"]),
               let credential = Self.uuid(propertyList["credential"]),
               let policy = Self.uuid(propertyList["policyRevision"]),
@@ -38,7 +58,7 @@ public struct ManagedProfileDescriptor: Equatable, Sendable {
             throw ManagedLaunchError.invalidMetadata
         }
         try self.init(profileID: profile, credentialID: credential,
-                      policyRevision: policy, generation: generation)
+                      policyRevision: policy, generation: generation, kind: kind)
     }
 
     fileprivate static let keys: Set<String> = [
@@ -111,6 +131,9 @@ public struct CheckedManagedLaunch: Sendable, CustomStringConvertible,
 /// perform that check again. Attempt UUIDs are correlation IDs, not replay tokens.
 public enum ManagedLaunchContract {
     public static let profileKey = "VPNSplitterManagedProfile"
+    /// Names the app's own record of an OpenVPN connection. WireGuard uses the system's
+    /// field for a Keychain reference instead, and never both.
+    public static let recordKey = "VPNSplitterManagedRecord"
     /// The application split and WireGuard share one extension. Each leaves the other's
     /// system configuration alone.
     static func isApplicationSplit(_ configuration: [String: Any]?) -> Bool {
@@ -119,8 +142,26 @@ public enum ManagedLaunchContract {
     public static let startKey = "VPNSplitterManagedStart"
     public static let maximumReferenceBytes = 4096
 
-    public static func providerConfiguration(for profile: ManagedProfileDescriptor) -> [String: Any] {
-        [profileKey: profile.propertyList]
+    public static func providerConfiguration(for profile: ManagedProfileDescriptor, reference: Data? = nil) -> [String: Any] {
+        var result: [String: Any] = [profileKey: profile.propertyList]
+        if profile.kind == .openVPN { result[recordKey] = reference }
+        return result
+    }
+    /// The profile and the one reference that a saved configuration names.
+    public static func saved(_ configuration: [String: Any]?, passwordReference: Data?) throws -> (profile: ManagedProfileDescriptor, reference: Data) {
+        guard let configuration, let savedFields = fields(configuration[profileKey], count: 6) else {
+            throw ManagedLaunchError.invalidContainer
+        }
+        let profile = try ManagedProfileDescriptor(propertyList: savedFields)
+        let own = profile.kind == .openVPN
+        guard Set(configuration.keys) == (own ? [profileKey, recordKey] : [profileKey]), !own || passwordReference == nil else {
+            throw ManagedLaunchError.invalidContainer
+        }
+        guard let reference = own ? configuration[recordKey] as? Data : passwordReference, !reference.isEmpty,
+              reference.count <= maximumReferenceBytes, ManagedPrivateRecord.isReference(reference) == own else {
+            throw ManagedLaunchError.missingCredentialReference
+        }
+        return (profile, reference)
     }
     public static func startOptions(for request: ManagedStartRequest) -> [String: NSObject] {
         [startKey: request.propertyList as NSDictionary]
@@ -133,19 +174,13 @@ public enum ManagedLaunchContract {
               providerBundleIdentifier == expectedProviderBundleIdentifier else {
             throw ManagedLaunchError.wrongProvider
         }
-        guard let configuration = providerConfiguration, configuration.count == 1,
-              let savedFields = fields(configuration[profileKey], count: 6),
-              let options, options.count == 1,
+        guard providerConfiguration?[profileKey] != nil, let options, options.count == 1,
               let requestedFields = fields(options[startKey], count: 7) else {
             throw ManagedLaunchError.invalidContainer
         }
-        let saved = try ManagedProfileDescriptor(propertyList: savedFields)
         let request = try ManagedStartRequest(propertyList: requestedFields)
-        guard saved == request.profile else { throw ManagedLaunchError.staleProfile }
-        guard let reference = passwordReference, !reference.isEmpty,
-              reference.count <= maximumReferenceBytes else {
-            throw ManagedLaunchError.missingCredentialReference
-        }
+        let (profile, reference) = try saved(providerConfiguration, passwordReference: passwordReference)
+        guard profile == request.profile else { throw ManagedLaunchError.staleProfile }
         return CheckedManagedLaunch(request: request, reference: reference)
     }
 

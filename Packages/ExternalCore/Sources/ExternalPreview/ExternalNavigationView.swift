@@ -21,7 +21,7 @@ struct ExternalRootView: View {
     @ObservedObject var preferences: ConsumerPreferences
     @ObservedObject var split: ApplicationSplit
     @ObservedObject var sites: SiteSplit
-    @ObservedObject var wireGuard: WireGuardConnection
+    @ObservedObject var wireGuard: ManagedConnection
     @State private var importing = false
     @State private var missedVPN = false
     @State private var stopped: String?
@@ -387,7 +387,7 @@ struct ExternalRootView: View {
             if let feedback = wireGuard.feedback, connections.managed {
                 HStack {
                     SplitNotice(text: feedback, warning: wireGuard.failed)
-                    if wireGuard.needsFile { Button("选择文件…") { chooseFile() } }
+                    if wireGuard.needs == .file { Button("选择文件…") { chooseFile() } }
                     Button("知道了") { wireGuard.dismiss() }
                 }
             }
@@ -410,8 +410,8 @@ struct ExternalRootView: View {
                 }.disabled(helper.locksRules || profiles.hasUnsavedChanges || !profiles.canSave)
             }
             if let chosen = connections.selected {
-                ExternalProfilesPanel(profiles: chosen.rules, locked: parts.locked || tunnel.locked || wireGuard.locked || connections.busy || helper.locksRules, metadata: chosen.draft.wireGuard,
-                                      choose: wireGuard.enabled ? { connections.choose($0) } : nil)
+                ExternalProfilesPanel(profiles: chosen.rules, locked: parts.locked || tunnel.locked || wireGuard.locked || connections.busy || helper.locksRules, metadata: chosen.metadata,
+                                      choose: wireGuard.enabled ? { @MainActor mode in connections.choose(mode) } : nil)
                     .id("\(chosen.draft.id) \(chosen.mode)")
             } else {
                 ExternalProfilesPanel(profiles: profiles, locked: helper.locksRules || parts.locked, applications: ApplicationSplit.available)

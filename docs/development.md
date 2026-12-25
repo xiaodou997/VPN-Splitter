@@ -8,7 +8,7 @@
 本批新增[Provider 会话控制与一次性配置交付](wireguard-session.md)，将已组装 Adapter 的
 start/stop 接入可测试控制器。生产跨进程凭据读取、可信描述符与正式 Provider 尚未连通。
 LocalDev 仍是 LD-03B，不接管网络。
-OpenVPN 和应用内 External 后端尚未实际接入。真实握手、双出口、DNS 和撤销仍待验。
+以上是 WG-INT-07 时的状态。OpenVPN 已由 [OV-INT-01](evidence/ov-int-01-openvpn-product.md) 接入正式版，用 `openvpn-engine-build --fetch` 准备引擎，用 `openvpn-test` 回归。真实服务器、双出口、DNS 和撤销仍待验。
 
 ## 日常只记 dev.sh
 

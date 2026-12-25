@@ -270,8 +270,13 @@ func explicitMTUIsNotSilentlyClamped(_ value: Int) throws {
     #expect(throws: SettingsError.invalidAddress) {
         try ManagedSettingsDraft.prepare(plan, input: input(addresses: [TunnelIPv4Address("10.8.0.2/24"), TunnelIPv4Address("10.8.0.2/32")]))
     }
-    let other = context(backend: "openvpn")
-    let otherPlan = try IPv4ConstrainedPolicyCompiler.compile(.init(defaultAction: .vpn, rules: []), capabilities: .openVPN,
+    // OpenVPN has no ranges of peers; a table for them belongs to another plan.
+    let openVPN = context(backend: "openvpn")
+    let openPlan = try IPv4ConstrainedPolicyCompiler.compile(.init(defaultAction: .vpn, rules: []), capabilities: .openVPN,
+        context: openVPN, constraints: .init(context: openVPN, infrastructure: []))
+    #expect(throws: SettingsError.inputLimit) { try ManagedSettingsDraft.prepare(openPlan, input: input(ctx: openVPN)) }
+    let other = context(backend: "external")
+    let otherPlan = try IPv4ConstrainedPolicyCompiler.compile(.init(defaultAction: .vpn, rules: []), capabilities: .external,
         context: other, constraints: .init(context: other, infrastructure: []))
     #expect(throws: SettingsError.wrongBackend) { try ManagedSettingsDraft.prepare(otherPlan, input: input(ctx: other)) }
 }

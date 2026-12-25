@@ -71,7 +71,7 @@ struct TunnelDocument {
     let binding: ManagedDraftBinding
 
     init(_ source: ConnectionSelection) throws {
-        guard source.canReview, let selected = source.selected, let metadata = selected.draft.wireGuard,
+        guard source.canReview, let selected = source.selected, let metadata = ManagedConnectionMetadata(selected.draft),
               let targets = try selected.targets() else { throw UnifiedFailure.changed }
         self.source = source
         choice = selected

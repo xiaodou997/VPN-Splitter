@@ -54,6 +54,8 @@ public struct ProfileDraft: Identifiable, Codable, Equatable, Sendable {
     public var credential: CredentialReference? = nil
     /// Non-secret structural projection, not a complete VPN configuration.
     public var wireGuard: WGMetadata?
+    /// The same for OpenVPN. A draft has the metadata of its own backend only.
+    public var openVPN: OVMetadata?
 
     public init(id: UUID = UUID(), name: String = "新配置草稿", backend: DraftBackend = .wireGuard,
                 defaultAction: DraftAction = .direct, rules: [DraftRule] = []) {
@@ -98,6 +100,11 @@ public struct Workspace: Codable, Equatable, Sendable {
             if let metadata = profile.wireGuard {
                 guard schemaVersion >= 2 else { throw DraftError.unsupportedVersion }
                 guard profile.backend == .wireGuard else { throw WGImportError(.backend) }
+                try metadata.validate()
+            }
+            if let metadata = profile.openVPN {
+                guard schemaVersion >= 2 else { throw DraftError.unsupportedVersion }
+                guard profile.backend == .openVPN else { throw OVImportError(.metadata) }
                 try metadata.validate()
             }
             guard Self.singleLine(profile.name, limit: 160),

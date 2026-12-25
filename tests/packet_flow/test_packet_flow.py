@@ -81,12 +81,13 @@ class PacketFlowTests(unittest.TestCase):
                 if archive: args += [str(root / 'libflow.a'), '-Xlinker', '-lpthread', '-Xlinker', '-ldl', '-Xlinker', '-lm'] if sys.platform != 'darwin' else [str(root / 'libflow.a')]
                 args += ['-o', str(root / ('lib' + name + '.' + suffix))]
                 self.run_checked(args, cwd=root)
-            module('Network', [FIXTURE / 'Network.swift'])
-            module('NetworkExtension', [FIXTURE / 'NetworkExtension.swift'])
             def package(name): return sorted((ROOT / 'Packages' / name / 'Sources' / name).glob('*.swift'))
             module('PolicyCore', package('PolicyCore'))
             module('AppCore', package('AppCore'), ['PolicyCore'])
             module('ProviderConfiguration', package('ProviderConfiguration'), ['PolicyCore', 'AppCore'])
+            # The doubles come after the real packages, which use the system's own framework on macOS.
+            module('Network', [FIXTURE / 'Network.swift'])
+            module('NetworkExtension', [FIXTURE / 'NetworkExtension.swift'])
             module('WireGuardKit', [FIXTURE / 'WireGuardModels.swift',
                    FIXTURE / 'upstream/TunnelConfiguration+WgQuickConfig.swift', FIXTURE / 'upstream/String+ArrayConversion.swift',
                    TOOLS / 'native/SplitterNativeConfiguration.swift', TOOLS / 'native/SplitterPacketFlowBackend.swift'],

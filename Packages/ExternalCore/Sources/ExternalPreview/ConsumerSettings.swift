@@ -27,7 +27,7 @@ struct ExternalSettingsView: View {
     @ObservedObject var connections: ConnectionSelection
     @ObservedObject var split: ApplicationSplit
     @ObservedObject var sites: SiteSplit
-    @ObservedObject var wireGuard: WireGuardConnection
+    @ObservedObject var wireGuard: ManagedConnection
     @Binding var section: ExternalSidebarSection
     @State var tab = ConsumerTab.general
     @AppStorage("automaticVPNDetection") private var automatic = ExternalDetection.defaultOn

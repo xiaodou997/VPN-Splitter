@@ -23,7 +23,7 @@ struct SplitProductApp: App {
         self.product = product
         _preferences = StateObject(wrappedValue: preferences)
         ExternalTerminationDelegate.shouldTerminate = {
-            product.mayQuit(ask: { preferences.confirmQuit(wireGuard: product.wireGuard.locked, endsConnection: product.wireGuard.locked, endsSplit: true) },
+            product.mayQuit(ask: { preferences.confirmQuit(connection: product.tunnel.locked, endsConnection: product.tunnel.locked, endsSplit: true) },
                             go: { NSApplication.shared.terminate(nil) })
         }
     }
@@ -106,7 +106,7 @@ struct SplitMenu: View {
         Text(product.notice?.text ?? summary.detail)
         Divider()
         if summary.recovers { Button("检查并清理") { product.power.recover() } } else { SplitPressButton(product: product) }
-        if product.power.state == .asking || product.wireGuard.phase == .authorizing {
+        if product.power.state == .asking || product.tunnel.phase == .authorizing {
             Button("打开系统设置…") { product.split.openExtensionSettings() }
         }
         Button("打开 VPN Splitter") { show() }

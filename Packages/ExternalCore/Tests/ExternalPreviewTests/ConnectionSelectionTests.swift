@@ -54,10 +54,8 @@ final class ConnectionSelectionTests: XCTestCase {
         try await waitUntilIdle(selection)
         XCTAssertFalse(selection.externalSelected)
         XCTAssertTrue(selection.canReview)
-        do {
-            _ = try await selection.remove(draft.id)
-            XCTFail("Removing a connection would orphan saved rules")
-        } catch ConnectionSelection.RemovalError.hasRules {}
+        let count = try await selection.ruleCount(draft.id)
+        XCTAssertEqual(count, 2) // What a removal has to warn about.
         XCTAssertFalse(model.canRouteExecute)
         XCTAssertTrue(model.enabledRules.isEmpty)
         selection.review()
@@ -98,6 +96,13 @@ final class ConnectionSelectionTests: XCTestCase {
             where file.pathExtension == "json" {
             XCTAssertFalse(try String(contentsOf: file, encoding: .utf8).contains(key))
         }
+        // Its lists go with a connection, and nothing of another one.
+        _ = try await selection.add(sameName, mode: .wireGuardApplications)
+        try await waitUntilIdle(selection)
+        XCTAssertEqual(selection.selected?.mode, .wireGuardApplications)
+        let left = try await selection.remove(draft.id)
+        XCTAssertEqual(left.map(\.id), [sameName.id]); XCTAssertEqual(selection.selected?.draft.id, sameName.id)
+        XCTAssertFalse(try FileManager.default.contentsOfDirectory(atPath: root.path).contains { $0.contains(draft.id.uuidString) })
     }
 }
 #endif

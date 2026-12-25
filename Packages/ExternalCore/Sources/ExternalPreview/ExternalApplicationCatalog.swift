@@ -103,6 +103,16 @@ actor ExternalApplicationCatalog {
         }
     }
 
+    /// An application the user dropped on the window. Only from the folders that are scanned
+    /// again at every start; anywhere else it could not be found then.
+    nonisolated static func dropped(_ url: URL) -> ExternalInstalledApplication? {
+        let place = url.resolvingSymlinksInPath().path
+        let own = FileManager.default.urls(for: .applicationDirectory, in: .userDomainMask).map(\.path)
+        guard url.pathExtension.caseInsensitiveCompare("app") == .orderedSame,
+              (["/Applications", "/System/Applications", "/System/Cryptexes/App/System/Applications"] + own).contains(where: { place.hasPrefix($0 + "/") }) else { return nil }
+        return try? inspect(url, verifying: nil)
+    }
+
     /// Foundation's recursive enumerator omits some directory symlinks, including
     /// Safari on macOS 26. Include only immediate .app links, without traversing
     /// arbitrary linked directories or package contents. Every candidate is still

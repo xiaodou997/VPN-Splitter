@@ -10,7 +10,7 @@
 
 ## 当前优先级：External MVP 优先（2026-09-29）
 
-用户最新确认：先把第三方 VPN 做到基本可用；WireGuard 保留现有成果，待 External MVP 后补最小真机闭环；OpenVPN 暂列 Backlog。External 当前除 Route Bypass 外新增 Flow Bypass 研究线，用于应用/域名规则；未通过真机前不能把 APPLICATION/DOMAIN-* 冒充可执行。见 docs/adr/ADR-EX-INT-01-external-first.md、docs/external-development.md 与 docs/roadmap.md。该 ADR 替代 ADR-001 D09 的排队顺序，不修改各阶段验收门槛或 EX-01～08/OV-01～08 范围。
+用户最新确认：先把第三方 VPN 做到基本可用；WireGuard 保留现有成果，待 External MVP 后补最小真机闭环；OpenVPN 于 2026-12-25 按用户要求恢复并完成代码（ADR-OV-INT-01），真机测试等功能做完后统一进行。OpenVPN 的账号、密码和私钥由应用自己的私有文件保存，不放钥匙串，这是用户的决定；WireGuard 的密钥仍在钥匙串。External 当前除 Route Bypass 外新增 Flow Bypass 研究线，用于应用/域名规则；未通过真机前不能把 APPLICATION/DOMAIN-* 冒充可执行。见 docs/adr/ADR-EX-INT-01-external-first.md、docs/external-development.md 与 docs/roadmap.md。该 ADR 替代 ADR-001 D09 的排队顺序，不修改各阶段验收门槛或 EX-01～08/OV-01～08 范围。
 
 WG-INT-10 正式集成 unsigned 已有 USER_REPORTED PASS，见 docs/evidence/wg-int-10-user-native-build.md；不是可用 VPN/签名/双出口验收。已有产物、48eee07 和 S0 单目标路径证据保留，不要求重做。无需先执行 provider-build --sign 才能推进 External。
 

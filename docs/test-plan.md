@@ -107,6 +107,8 @@ S2 通过要求不是“所有流量都成功域名隔离”，而是定义的 D
 
 ## 7. OpenVPN 测试
 
+离线部分的覆盖位置见 [OV-INT-01](evidence/ov-int-01-openvpn-product.md)。需要真实出口的部分在 [Mac 测试单](mac-test-vpn-file.md)。
+
 | ID | 场景 | 预期 | 关联需求 |
 | --- | --- | --- | --- |
 | T-O01 | TUN UDP/TCP + 证书/用户名密码组合 | 对每项有真实连接证据 | OV-01 |

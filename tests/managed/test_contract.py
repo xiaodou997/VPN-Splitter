@@ -45,7 +45,10 @@ class SettingsContracts(unittest.TestCase):
             imports = re.findall(r'^import (\w+)', path.read_text(), flags=re.M)
             self.assertEqual(imports, ['PolicyCore'])
         source = (PACKAGE / 'Sources/ManagedSettings/SettingsDraft.swift').read_text()
-        self.assertIn('plan.input.wireGuardPeers == input.protocolPeers', source)
+        self.assertIn('plan.input.wireGuardPeers ?? [] == input.protocolPeers', source)
+        # An absent set of peers never passes for WireGuard, which needs at least one.
+        self.assertIn('case BackendCapabilities.wireGuard.backendID: peers = 1...64', source)
+        self.assertIn('case BackendCapabilities.openVPN.backendID: peers = 0...0', source)
         self.assertIn('input == current', source)
         self.assertIn('excluded.count <= maxRoutes - included.count', source)
         self.assertNotIn('public init(', source)

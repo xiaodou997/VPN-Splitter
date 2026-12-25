@@ -41,12 +41,18 @@ public struct ManagedSettingsDraft: Equatable, Sendable {
                                maxRoutes: Int = CompilationLimits.routeCeiling) throws -> Self {
         guard plan.context.check(against: input.context) == .current,
               plan.input.context.check(against: input.context) == .current else { throw SettingsError.contextChanged }
-        guard input.context.backendID == BackendCapabilities.wireGuard.backendID else { throw SettingsError.wrongBackend }
+        // Only WireGuard has ranges of its own, one set for each peer.
+        let peers: ClosedRange<Int>
+        switch input.context.backendID {
+        case BackendCapabilities.wireGuard.backendID: peers = 1...64
+        case BackendCapabilities.openVPN.backendID: peers = 0...0
+        default: throw SettingsError.wrongBackend
+        }
         guard (1...64).contains(input.addresses.count), (1...64).contains(input.endpoints.count),
-              (1...64).contains(input.protocolPeers.count) else { throw SettingsError.inputLimit }
+              peers.contains(input.protocolPeers.count) else { throw SettingsError.inputLimit }
         guard Set(input.addresses.map(\.address)).count == input.addresses.count else { throw SettingsError.invalidAddress }
         if case .explicit(let value) = input.mtu, !(576...65535).contains(value) { throw SettingsError.invalidMTU }
-        guard plan.input.wireGuardPeers == input.protocolPeers else { throw SettingsError.peerMismatch }
+        guard plan.input.wireGuardPeers ?? [] == input.protocolPeers else { throw SettingsError.peerMismatch }
         // Reject unprotected endpoints/addresses AND stale extra entries of these roles.
         let declared = plan.input.infrastructure
         let expectedEndpoints = Set(input.endpoints)

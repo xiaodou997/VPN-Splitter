@@ -111,6 +111,8 @@ Release 必须完成：依赖/许可审查 -> 测试 -> archive -> 验证并签�
 
 WireGuardKit 为优先候选；逐文件及依赖核查，不能因为 WireGuard Apple 某个源码头部写 MIT 就推断所有 WireGuard 相关项目都是 MIT。
 
+已选 MPL-2.0 并固定版本，见 [ADR-OV-INT-01](adr/ADR-OV-INT-01-openvpn-in-the-product.md) 和 [`build-lock.json`](../third-party/openvpn/build-lock.json)。发布前应用内仍要提供许可通知和 MPL 源码的取得方式。以下是原来的审查要求。
+
 OpenVPN 3 当前 LICENSE.md 提供 AGPL-3.0 或 MPL-2.0 选择。计划优先审查 MPL-2.0 路径，记录覆盖文件、修改、源码提供方式和通知，并核查静态链接/桥接及其所有传递依赖。不能简单标成“项目 MIT，所以整个包 MIT”。[上游许可证](https://github.com/OpenVPN/openvpn3/blob/master/LICENSE.md)；[Mozilla 官方 FAQ](https://www.mozilla.org/en-US/MPL/2.0/FAQ/)。
 
 GPL/AGPL 或其他许可项目可研究设计；复制代码、测试、资源或把依赖并入发行物之前须记录准确许可及兼容结论。参考项目并不自动成为依赖。此处为发行审核流程，不替代正式许可文本或有需要时的法律审查。

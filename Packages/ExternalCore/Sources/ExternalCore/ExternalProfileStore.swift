@@ -90,6 +90,13 @@ public actor ExternalProfileStore {
             return next
         }
     }
+    /// The list of a removed connection. One that was never saved is no error.
+    public func remove() throws {
+        guard wireGuardDraftID != nil else { throw ExternalProfileError.unsafeStorage }
+        try withDirectory { dir in
+            guard unlinkat(dir, fileName, 0) == 0 || errno == ENOENT else { throw ExternalProfileError.writeFailed }
+        }
+    }
     private func withDirectory<T>(_ body: (Int32) throws -> T) throws -> T {
         guard directory.isFileURL, directory.path.hasPrefix("/"), getuid() == geteuid() else {
             throw ExternalProfileError.unsafeStorage

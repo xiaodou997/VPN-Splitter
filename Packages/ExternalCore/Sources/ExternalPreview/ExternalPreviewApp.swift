@@ -83,7 +83,7 @@ struct ExternalPreviewApp: App {
     @NSApplicationDelegateAdaptor(ExternalTerminationDelegate.self) private var delegate
     @StateObject private var split: ApplicationSplit
     @StateObject private var sites: SiteSplit
-    @StateObject private var wireGuard: WireGuardConnection
+    @StateObject private var wireGuard: ManagedConnection
     @StateObject private var preferences: ConsumerPreferences
     @StateObject private var model: ExternalModel
     @StateObject private var profiles: ExternalProfilesModel
@@ -102,8 +102,8 @@ struct ExternalPreviewApp: App {
         _preferences = StateObject(wrappedValue: prefs)
         let network = ExternalModel()
         let documents = ExternalProfilesModel()
-        let files = WireGuardConnection.files()
-        let connection = WireGuardConnection(split: apps, files: files)
+        let files = ManagedConnection.files()
+        let connection = ManagedConnection(split: apps, files: files)
         _wireGuard = StateObject(wrappedValue: connection)
         let modes = ConnectionSelection(files: files)
         _connections = StateObject(wrappedValue: modes)
@@ -133,14 +133,14 @@ struct ExternalPreviewApp: App {
                 if parts.stopping { return false }
             }
             if let connection, connection.locked || connection.quitting {
-                guard connection.quitting || prefs?.confirmQuit(wireGuard: true, endsConnection: true) != false else { return false }
+                guard connection.quitting || prefs?.confirmQuit(connection: true, endsConnection: true) != false else { return false }
                 // The extension also removes the tunnel by itself once this app is gone.
                 // Selected programs are different: this app has to release them first.
                 let waits = connection.stop { NSApplication.shared.terminate(nil) }
                 network?.cancel(); return !waits
             }
             if managed?.submitted == true || managed?.working == true {
-                guard prefs?.confirmQuit(wireGuard: true) != false else { return false }
+                guard prefs?.confirmQuit(connection: true) != false else { return false }
                 managed?.stop()
                 return false
             }
@@ -154,7 +154,7 @@ struct ExternalPreviewApp: App {
                 alert.addButton(withTitle: "返回检查")
                 alert.addButton(withTitle: "保留记录并退出")
                 guard alert.runModal() == .alertSecondButtonReturn else { return false }
-            } else if !mandatory && prefs?.confirmQuit(wireGuard: false) == false { return false }
+            } else if !mandatory && prefs?.confirmQuit(connection: false) == false { return false }
             network?.cancel(); return true
         }
     }

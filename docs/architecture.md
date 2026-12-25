@@ -123,6 +123,8 @@ S1 优先寻找可维护的 settings transform/injection 边界；若公开接�
         NEPacketTunnelNetworkSettings
 ```
 
+实现见 [ADR-OV-INT-01](adr/ADR-OV-INT-01-openvpn-in-the-product.md)：纯 C 接口，数据包经 `packetFlow` 逐个复制，没有第二个 utun。
+
 采用小范围 ObjC++/C 接口封装 C++ Core。桥接对象拥有协议线程、取消令牌和回调生命周期，回调转入串行状态执行器；停止后不得回调已释放 Swift 对象。
 
 S3 必须证明 tun-builder/外部 TUN 接口可与 NEPacketTunnelProvider 的包通道集成，不创建第二个不受管理的隧道，不依赖私有 KVC 获取描述符等未审查做法。零拷贝或 FD 捷径不是首发前提，数据面选择以受支持接口、正确性和测量为依据。

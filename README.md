@@ -4,7 +4,7 @@
 
 **日常只使用「应用程序」中的 VPN Splitter。** 单个签名 DMG 包含主程序、网络扩展和后台路由服务。更新沿用同一程序和本机规则。首次允许 macOS 的网络扩展与后台服务后，开启和关闭都在应用内完成。
 
-1. 在原来的 VPN 应用里保持连接。在 VPN Splitter 里添加不走 VPN 的应用、网站或 IP，都在同一份清单里。
+1. 在原来的 VPN 应用里保持连接，或者把 .ovpn / .conf 文件拖进 VPN Splitter，由它来连接（需要编入这项功能的版本，尚未真机验证，见 [OpenVPN](docs/evidence/ov-int-01-openvpn-product.md)、[WireGuard](docs/evidence/wg-int-12-wireguard-product.md)）。用原来的应用时，在 VPN Splitter 里添加不走 VPN 的应用、网站或 IP，都在同一份清单里。
 2. 打开上方的开关。首次按系统提示允许，允许后自动继续。网站和 IP 对所有应用生效，只处理填写的域名本身，同一 IP 上的其他网站也会直接连接。
 3. 开着时遇到睡眠、换网络或原 VPN 重连，会自动重新核对并继续，不用再点。也可以直接改清单。
 4. 需要 VPN 才能打开的网站可能无法直接连接。遇到问题先关掉开关，再看「打不开怎么办？」。系统权限在「设置 → 权限」，组件、诊断和检查残留在「设置 → 高级」。
@@ -71,7 +71,7 @@ swift test --package-path Packages/PolicyCore -c release -Xswiftc -warnings-as-e
 | 来源 | 连接者 | v0.1 目标（不是已全部实现） |
 | --- | --- | --- |
 | WireGuard .conf | VPN-Splitter | Managed Include/Bypass、IPv4 CIDR 与 DNS |
-| OpenVPN .ovpn | VPN-Splitter | 常见认证、服务器配置审核和本地分流 |
+| OpenVPN .ovpn | VPN-Splitter | 证书或账号密码登录、服务器配置审核和本地分流；不支持一次性验证码 |
 | 现有官方/定制客户端 | 原客户端 | 经验证的全局 VPN + DIRECT 例外 |
 
 不提供按 App/进程、多 VPN 叠加、完整 IPv6、REJECT 执行或系统级 Kill Switch。域名能力是受限 DNS-derived，不保证共享 IP 严格隔离；External Route Helper 对 DOMAIN-SUFFIX 仅解析规则写明的域名本身。External 不承诺 Include，默认不改第三方 DNS。不支持的策略拒绝启用。

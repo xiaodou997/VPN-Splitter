@@ -29,9 +29,9 @@ struct ExternalProfilesPanel: View {
     private var managed: Bool { profiles.mode.managed }
     private var bypass: Bool { profiles.mode == .wireGuardBypass }
     private var byApplication: Bool { profiles.mode.listsApplications }
-    let metadata: WGMetadata?
+    let metadata: ManagedConnectionMetadata?
     /// Chooses which of the connection's lists is used. Nil where only one is.
-    let choose: ((SplitRuleMode) -> Void)?
+    let choose: (@MainActor (SplitRuleMode) -> Void)?
     @State private var query = ""
     @State private var searching = false
     @State private var scope = false
@@ -42,8 +42,8 @@ struct ExternalProfilesPanel: View {
     @FocusState private var focused: Bool
     @Environment(\.splitCompact) private var compact
 
-    init(profiles: ExternalProfilesModel, locked: Bool = false, applications: Bool = false, metadata: WGMetadata? = nil,
-         choose: ((SplitRuleMode) -> Void)? = nil) {
+    init(profiles: ExternalProfilesModel, locked: Bool = false, applications: Bool = false, metadata: ManagedConnectionMetadata? = nil,
+         choose: (@MainActor (SplitRuleMode) -> Void)? = nil) {
         self.profiles = profiles; self.locked = locked; self.metadata = metadata; self.choose = choose
         _applications = State(initialValue: applications || profiles.mode.listsApplications)
     }
@@ -363,7 +363,7 @@ struct ExternalProfilesPanel: View {
                     } catch { self.error = describe(error) }
                 })).toggleStyle(SplitSwitchStyle()).fixedSize()
                     .foregroundStyle(rule.enabled ? SplitStyle.tint : Color.secondary)
-                    .accessibilityLabel(rule.target + (bypass ? " 直接连接" : managed ? " 走 WireGuard" : appTrial && isApp ? " 纳入清单" : " 直连"))
+                    .accessibilityLabel(rule.target + (bypass ? " 直接连接" : managed ? " 走 VPN" : appTrial && isApp ? " 纳入清单" : " 直连"))
             }
             Menu {
                 Button(isApp ? "重新选择应用…" : "编辑…") {
@@ -400,7 +400,7 @@ struct ExternalProfilesPanel: View {
         }
         guard !targets.isEmpty, !byApplication else { return }
         guard let metadata else { throw ExternalProfileError.wireGuardRules }
-        _ = try ManagedWireGuardInput.reviewDraft(metadata, targets: targets.joined(separator: "\n"), scope: profiles.mode.scope)
+        _ = try metadata.review(targets: targets.joined(separator: "\n"), scope: profiles.mode.scope)
     }
     private func contains(_ rule: ExternalSavedRule, excluding: UUID? = nil) -> Bool {
         draft?.rules.contains { $0.id != excluding && $0.kind == rule.kind && $0.target == rule.target } ?? false
@@ -476,7 +476,7 @@ struct ExternalProfilesPanel: View {
             }
         case .importing(let incoming):
             VStack(alignment: .leading, spacing: 16) {
-                Text(managed ? "导入为 WireGuard 方案" : "导入为直连方案").font(.title2.bold())
+                Text(managed ? "导入为走 VPN 的方案" : "导入为直连方案").font(.title2.bold())
                 Text("\(incoming.name) · 共 \(incoming.rules.count) 条，启用 \(incoming.enabledRules.count) 条")
                 List(incoming.rules) { rule in
                     HStack {

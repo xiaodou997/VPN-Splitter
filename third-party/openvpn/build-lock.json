@@ -1,0 +1,42 @@
+{
+  "schema": "openvpn-build-candidate-v1",
+  "reviewed_on": "2026-12-25",
+  "scope": "compile, link and loopback tests; not a release approval",
+  "sources": {
+    "openvpn3": {
+      "version": "3.11.9",
+      "revision": "268396ca6762d0fbc29f3a5fa619765c3a664fa1",
+      "url": "https://codeload.github.com/OpenVPN/openvpn3/tar.gz/268396ca6762d0fbc29f3a5fa619765c3a664fa1",
+      "sha256": "ecf34812eca6f5b87a955e0b545c5d195d77a9808dfc985f0856ee32b1b4ecf6",
+      "size": 2352823,
+      "license": "MPL-2.0 (chosen from MPL-2.0 OR AGPL-3.0-only)"
+    },
+    "asio": {
+      "version": "1.36.0",
+      "revision": "231cb29bab30f82712fcd54faaea42424cc6e710",
+      "url": "https://codeload.github.com/chriskohlhoff/asio/tar.gz/231cb29bab30f82712fcd54faaea42424cc6e710",
+      "sha256": "5def09efbd4be199dd6ddca53a2c99b9eef696f6b430910d896594b04ff59108",
+      "size": 2859119,
+      "license": "BSL-1.0",
+      "patches": "openvpn3/deps/asio/patches"
+    },
+    "openssl": {
+      "version": "3.5.10",
+      "url": "https://github.com/openssl/openssl/releases/download/openssl-3.5.10/openssl-3.5.10.tar.gz",
+      "sha256": "809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03",
+      "size": 53337293,
+      "license": "Apache-2.0"
+    }
+  },
+  "openssl_options": [
+    "darwin64-arm64-cc", "no-shared", "no-apps", "no-tests", "no-docs", "no-module", "no-dso", "no-engine",
+    "no-legacy", "no-autoload-config", "no-ui-console", "no-comp", "no-zlib"
+  ],
+  "defines": ["USE_ASIO", "ASIO_STANDALONE", "USE_OPENSSL", "OPENVPN_EXTERNAL_TUN_FACTORY", "OPENVPN_CORE_API_VISIBILITY_HIDDEN"],
+  "not_built": ["lz4", "lzo", "snappy", "xxHash", "jsoncpp", "OpenVPN 2.x"],
+  "open_gates": [
+    "source availability notice for the MPL files in the shipped app",
+    "signed provider activation and a session with a real server",
+    "sleep, network change and long sessions on a real Mac"
+  ]
+}

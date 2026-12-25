@@ -61,11 +61,9 @@ private final class ManagedSystemPreferences: ManagedPreferenceStore {
         guard terminal(manager), !manager.isOnDemandEnabled, (manager.onDemandRules ?? []).isEmpty,
               let p = manager.protocolConfiguration as? NETunnelProviderProtocol,
               p.username == String(ownerUID), !p.includeAllNetworks, !p.enforceRoutes,
-              let fields = p.providerConfiguration, fields.count == 1,
-              let descriptor = fields[ManagedLaunchContract.profileKey] as? [String: String],
-              let reference = p.passwordReference else { throw ManagedTransferError.selectionChanged }
-        // An old smoke/foreign profile is rejected, not overwritten or silently adopted.
-        let profile = try ManagedProfileDescriptor(propertyList: descriptor)
+              // An old smoke/foreign profile is rejected, not overwritten or silently adopted.
+              let (profile, reference) = try? ManagedLaunchContract.saved(p.providerConfiguration, passwordReference: p.passwordReference)
+        else { throw ManagedTransferError.selectionChanged }
         let handle = try ManagedCredentialHandle(profile: profile, ownerUID: ownerUID, persistentReference: reference)
         cached = manager; cachedHandle = handle
         return handle
@@ -91,9 +89,9 @@ private final class ManagedSystemPreferences: ManagedPreferenceStore {
         let configuration = NETunnelProviderProtocol()
         configuration.providerBundleIdentifier = providerID
         configuration.username = String(ownerUID) // Public owner binding, NOT an authentication claim.
-        configuration.serverAddress = "WireGuard" // Shown by the system only. The server comes with the delivered configuration.
-        configuration.providerConfiguration = ManagedLaunchContract.providerConfiguration(for: new.profile)
-        configuration.passwordReference = new.persistentReference
+        configuration.serverAddress = new.profile.kind.name // Shown by the system only. The server comes with the delivered configuration.
+        configuration.providerConfiguration = ManagedLaunchContract.providerConfiguration(for: new.profile, reference: new.persistentReference)
+        configuration.passwordReference = new.profile.kind == .wireGuard ? new.persistentReference : nil
         configuration.includeAllNetworks = false; configuration.enforceRoutes = false
         manager.protocolConfiguration = configuration
         manager.localizedDescription = "VPN Splitter"
@@ -232,15 +230,16 @@ public final class ManagedAppWorkflow {
     }
     public func save(configuration: Data, policyArchive: Data, binding: ManagedDraftBinding? = nil) async throws {
         // Reject before Keychain preparation or preference publication, not just in UI.
-        let checked = try ManagedWireGuardInput.prepare(configuration: configuration, policyArchive: policyArchive)
-        let material = try checked.withValidatedSource {
-            try ManagedCredentialMaterial(configuration: $0, policyArchive: $1)
-        }
+        let kind = binding?.kind ?? .wireGuard
+        let checked = try CheckedManagedInput.prepare(kind, configuration: configuration, policyArchive: policyArchive)
+        let material = try checked.withValidatedSource { try ManagedCredentialMaterial(configuration: $0, policyArchive: $1) }
         try binding?.check(checked)
         guard (checked.scope == .applications) == !store.applications.isEmpty,
               store.applications.count <= ManagedApplicationRule.maximumCount else { throw ManagedTransferError.capacity }
-        _ = try await transaction.save(material, binding: binding.map { ($0.draft, $0.revision) })
+        _ = try await transaction.save(material, binding: binding.map { ($0.draft, $0.revision) }, kind: kind)
     }
+    /// Whether the saved configuration was made from this file, for instance with this password.
+    public func holds(_ configuration: Data) async -> Bool { await transaction.holds(configuration) }
     public var runtimeAvailable: Bool { Bundle.main.object(forInfoDictionaryKey: "VPNPacketFlowRuntime") as? Bool == true }
     public var connectionStateText: String {
         switch store.submittedStatus {
@@ -274,12 +273,10 @@ public final class ManagedAppWorkflow {
             let loaded = try await transaction.material(for: grant)
             // Old 08C records are rechecked; stored revisions are not semantic validation.
             let checked = try loaded.withContents {
-                try ManagedWireGuardInput.prepare(configuration: $0, policyArchive: $1)
+                try CheckedManagedInput.prepare(grant.handle.profile.kind, configuration: $0, policyArchive: $1)
             }
             try binding?.check(checked)
-            let material = try checked.withValidatedSource {
-                try ManagedCredentialMaterial(configuration: $0, policyArchive: $1)
-            }
+            let material = try checked.withValidatedSource { try ManagedCredentialMaterial(configuration: $0, policyArchive: $1) }
             let envelope = try ManagedDeliveryEnvelope(challenge: challenge, grant: grant, material: material, purpose: purpose)
             try await client.stage(envelope)
             try await store.enable(grant.handle)
@@ -326,9 +323,10 @@ public final class ManagedAppWorkflow {
         }
         store.follow { update() }
         deadline?.cancel()
-        // The extension gives a start 35 seconds; a check needs far less.
+        // The extension gives WireGuard 35 seconds and OpenVPN 45; a check needs far less.
+        let limit = purpose == .check ? 15 : grant.handle.profile.kind == .openVPN ? 50 : 40
         deadline = Task { @MainActor [weak self] in
-            do { try await Task.sleep(for: .seconds(purpose == .check ? 15 : 40)) } catch { return }
+            do { try await Task.sleep(for: .seconds(limit)) } catch { return }
             guard let self else { return }
             if purpose == .run { self.store.stopSubmitted() }
             finish()

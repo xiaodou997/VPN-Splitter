@@ -6,9 +6,9 @@ import ExternalCore
 import SystemConfiguration
 import ProviderConfiguration
 
-/// What the product needs from the managed WireGuard layer.
+/// What the product needs from the delivery layer, for either protocol.
 @MainActor
-protocol WireGuardPort: AnyObject {
+protocol ManagedConnectionPort: AnyObject {
     var selectedProfile: ManagedProfileDescriptor? { get }
     var state: ManagedTunnelState { get }
     var changed: (@MainActor () -> Void)? { get set }
@@ -16,13 +16,14 @@ protocol WireGuardPort: AnyObject {
     func select(_ applications: [ManagedApplicationRule]) -> Bool
     func releaseApplications() async throws
     func save(configuration: Data, policyArchive: Data, binding: ManagedDraftBinding?) async throws
+    func holds(_ configuration: Data) async -> Bool
     func deliver(_ purpose: ManagedDeliveryPurpose, binding: ManagedDraftBinding,
                  revalidate: @escaping @MainActor () async throws -> Void) async throws -> UUID
     func handshakeObserved() async throws -> Bool
     func lastFailure() async -> ManagedRunFailure?
     func cancel()
 }
-extension ManagedAppWorkflow: WireGuardPort {}
+extension ManagedAppWorkflow: ManagedConnectionPort {}
 
 /// What the system uses for every program that nothing else was decided for.
 struct NetworkDefaults: Equatable, Sendable {
@@ -37,50 +38,57 @@ struct NetworkDefaults: Equatable, Sendable {
                      resolvers: value("DNS")?["ServerAddresses"] as? [String] ?? [])
     }
     /// A tunnel for some programs must not become the way, or the name lookup, of all others.
-    func taken(from old: Self, resolvers tunnel: [String]) -> Bool {
+    /// Without knowing the tunnel's resolvers, others on the same network interface are taken for them.
+    func taken(from old: Self, resolvers tunnel: [String]?) -> Bool {
         interface != old.interface && interface?.hasPrefix("utun") == true ||
-            resolvers != old.resolvers && resolvers.contains(where: tunnel.contains)
+            resolvers != old.resolvers && (tunnel.map { resolvers.contains(where: $0.contains) } ?? (interface == old.interface))
     }
 }
 
-/// The WireGuard connection of the product: one press connects, one disconnects. The
+/// The WireGuard or OpenVPN connection of the product: one press connects, one disconnects. The
 /// extension owns the routes and removes them with the tunnel, also when this app is
 /// gone, so nothing here has to be recovered later. A changed network or a sleeping Mac
 /// does not end the connection either.
 @MainActor
-final class WireGuardConnection: ObservableObject {
+final class ManagedConnection: ObservableObject {
     enum Phase { case idle, preparing, authorizing, connecting, connected, waiting, stopping }
     enum Failure: Error {
-        case install, otherVPN, foreign, noFile, file, differentFile, applications, tooMany, everyone, held
+        case install, otherVPN, foreign, noFile, file, lost, noAccount, differentFile, applications, tooMany, everyone, held
 
         var message: String {
             switch self {
             case .install: "请把 VPN Splitter 放进「应用程序」文件夹，再从那里打开。"
-            case .otherVPN: "检测到其他 VPN 正在运行。请先在它的应用里断开，再连接 WireGuard。"
+            case .otherVPN: "检测到其他 VPN 正在运行。请先在它的应用里断开，再重新连接。"
             case .foreign: "系统里的 VPN 配置被改动过，或属于这台 Mac 的其他用户。请在「系统设置 → VPN」中移除 VPN Splitter 后重试。"
             case .noFile: "这个连接还缺少密钥。请选择原来的 .conf 文件，只需要一次。"
             case .file: "无法使用钥匙串中的配置。请解锁这台 Mac 后重试，或重新选择原来的 .conf 文件。"
+            case .lost: "找不到这个连接保存的配置。请在「管理连接」里移除它，再重新导入 .ovpn 文件。"
+            case .noAccount: "请先填写这个连接的账号和密码。"
             case .applications: "有应用无法确认身份，或装了多个版本。请在规则里重新选择它，或先关闭它的开关。"
             case .tooMany: "选中的应用包含的组件太多。请减少几个应用再连接。"
             case .everyone: "这台 Mac 没有把选中的应用和其他应用分开，已断开 VPN，所有应用恢复直接连接。"
             case .held: "VPN 已断开，但系统还没有确认放开选中的应用。如果它们不能上网，请在「系统设置 → VPN」中移除 VPN Splitter。"
-            case .differentFile: "这个文件和添加连接时的内容不同。如果配置已更新，请在「连接方式」中重新导入。"
+            case .differentFile: "这个文件和添加连接时的内容不同。如果配置已更新，请移除这个连接，再重新添加。"
             }
         }
     }
+    /// What the user has to give before the next try can work.
+    enum Need { case file, account }
     static let available: Bool = ApplicationSplit.available &&
         Bundle.main.object(forInfoDictionaryKey: "VPNPacketFlowRuntime") as? Bool == true
+    /// The OpenVPN engine is a build option of its own.
+    static let takesOpenVPN = Bundle.main.object(forInfoDictionaryKey: "VPNOpenVPNRuntime") as? Bool == true
 
     @Published private(set) var phase = Phase.idle
     /// The server has answered since this connection started.
     @Published private(set) var answered = false
     @Published private var silent = false
-    @Published private(set) var needsFile = false
+    @Published private(set) var needs: Need?
     @Published private(set) var feedback: String?
     @Published private(set) var failed = false
     let enabled: Bool
     private let files: ManagedConfigurationFiles?
-    private let openPort: @MainActor () throws -> any WireGuardPort
+    private let openPort: @MainActor () throws -> any ManagedConnectionPort
     private let otherVPN: @MainActor () async throws -> Bool
     private let allowExtension: @MainActor (_ asking: @MainActor () -> Void) async throws -> Void
     private let programs: @Sendable (ExternalProfileWorkspace) async throws -> [ManagedApplicationRule]
@@ -89,9 +97,9 @@ final class WireGuardConnection: ObservableObject {
     /// Set while the system holds a switched-on configuration for programs, also after a crash.
     private let holding = "wireGuardHoldsApplications"
     private var before: NetworkDefaults?
-    private var resolvers: [String] = []
+    private var resolvers: [String]?
     private var whenIdle: (() -> Void)?
-    private var port: (any WireGuardPort)?
+    private var port: (any ManagedConnectionPort)?
     private var job: Task<Void, Never>?
     private var watch: Task<Void, Never>?
     private var connected = false
@@ -101,10 +109,10 @@ final class WireGuardConnection: ObservableObject {
     private var saveAgain = false
 
     init(enabled: Bool, files: ManagedConfigurationFiles?,
-         openPort: @escaping @MainActor () throws -> any WireGuardPort,
+         openPort: @escaping @MainActor () throws -> any ManagedConnectionPort,
          otherVPN: @escaping @MainActor () async throws -> Bool,
          allowExtension: @escaping @MainActor (_ asking: @MainActor () -> Void) async throws -> Void,
-         programs: @escaping @Sendable (ExternalProfileWorkspace) async throws -> [ManagedApplicationRule] = WireGuardConnection.installed,
+         programs: @escaping @Sendable (ExternalProfileWorkspace) async throws -> [ManagedApplicationRule] = ManagedConnection.installed,
          network: @escaping @MainActor () -> NetworkDefaults = NetworkDefaults.current, defaults: UserDefaults = .standard) {
         self.enabled = enabled; self.files = files; self.openPort = openPort
         self.otherVPN = otherVPN; self.allowExtension = allowExtension
@@ -177,12 +185,12 @@ final class WireGuardConnection: ObservableObject {
         case .authorizing: "等待系统授权"
         case .connecting: "正在连接"
         case .connected: answered ? "已连接" : unanswered ? "服务器没有回应" : "等待服务器回应"
-        case .waiting: "网络中断，恢复后自动继续"
+        case .waiting: "正在重新连接"
         case .stopping: "正在断开"
         }
     }
 
-    func dismiss() { feedback = nil; failed = false; needsFile = false }
+    func dismiss() { feedback = nil; failed = false; needs = nil }
 
     func connect(_ source: ConnectionSelection) {
         guard enabled, phase == .idle, source.canReview else { return }
@@ -195,10 +203,12 @@ final class WireGuardConnection: ObservableObject {
                 let applications = document.choice.mode.listsApplications ? try await applications(document.workspace) : []
                 guard let files else { throw Failure.install }
                 let file: Data
+                let own = document.binding.kind == .openVPN
                 do {
-                    guard let value = try await files.read(document.binding.draft) else { throw Failure.noFile }
+                    guard let value = try await files.read(document.binding.draft, document.binding.kind) else { throw Failure.noFile }
+                    if own, try !ManagedOpenVPNFile(value).complete { throw Failure.noAccount }
                     file = value
-                } catch { throw error as? Failure ?? .file }
+                } catch { throw own ? error as? Failure == .noAccount ? .noAccount : .lost : error as? Failure ?? .file }
                 guard try await !otherVPN() else { throw Failure.otherVPN }
                 try await allowExtension { self.phase = .authorizing }
                 try Task.checkCancellation()
@@ -208,12 +218,15 @@ final class WireGuardConnection: ObservableObject {
                 catch ManagedTransferError.selectionChanged { throw Failure.foreign }
                 let same = port.select(applications)
                 if !applications.isEmpty { defaults.set(true, forKey: holding) }
-                if saveAgain || !same || !document.binding.matches(port.selectedProfile) {
+                // The record may be older than the file, for instance after a new password.
+                var current = !saveAgain && same && document.binding.matches(port.selectedProfile)
+                if current { current = await port.holds(file) }
+                if !current {
                     try await port.save(configuration: file, policyArchive: document.binding.archive, binding: document.binding)
                 }
                 saveAgain = true
                 before = applications.isEmpty ? nil : network()
-                resolvers = document.choice.draft.wireGuard?.dnsServers ?? []
+                resolvers = document.choice.draft.wireGuard?.dnsServers // OpenVPN learns them from the server.
                 _ = try await port.deliver(.run, binding: document.binding) { [self] in
                     // Starting ours would make the system end another VPN.
                     guard try await !otherVPN() else { throw Failure.otherVPN }
@@ -224,7 +237,7 @@ final class WireGuardConnection: ObservableObject {
                 guard phase != .stopping else { return }
                 await settle()
                 guard !failed, !Task.isCancelled, !(error is CancellationError) else { return }
-                needsFile = error as? Failure == .noFile || error as? Failure == .file
+                needs = switch error as? Failure { case .noFile, .file: .file; case .noAccount: .account; default: nil }
                 fail(Self.message(error))
             }
         }
@@ -258,7 +271,7 @@ final class WireGuardConnection: ObservableObject {
         update()
     }
 
-    private func control() throws -> any WireGuardPort {
+    private func control() throws -> any ManagedConnectionPort {
         if let port { return port }
         let value = try openPort()
         value.changed = { [weak self] in self?.update() }
@@ -315,7 +328,10 @@ final class WireGuardConnection: ObservableObject {
                 let reason = asked ? nil : await port.lastFailure()
                 if holdsApplications { await settle() }
                 guard phase == .idle, !asked, !failed else { return }
-                if let reason { fail(Self.message(reason)) }
+                if let reason {
+                    fail(Self.message(reason))
+                    if reason == .credentials || reason == .keyPassword { needs = .account }
+                }
                 else if connected { feedback = "VPN 已断开，网络恢复为直接连接。" }
                 else { fail("没有连接成功，网络设置没有改变。请重试。") }
             }
@@ -345,12 +361,21 @@ final class WireGuardConnection: ObservableObject {
         case .otherVPN: Failure.otherVPN.message
         case .serverName: "找不到配置里的服务器。请检查网络，或向提供方确认服务器地址。"
         case .ruleConflict: "有规则和当前网络的地址冲突。请修改规则，或换一个网络再试。"
-        case .configuration: "这份配置无法使用。请向提供方索取新的 .conf 文件，再重新导入。"
-        case .engine: "WireGuard 意外停止，已恢复直接连接。请重新连接。"
+        case .configuration: "这份配置无法使用。请向提供方索取新的配置文件，再重新添加。"
+        case .engine: "VPN 意外停止，已恢复直接连接。请重新连接。"
         case .settings: "系统没有接受 VPN 设置。请重新连接；仍不行时重启这台 Mac。"
         case .cleanup: "VPN 已停止，但系统没有确认设置已撤销。如果上网异常，请重启这台 Mac。"
         case .routing: "系统没有按所选的方式分流，VPN 没有启动。请重新连接。"
         case .unavailable: "连接没有建立。请重新连接。"
+        case .credentials: "服务器没有接受账号或密码。请核对后重新输入。"
+        case .oneTimeCode: "这个服务器要求一次性验证码或网页登录，目前还不支持。"
+        case .serverIdentity: "无法确认服务器的身份，已停止连接。请向提供方索取新的配置文件。"
+        case .clientIdentity: "服务器没有接受配置里的证书，它可能已过期。请向提供方索取新的配置文件。"
+        case .refused: "服务器结束了连接。请稍后重试，或联系提供方。"
+        case .keyPassword: "私钥密码不正确。请重新输入。"
+        case .noAddress: "服务器没有分配可用的 IPv4 地址。请联系提供方。"
+        case .encryption: "服务器只支持过时的加密方式，已停止连接。请联系提供方。"
+        case .silent: "服务器没有回应。请检查网络，或向提供方确认服务器地址。"
         }
     }
     static func message(_ error: any Error) -> String {
@@ -361,8 +386,8 @@ final class WireGuardConnection: ObservableObject {
         case let failure as ApplicationSplitFailure: return failure.message
         case ManagedTransferError.publicationUnconfirmed:
             return "系统没有保存 VPN 配置。请再试一次，并在系统提示中选择「允许」。"
-        case ManagedTransferError.busy: return "已有另一个 VPN Splitter 在使用 WireGuard。请先退出它。"
-        case ManagedTransferError.invalidIdentity: return "此版本的签名不完整，不能连接 WireGuard。请重新安装。"
+        case ManagedTransferError.busy: return "已有另一个 VPN Splitter 在连接 VPN。请先退出它。"
+        case ManagedTransferError.invalidIdentity: return "此版本的签名不完整，不能连接 VPN。请重新安装。"
         case ManagedTransferError.connectionClosed, ManagedTransferError.unavailable:
             return "网络扩展没有回应。请稍后重试；仍不行时，在「\(ApplicationSplit.extensionSettingsPath)」中确认已允许。"
         default: return "没有连接成功，网络设置没有改变。请重试。"

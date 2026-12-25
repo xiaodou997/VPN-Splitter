@@ -19,7 +19,9 @@ TUNNEL_SOURCES = ("apps/macos/PacketTunnel/PacketTunnelProvider.swift",
                   "integrations/wireguard/ManagedWireGuardNativeInput.swift",
                   "integrations/wireguard/ManagedServerNames.swift",
                   "integrations/wireguard/ManagedUnderlayMonitor.swift",
+                  "integrations/wireguard/ManagedTunnelSession.swift",
                   "integrations/wireguard/ManagedPacketFlowSession.swift")
+OPENVPN_SOURCES = ("integrations/openvpn/OpenVPNEngine.swift", "integrations/openvpn/ManagedOpenVPNSession.swift")
 
 def network_extensions(wireguard):
     return [PROXY, TUNNEL] if wireguard else [PROXY]
@@ -37,9 +39,11 @@ def service_plist():
                 [APP_ID]}
 
 def generate(root: Path, run: Path, generator=None, *, applications=False, signed=False,
-             wireguard=False, team=None) -> Path:
+             wireguard=False, openvpn=False, team=None) -> Path:
     if wireguard and not applications:
         raise ValueError("E_FLOW_WIREGUARD_NEEDS_APPLICATIONS")
+    if openvpn and not wireguard: # Both protocols share one provider and its delivery.
+        raise ValueError("E_FLOW_OPENVPN_NEEDS_WIREGUARD")
     root = root.resolve(); run = run.resolve(); gen = generator or load_generator(root)
     project = copy.deepcopy(gen.build_project()); objects = project["objects"]
     folder = run / "flow-project"; folder.mkdir(mode=0o700)
@@ -92,7 +96,8 @@ def generate(root: Path, run: Path, generator=None, *, applications=False, signe
             info.update(VPNPacketFlowRuntime=True, VPNManagedAppIdentifier=APP_ID,
                         VPNManagedProviderIdentifier=EXTENSION_ID, VPNManagedTeamIdentifier=team or "",
                         VPNManagedAppGroup=group, VPNManagedMachService=group + ".credentials")
-            info["NSSystemExtensionUsageDescription"] = "识别所选应用的新连接，并建立你导入的 WireGuard 连接。"
+            info["NSSystemExtensionUsageDescription"] = "让你选择的应用和网站走指定的网络，并连接你导入的 VPN。"
+            if openvpn: info["VPNOpenVPNRuntime"] = True
         # One system extension holds both providers; the system runs them in one process.
         ext_info["NetworkExtension"]["NEProviderClasses"]["com.apple.networkextension.packet-tunnel"] = \
             "ExternalFlowProbe.PacketTunnelProvider"
@@ -106,7 +111,7 @@ def generate(root: Path, run: Path, generator=None, *, applications=False, signe
     if wireguard:
         for rights in (app_rights, ext_rights):
             rights["com.apple.security.application-groups"] = [group]
-        # WireGuard binds a local UDP port, which the sandbox counts as a server.
+        # Both protocols use a local UDP port, which the sandbox counts as a server.
         ext_rights["com.apple.security.network.server"] = True
     app_ent = folder / "app.entitlements"; app_ent.write_bytes(plistlib.dumps(app_rights))
     ext_ent = folder / "extension.entitlements"; ext_ent.write_bytes(plistlib.dumps(ext_rights))
@@ -144,6 +149,7 @@ def generate(root: Path, run: Path, generator=None, *, applications=False, signe
         objects[gen.ident("app.resources")]["files"].append(add("owl.build", isa="PBXBuildFile", fileRef=brand))
     tunnel_sources = [base / "main.swift"]
     if wireguard: tunnel_sources += [root / name for name in TUNNEL_SOURCES]
+    if openvpn: tunnel_sources += [root / name for name in OPENVPN_SOURCES]
     for role, sources in (("app", app_sources), ("tunnel", tunnel_sources)):
         for source in sources:
             if source.is_symlink() or not source.is_file(): raise ValueError("E_FLOW_SOURCE")
@@ -246,6 +252,11 @@ def generate(root: Path, run: Path, generator=None, *, applications=False, signe
             ext["OTHER_LDFLAGS"] = ["$(inherited)", "-L" + str(run / "lib"), "-force_load", str(run / "lib/libwg-go.a"),
                                     "-lresolv", "-framework", "Security", "-framework", "CoreFoundation",
                                     "-framework", "SystemConfiguration"]
+        if openvpn:
+            ext["SWIFT_ACTIVE_COMPILATION_CONDITIONS"].append("VPNSPLITTER_OPENVPN_RUNTIME")
+            ext["SWIFT_INCLUDE_PATHS"] = ["$(inherited)", str(run / "openvpn")]
+            ext["OTHER_LDFLAGS"] += [str(run / "openvpn/libsplitter-openvpn.a"), "-lc++",
+                                     "-framework", "IOKit", "-framework", "CoreServices"]
         if name == "DeveloperID":
             ext.update({
                 "CODE_SIGN_STYLE": "Manual",

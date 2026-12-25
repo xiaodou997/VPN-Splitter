@@ -22,7 +22,7 @@ private final class TestTunnelPort: TunnelPort {
     func refresh() async throws {}
     func save(configuration: Data, policyArchive: Data, binding: ManagedDraftBinding?) async throws {
         let binding = try XCTUnwrap(binding)
-        try binding.check(ManagedWireGuardInput.prepare(configuration: configuration, policyArchive: policyArchive))
+        try binding.check(CheckedManagedInput.prepare(.wireGuard, configuration: configuration, policyArchive: policyArchive))
         selectedProfile = try ManagedProfileDescriptor(profileID: binding.draft, credentialID: UUID(),
             policyRevision: binding.revision, generation: 1)
     }

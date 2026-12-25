@@ -11,8 +11,9 @@ extension ManagedCredentialVault {
     /// never the new Mach-service App Group. No login/System Keychain fallback exists.
     public static func forContainingApp(expectedBundleIdentifier: String) throws -> ManagedCredentialVault {
         let applicationID = try ManagedAppKeychain.containingApp(expectedBundleIdentifier)
-        let backend = ManagedAppKeychain(service: expectedBundleIdentifier + ".managed-credentials.v1", accessGroup: applicationID)
-        return try ManagedCredentialVault(backend: backend, ownerUID: getuid())
+        let keychain = ManagedAppKeychain(service: expectedBundleIdentifier + ".managed-credentials.v1", accessGroup: applicationID)
+        let files = try ManagedPrivateFiles.forContainingApp(expectedBundleIdentifier)
+        return try ManagedCredentialVault(backend: ManagedRecordStorage(keychain: keychain, files: files), ownerUID: getuid())
     }
 }
 
@@ -21,7 +22,16 @@ extension ManagedConfigurationFiles {
     public static func forContainingApp(expectedBundleIdentifier: String) throws -> ManagedConfigurationFiles {
         let applicationID = try ManagedAppKeychain.containingApp(expectedBundleIdentifier)
         return ManagedConfigurationFiles(backend: ManagedAppKeychain(
-            service: expectedBundleIdentifier + ".wireguard-files.v1", accessGroup: applicationID))
+            service: expectedBundleIdentifier + ".wireguard-files.v1", accessGroup: applicationID),
+            own: try ManagedPrivateFiles.forContainingApp(expectedBundleIdentifier))
+    }
+}
+
+extension ManagedPrivateFiles {
+    /// Nothing is created before the first OpenVPN connection is saved.
+    static func forContainingApp(_ bundleIdentifier: String) throws -> ManagedPrivateFiles {
+        let base = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+        return .init(directory: base.appendingPathComponent(bundleIdentifier + ".openvpn", isDirectory: true), ownerUID: getuid())
     }
 }
 
