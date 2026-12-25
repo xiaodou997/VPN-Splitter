@@ -76,7 +76,7 @@ final class SplitProduct: ObservableObject {
     }
 
     func status(_ rule: ExternalSavedRule) -> RuleRowStatus {
-        guard !managed else { return .managed(rule, mode, connected: tunnel.phase == .connected) }
+        guard !managed else { return .managed(rule, mode, connected: tunnel.phase == .connected, site: tunnel.sites[rule.target]) }
         var live = RuleRowStatus.Live(state: power.state)
         if rule.kind == .application {
             let rows = split.components[rule.id] ?? []

@@ -7,8 +7,8 @@ public struct ManagedDraftBinding: Sendable {
     public let draft: UUID
     public let revision: UUID
     public let archive: Data
+    public let rules: ManagedTrafficRules
     private let metadata: ManagedConnectionMetadata
-    private let scope: ManagedTrafficScope
 
     public var kind: ManagedProtocol { metadata.kind }
 
@@ -17,8 +17,8 @@ public struct ManagedDraftBinding: Sendable {
         self.draft = draft
         self.revision = revision
         self.metadata = metadata
-        self.scope = scope
         archive = try ManagedWireGuardInput.encodePolicy(targets, scope: scope)
+        rules = try ManagedWireGuardInput.decode(archive)
     }
 
     public func matches(_ profile: ManagedProfileDescriptor?) -> Bool {
@@ -26,7 +26,7 @@ public struct ManagedDraftBinding: Sendable {
     }
 
     public func check(_ input: CheckedManagedInput) throws {
-        guard input.metadata == metadata, input.scope == scope, input.policy == (try ManagedWireGuardInput.decodePolicy(archive)) else {
+        guard input.metadata == metadata, input.rules == rules else {
             throw ManagedTransferError.selectionChanged
         }
     }

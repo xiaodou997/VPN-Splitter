@@ -204,3 +204,16 @@ func assemblyRejectsEndpointWithoutResolvingOrEchoing(_ endpoint: String) {
 @Test func assemblyRouteBudgetIsAppliedWithoutTruncation() {
     #expect(throws: (any Error).self) { try prepare(limits: .init(maxRoutes: 1)) }
 }
+
+@Test func assemblyResolversForWebsitesAnswerForThoseAlone() throws {
+    let value = try prepare(source(dns: ["1.1.1.1"]), dns: .useConfigurationFor(["example.com", "www.example.com"]))
+    #expect(value.settings.input.dns == .tunnelMatching(servers: [try IPv4Address("1.1.1.1")], domains: ["example.com", "www.example.com"]))
+    #expect(value.settings.includedRoutes.map(\.cidr.description) == ["1.1.1.1/32", "10.9.0.0/16"])
+    // No name, a name that would mean everything, the same name twice, or too many.
+    for names in [[], [""], ["local"], ["example.com", "example.com"], (1...65).map { "s\($0).example.com" }] {
+        #expect(throws: SettingsError.dnsChoice, "\(names.prefix(2))") { try prepare(source(dns: ["1.1.1.1"]), dns: .useConfigurationFor(names)) }
+    }
+    #expect(throws: (any Error).self) { try prepare(source(), dns: .useConfigurationFor(["example.com"])) }
+    let everything = try IPv4Policy(defaultAction: .vpn, rules: [rule("203.0.113.0/24", action: .direct)])
+    #expect(throws: SettingsError.dnsChoice) { try prepare(source(dns: ["1.1.1.1"]), policy: everything, dns: .useConfigurationFor(["example.com"])) }
+}

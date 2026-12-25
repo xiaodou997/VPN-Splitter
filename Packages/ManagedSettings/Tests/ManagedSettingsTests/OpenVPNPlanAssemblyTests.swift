@@ -42,3 +42,14 @@ private func prepare(_ source: OpenVPNPlanSource = source(), _ policy: IPv4Polic
         try prepare(source(), rules, context: .init(sessionID: "openvpn-test", backendID: "wireguard", generation: 3, networkEpoch: 1))
     }
 }
+@Test func openVPNResolversForWebsitesAreReachedThroughTheTunnel() throws {
+    let list = try policy("10.9.0.0/16", .vpn, other: .direct)
+    let named = OpenVPNPlanSource(address: "10.8.0.6", prefix: 24, servers: ["198.51.100.20"], dnsServers: ["10.8.0.1"], domains: ["example.com"], mtu: 1400)
+    let draft = try prepare(named, list)
+    #expect(draft.input.dns == .tunnelMatching(servers: [try IPv4Address("10.8.0.1")], domains: ["example.com"]))
+    #expect(draft.includedRoutes.map(\.cidr.description) == ["10.8.0.1/32", "10.9.0.0/16"])
+    // Nothing else is needed: the resolver alone is a reason to connect.
+    #expect(try prepare(named, IPv4Policy(defaultAction: .direct, rules: [])).includedRoutes.map(\.cidr.description) == ["10.8.0.1/32"])
+    // A connection for everything asks its resolvers about everything.
+    #expect(throws: SettingsError.dnsChoice) { try prepare(named, policy("192.0.2.0/24", .direct, other: .vpn)) }
+}

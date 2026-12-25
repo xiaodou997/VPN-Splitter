@@ -21,7 +21,8 @@ struct RuleListEditor {
     var takesApplications: Bool { mode == .external || mode.listsApplications }
     var takesTargets: Bool { !mode.listsApplications }
 
-    func check(_ targets: [String]) throws {
+    /// `besides`: what stays in the same list. Nil is the whole list as it is now.
+    func check(_ targets: [String], besides: [ExternalSavedRule]? = nil) throws {
         guard mode.managed else {
             for target in targets {
                 if let block = try? IPv4CIDR(target), block.prefixLength < ExternalSites.widestPrefix {
@@ -33,6 +34,8 @@ struct RuleListEditor {
         guard !targets.isEmpty, !mode.listsApplications else { return }
         guard let metadata else { throw ExternalProfileError.wireGuardRules }
         _ = try metadata.review(targets: targets.joined(separator: "\n"), scope: mode.scope)
+        let sites = (besides ?? rules).filter { $0.enabled && $0.kind == .domain }.map(\.target) + targets.filter(ManagedTrafficRules.isSite)
+        guard Set(sites).count <= ManagedTrafficRules.maximumSites else { throw ManagedWireGuardInputError.siteLimit }
     }
     func contains(_ rule: ExternalSavedRule, excluding: UUID? = nil) -> Bool {
         rules.contains { $0.id != excluding && $0.kind == rule.kind && $0.target == rule.target }
@@ -59,7 +62,7 @@ struct RuleListEditor {
         guard !contains(edited, excluding: rule.id) else { throw RuleInputError.duplicate }
         edited.enabled = rule.enabled
         try mode.validate([edited])
-        if edited.enabled { try check([edited.target]) }
+        if edited.enabled { try check([edited.target], besides: rules.filter { $0.id != rule.id }) }
         try profiles.replace(rule.id, with: edited)
     }
     func enable(_ rule: ExternalSavedRule, _ on: Bool) throws {
@@ -112,10 +115,20 @@ struct RuleRowStatus: Equatable {
         return .init(text: "正在直接连接", tone: .good)
     }
 
-    static func managed(_ rule: ExternalSavedRule, _ mode: SplitRuleMode, connected: Bool) -> Self {
+    /// `site`: what the connection found out about the website of this entry.
+    static func managed(_ rule: ExternalSavedRule, _ mode: SplitRuleMode, connected: Bool, site: ManagedSiteState? = nil) -> Self {
         if mode.listsApplications != (rule.kind == .application) { return .init(text: "在这种方式下不起作用") }
         if rule.kind == .application, rule.applicationIdentifier == nil { return .init(text: "请重新选择这个应用", tone: .attention) }
         guard rule.enabled, connected else { return .init() }
+        if rule.kind == .domain {
+            switch site ?? .looking {
+            case .looking: return .init(text: "正在查地址")
+            case .unanswered: return .init(text: "查不到地址，没有生效", tone: .attention)
+            case .unusable:
+                return .init(text: mode == .wireGuardBypass ? "它的地址不能直接连接，没有生效" : "它的地址不能走 VPN，没有生效", tone: .attention)
+            case .used: break
+            }
+        }
         return .init(text: mode == .wireGuardBypass ? "直接连接" : "走 VPN", tone: .good)
     }
 }

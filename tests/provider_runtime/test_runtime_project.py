@@ -88,7 +88,7 @@ class RuntimeProjectTests(unittest.TestCase):
         self.assertNotIn('generateNetworkSettings(', host)
     def test_all_new_native_sources_parse_with_runtime_condition(self):
         sources = ['apps/macos/PacketTunnel/PacketTunnelProvider.swift', 'apps/macos/App/ManagedConfigurationView.swift',
-            'integrations/wireguard/ManagedServerNames.swift', 'integrations/wireguard/ManagedUnderlayMonitor.swift', 'integrations/wireguard/ManagedTunnelSession.swift', 'integrations/wireguard/ManagedPacketFlowSession.swift',
+            'integrations/wireguard/ManagedServerNames.swift', 'integrations/wireguard/ManagedUnderlayMonitor.swift', 'integrations/wireguard/ManagedTunnelSession.swift', 'integrations/wireguard/ManagedSites.swift', 'integrations/wireguard/ManagedSiteLookup.swift', 'integrations/wireguard/ManagedPacketFlowSession.swift',
             'integrations/openvpn/OpenVPNEngine.swift', 'integrations/openvpn/ManagedOpenVPNSession.swift',
             'Packages/ProviderConfiguration/Sources/ProviderConfiguration/ManagedNativeApp.swift',
             'Packages/ProviderConfiguration/Sources/ProviderConfiguration/ManagedAuthenticatedXPC.swift']

@@ -24,7 +24,7 @@ final class ConnectionPort: ManagedConnectionPort {
     var refreshError: ManagedTransferError?
     var deliveryError: ManagedTransferError?
     var beforeCommit: (() -> Void)?
-    var answers = false
+    var answers = false, sites: [ManagedSiteState] = []
     var reason: ManagedRunFailure?
     var applications: [ManagedApplicationRule] = [], selected: [ManagedApplicationRule] = []
     var releases = 0
@@ -55,7 +55,7 @@ final class ConnectionPort: ManagedConnectionPort {
         deliveries += 1; state = .connecting
         return UUID()
     }
-    func handshakeObserved() async throws -> Bool { answers }
+    func report() async throws -> ManagedRunReport { .init(answered: answers, sites: sites) }
     func lastFailure() async -> ManagedRunFailure? { reason }
     func cancel() { cancels += 1; if state != .idle { become(.stopping) } }
     func become(_ next: ManagedTunnelState) { state = next; changed?() }
@@ -160,6 +160,44 @@ final class ManagedConnectionTests: XCTestCase {
         try await addRule("10.20.2.0/24")
         link.connect(source); try await wait { link.phase == .connecting }
         XCTAssertEqual(port.saves, 2); XCTAssertEqual(port.deliveries, 3)
+    }
+
+    func testWebsitesOfTheListSayHowTheyAreDoing() async throws {
+        let link = try await prepare(); defer { clean() }
+        try await addRule("shop.example.com"); try await addRule("example.org")
+        link.connect(source); try await wait { link.phase == .connecting }
+        XCTAssertTrue(link.sites.isEmpty)
+        port.answers = true; port.sites = [.used(2), .looking]
+        port.become(.connected)
+        try await wait { link.answered && link.sites == ["shop.example.com": .used(2), "example.org": .looking] }
+        port.sites = [.used(3), .unanswered] // It goes on after the server has answered.
+        try await wait { link.sites["example.org"] == .unanswered }
+        port.sites = [.looking] // Of another list: not a state of these.
+        try await Task.sleep(for: .milliseconds(1100))
+        XCTAssertEqual(link.sites, ["shop.example.com": .used(3), "example.org": .unanswered])
+        link.stop(); port.become(.idle)
+        XCTAssertTrue(link.sites.isEmpty)
+        // Nothing of the list could be used: said in words that name the websites.
+        port.reason = .siteName
+        link.connect(source); try await wait { link.phase == .connecting }
+        port.become(.idle); try await wait { link.feedback != nil }
+        XCTAssertTrue(try XCTUnwrap(link.feedback).contains("网站"))
+    }
+    func testAListHoldsAtMostThirtyTwoWebsitesThatAreOn() async throws {
+        _ = try await prepare(); defer { clean() }
+        let rules = try XCTUnwrap(source.selected?.rules), editor = RuleListEditor(profiles: rules, metadata: source.selected?.metadata)
+        func settled() async throws { try await wait { !self.source.locked && self.source.canReview } }
+        try editor.add((1...31).map { "s\($0).example.com" }.joined(separator: "\n")); try await settled()
+        XCTAssertThrowsError(try editor.add("a.example.org\nb.example.org")) { XCTAssertEqual($0 as? ManagedWireGuardInputError, .siteLimit) }
+        try editor.add("a.example.org"); try await settled()
+        XCTAssertThrowsError(try editor.add("b.example.org"))
+        let last = try XCTUnwrap(rules.editor.draft?.rules.last)
+        try editor.edit(last, "b.example.org"); try await settled() // The same number as before.
+        try editor.enable(try XCTUnwrap(rules.editor.draft?.rules.last), false); try await settled()
+        try editor.add("c.example.org"); try await settled()
+        XCTAssertThrowsError(try editor.enable(try XCTUnwrap(rules.editor.draft?.rules.first { $0.target == "b.example.org" }), true))
+        try editor.add("10.20.9.0/24"); try await settled() // Addresses have a limit of their own.
+        XCTAssertEqual(rules.editor.draft?.rules.count, 35)
     }
 
     func testNothingStartsNextToAnotherVPN() async throws {

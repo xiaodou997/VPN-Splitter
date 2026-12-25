@@ -39,12 +39,13 @@ final class IncludeDraftTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(copy.rules.last?.applicationIdentifier, "org.example.App")
     }
 
-    func testWireGuardBatchNeverExpandsHostBitsOrIncludesDomains() throws {
-        for row in ["example.com", "10.20.2.1/24", "IP-CIDR,10.20.2.1/24", "APP,Example", "::1"] {
+    func testWireGuardBatchTakesWebsitesAndNeverExpandsHostBits() throws {
+        for row in ["DOMAIN-SUFFIX,example.com", "DOMAIN-KEYWORD,video", "10.20.2.1/24", "IP-CIDR,10.20.2.1/24", "APP,Example", "::1"] {
             XCTAssertThrowsError(try ExternalRuleTransfer.textRules("10.20.1.7\n" + row, mode: .wireGuard))
         }
-        let rules = try ExternalRuleTransfer.textRules("10.20.1.7\n# note\n10.20.2.0/24", mode: .wireGuard)
-        XCTAssertEqual(rules.map(\.target), ["10.20.1.7/32", "10.20.2.0/24"])
+        let rules = try ExternalRuleTransfer.textRules("10.20.1.7\n# note\n10.20.2.0/24\nWww.Example.com", mode: .wireGuard)
+        XCTAssertEqual(rules.map(\.target), ["10.20.1.7/32", "10.20.2.0/24", "www.example.com"])
+        XCTAssertThrowsError(try ExternalRuleTransfer.textRules("example.com", mode: .wireGuardApplications))
     }
 
     func testStoreSeparatesExternalAndTwoIdenticallyNamedDrafts() async throws {
@@ -105,7 +106,16 @@ final class IncludeDraftTests: XCTestCase, @unchecked Sendable {
         }
         XCTAssertEqual(try ExternalSavedProfile(name: "Empty").wireGuardReviewTargets(.wireGuardBypass), "")
         XCTAssertThrowsError(try ExternalSavedProfile(name: "Empty").wireGuardReviewTargets())
-        XCTAssertThrowsError(try SplitRuleMode.wireGuardBypass.validate([.init(kind: .domain, target: "example.org")]))
+        // Websites belong to both lists of addresses, one name each.
+        let site = ExternalSavedRule(kind: .domain, target: "example.org")
+        for mode in [SplitRuleMode.wireGuard, .wireGuardBypass] {
+            XCTAssertNoThrow(try mode.validate([site]))
+            XCTAssertEqual(try ExternalSavedProfile(name: "Site", rules: [site]).wireGuardReviewTargets(mode), "example.org")
+            for kind in [ExternalSavedRuleKind.domainSuffix, .domainKeyword] {
+                XCTAssertThrowsError(try mode.validate([.init(kind: kind, target: "example.org", enabled: false)]))
+            }
+        }
+        XCTAssertThrowsError(try SplitRuleMode.wireGuardApplications.validate([site]))
     }
 
     func testApplicationsAreAListOfTheirOwn() async throws {

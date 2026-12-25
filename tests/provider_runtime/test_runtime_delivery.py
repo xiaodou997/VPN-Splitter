@@ -11,7 +11,7 @@ class RuntimeDeliveryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix='vpnsplitter-run-delivery-') as d:
             exe = Path(d) / 'harness'
             p = subprocess.run(['swiftc', '-swift-version', '6', '-warnings-as-errors', '-parse-as-library',
-                str(source / 'ManagedDeliveryProtocol.swift'), str(source / 'ManagedRunAuthorization.swift'),
+                str(source / 'ManagedDeliveryProtocol.swift'), str(source / 'ManagedRunAuthorization.swift'), str(source / 'ManagedSiteState.swift'),
                 str(FIXTURES / 'DeliveryRuntimeDoubles.swift'), str(FIXTURES / 'DeliveryRuntimeHarness.swift'), '-o', str(exe)],
                 capture_output=True, text=True, timeout=120)
             self.assertEqual(p.returncode, 0, p.stdout + p.stderr)

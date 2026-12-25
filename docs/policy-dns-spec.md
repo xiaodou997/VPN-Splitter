@@ -20,7 +20,7 @@ IP 路由不携带原始 hostname。NEDNSSettings.matchDomains 选择解析域�
 | 类型 | 语义 | v0.1 限制 |
 | --- | --- | --- |
 | IP-CIDR | 目的地址属于 CIDR | IPv4；执行能力需当前后端支持 |
-| DOMAIN | 标准化后的完整域名相等 | 仅 DNS-derived 地址分流，显式 opt-in |
+| DOMAIN | 标准化后的完整域名相等 | 仅 DNS-derived 地址分流，显式 opt-in；用配置文件连接时见 [ADR-MG-RULE-01](adr/ADR-MG-RULE-01-sites-in-a-connection.md) |
 | DOMAIN-SUFFIX | 域名等于后缀，或以点分隔的子域 | 仅 Managed 的固定 CIDR 覆盖组合 |
 | MATCH | 未匹配时的默认动作 | 配置内用 defaultAction 表示，不再存一条重复 MATCH |
 | DOMAIN-KEYWORD | 标准化 hostname 包含关键字 | 仅 Flow Bypass 候选；Route Bypass 不执行 |

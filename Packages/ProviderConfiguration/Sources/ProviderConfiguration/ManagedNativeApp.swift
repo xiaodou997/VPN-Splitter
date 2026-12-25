@@ -213,9 +213,9 @@ public final class ManagedAppWorkflow {
     public var selectedProfile: ManagedProfileDescriptor? { transaction.selected?.profile }
     public func observe() async throws -> ManagedTunnelState { try await store.observe() }
     public var pendingDelivery: Bool { slot.client != nil }
-    public func handshakeObserved() async throws -> Bool {
+    public func report() async throws -> ManagedRunReport {
         guard let client = slot.client, store.submittedStatus == .connected else { throw ManagedTransferError.connectionClosed }
-        let result = try await client.handshake()
+        let result = try await client.report()
         guard slot.client === client, store.submittedStatus == .connected else { throw ManagedTransferError.connectionClosed }
         return result
     }
@@ -234,7 +234,7 @@ public final class ManagedAppWorkflow {
         let checked = try CheckedManagedInput.prepare(kind, configuration: configuration, policyArchive: policyArchive)
         let material = try checked.withValidatedSource { try ManagedCredentialMaterial(configuration: $0, policyArchive: $1) }
         try binding?.check(checked)
-        guard (checked.scope == .applications) == !store.applications.isEmpty,
+        guard (checked.rules.scope == .applications) == !store.applications.isEmpty,
               store.applications.count <= ManagedApplicationRule.maximumCount else { throw ManagedTransferError.capacity }
         _ = try await transaction.save(material, binding: binding.map { ($0.draft, $0.revision) }, kind: kind)
     }

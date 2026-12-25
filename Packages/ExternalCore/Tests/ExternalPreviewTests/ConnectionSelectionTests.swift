@@ -46,7 +46,7 @@ final class ConnectionSelectionTests: XCTestCase {
         try await waitUntilIdle(selection)
         let model = try XCTUnwrap(selection.selected?.rules)
         XCTAssertEqual(model.mode, .wireGuard)
-        XCTAssertThrowsError(try model.insert([.init(kind: .domain, target: "example.org")]))
+        XCTAssertThrowsError(try model.insert([.init(kind: .domainSuffix, target: "example.org")]))
         XCTAssertThrowsError(try model.insert([.init(kind: .application, target: "Test", applicationIdentifier: "org.example.Test")]))
         let target = try ExternalRuleTransfer.target("10.20.1.7")
         try model.insert([target, .init(kind: .application, target: "Test",

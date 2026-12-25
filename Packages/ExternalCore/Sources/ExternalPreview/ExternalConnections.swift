@@ -214,8 +214,8 @@ final class ConnectionSelection: ObservableObject {
                 guard selected?.rules === chosen.rules, chosen.rules.changeID == token,
                       !chosen.rules.hasUnsavedChanges else { return }
                 notice = switch scope {
-                case .listed: "范围检查通过，共 \(count) 组 IPv4 地址。此次检查不会连接 VPN。"
-                case .unlisted: "范围检查通过，除选中的地址外都可以走 VPN。此次检查不会连接 VPN。"
+                case .listed: (count > 0 ? "范围检查通过，共 \(count) 组 IPv4 地址。" : "配置检查通过。") + (targets.contains(where: \.isLetter) ? "网站的地址在连接后查询。" : "") + "此次检查不会连接 VPN。"
+                case .unlisted: "范围检查通过，除选中的网站和 IP 外都可以走 VPN。此次检查不会连接 VPN。"
                 case .applications: "配置检查通过，选中的应用可以走 VPN。应用的签名在连接时核对。此次检查不会连接 VPN。"
                 }
             } catch {
@@ -292,7 +292,7 @@ struct ExternalConnections: View {
                         Button("导入配置…", systemImage: "square.and.arrow.down") { choose() }
                             .disabled(busy || locked).buttonStyle(.bordered)
                     }
-                    Text(trial ? "仅选中的 IP 走 VPN。请保留原文件，首次连接时需要再次选择。" : "当前版本可保存规则和检查地址范围，暂时不能连接 WireGuard。请保留原始 .conf 文件。")
+                    Text(trial ? "仅选中的网站和 IP 走 VPN。请保留原文件，首次连接时需要再次选择。" : "当前版本可保存规则和检查地址范围，暂时不能连接 WireGuard。请保留原始 .conf 文件。")
                         .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     if let error { SplitNotice(text: error, warning: true) }
                     ForEach(saved) { draft in
@@ -304,7 +304,7 @@ struct ExternalConnections: View {
                                     if saved.filter({ $0.name == draft.name }).count > 1 {
                                         Text("配置 " + draft.id.uuidString.prefix(8)).font(.caption).foregroundStyle(.secondary)
                                     }
-                                    Text(draft.wireGuard == nil ? "OpenVPN" : "WireGuard · 仅指定 IP 走 VPN")
+                                    Text(draft.wireGuard == nil ? "OpenVPN" : "WireGuard · 仅指定网站和 IP 走 VPN")
                                         .font(.caption).foregroundStyle(.secondary)
                                 }
                                 Spacer()
@@ -332,7 +332,7 @@ struct ExternalConnections: View {
                         SplitFact(title: "可以走 VPN 的地址", value: ranges.prefix(3).map(\.text).joined(separator: "、") +
                             (ranges.count > 3 ? " 等 \(ranges.count) 项" : ""))
                         Divider()
-                        SplitFact(title: "连接方式", value: "仅选中的 IP 走 VPN")
+                        SplitFact(title: "连接方式", value: "仅选中的网站和 IP 走 VPN")
                     }
                 }
                 SplitNotice(text: "这里只保存连接信息，不保存原始文件和密钥。请保留原文件，首次连接时仍需选择。")
@@ -402,7 +402,7 @@ extension ManagedWireGuardInputError {
         case .outsideAllowedIPs: "这个 VPN 不提供这些地址。请检查 IP 地址或网段。"
         case .infrastructureConflict: "规则中有地址属于 VPN 服务器或系统保留地址，不能走 VPN。请移除这条规则。"
         case .endpoint: "文件缺少服务器地址，或服务器只有 IPv6 地址。请向提供方确认。"
-        case .partialAllowedIPs: "这份配置只允许部分地址走 VPN。请改用「只有选中的 IP 走 VPN」。"
+        case .partialAllowedIPs: "这份配置只允许部分地址走 VPN。请改用「\(SplitRuleMode.wireGuard.choice)」。"
         case .configuration: "文件内容不完整或格式有误。请向提供方重新索取配置文件。"
         case .file: "请选择配置文件本身，大小不超过 64 KB。"
         case .ipv6: "此文件只含 IPv6 地址，暂不支持。请向提供方索取含 IPv4 的文件。"

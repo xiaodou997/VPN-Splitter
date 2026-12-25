@@ -196,11 +196,11 @@ final class ManagedDeliveryBroker {
         channels.removeValue(forKey: connection)
         if staged == connection { staged = nil }
     }
-    func handshake(connection: UUID) throws -> Bool {
+    func report(connection: UUID) throws -> ManagedRunReport {
         guard let active, active.connection == connection, active.authorization.isCurrent() else {
             throw ManagedTransferError.connectionClosed
         }
-        return active.authorization.handshakeObserved
+        return active.authorization.current
     }
     func hasActiveConnection(_ id: UUID) -> Bool { active?.connection == id && active?.authorization.isCurrent() == true }
     func endRun(_ attempt: UUID) -> UUID? {

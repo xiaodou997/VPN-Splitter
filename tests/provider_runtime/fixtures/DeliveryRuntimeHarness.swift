@@ -37,10 +37,10 @@ final class Live: @unchecked Sendable {
             if scenario == 0 { precondition(received.purpose == .check && received.authorization == nil); continue }
             let auth = received.authorization!
             precondition(auth.isCurrent() && broker.hasActiveConnection(id))
-            precondition((try? broker.handshake(connection: id)) == false)
+            precondition((try? broker.report(connection: id)) == .init())
             auth.recordHandshake()
-            precondition((try? broker.handshake(connection: id)) == true)
-            precondition((try? broker.handshake(connection: UUID())) == nil)
+            precondition((try? broker.report(connection: id))?.answered == true)
+            precondition((try? broker.report(connection: UUID())) == nil)
             switch scenario {
             case 1: time.value = 100; broker.purge(); precondition(auth.isCurrent() && broker.hasActiveConnection(id))
             case 2: alive.close(); precondition(!auth.isCurrent()) // before broker callback/purge
@@ -58,7 +58,7 @@ final class Live: @unchecked Sendable {
                 precondition(auth.isCurrent())
             default: fatalError("bad test case")
             }
-            if !auth.isCurrent() { precondition((try? broker.handshake(connection: id)) == nil) }
+            if !auth.isCurrent() { precondition((try? broker.report(connection: id)) == nil) }
             precondition(!String(reflecting: auth).contains("synthetic"))
         }
         print("run-delivery=PASS scenarios=10 broker_permission=ACTUAL metadata_material=TEST_DOUBLES native_auth=NOT_TESTED")

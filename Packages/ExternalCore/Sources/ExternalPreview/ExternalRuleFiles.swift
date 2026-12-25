@@ -27,7 +27,7 @@ enum ExternalRuleFiles {
     @MainActor static func choose(mode: SplitRuleMode) async throws -> ExternalSavedProfile? {
         let panel = NSOpenPanel()
         panel.title = "导入分流规则"
-        panel.message = mode.listsApplications ? "选择从「只有选中的应用走 VPN」导出的 JSON。" : mode.managed ? "选择导出的 JSON，或每行一个 IPv4 地址或网段的 TXT。" : "选择导出的 JSON，或每行一个域名、IPv4 地址或网段的 TXT 文件。"
+        panel.message = mode.listsApplications ? "选择从「只有选中的应用走 VPN」导出的 JSON。" : "选择导出的 JSON，或每行一个域名、IPv4 地址或网段的 TXT 文件。"
         panel.allowedContentTypes = [.json, .plainText]
         panel.resolvesAliases = false
         guard await panel.begin() == .OK, let url = panel.url else { return nil }

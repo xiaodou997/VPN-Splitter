@@ -76,13 +76,11 @@ public struct ExternalSites: Equatable, Sendable {
     }
 }
 
-/// What the names currently stand for. Answers of large sites rotate, and a browser
-/// may have asked a moment before or after this app did, so an address that has left
-/// the answer stays for a while. Dropping it at once would break open connections.
+/// The addresses of a session: what is written, and what its names currently stand for.
 public struct ExternalSiteAnswers: Sendable {
-    public static let interval: TimeInterval = 60
-    public static let retention: TimeInterval = 600
-    public static let perName = 8
+    public static let interval: TimeInterval = NameAnswers.interval
+    public static let retention: TimeInterval = NameAnswers.retention
+    public static let perName = NameAnswers.perName
 
     /// One reviewed set of targets. `direct` ones already leave through the physical
     /// interface; they need no route and are not owned by the session.
@@ -96,7 +94,7 @@ public struct ExternalSiteAnswers: Sendable {
     }
 
     public let sites: ExternalSites
-    private var seen: [String: [IPv4Address: TimeInterval]] = [:]
+    private var seen = NameAnswers()
 
     public init(_ sites: ExternalSites) { self.sites = sites }
 
@@ -108,14 +106,7 @@ public struct ExternalSiteAnswers: Sendable {
             throw answer.contains(where: ExternalPlanner.isUnroutableForDirect)
                 ? ExternalSites.Problem.virtualAddress(name) : .privateAddress(name)
         }
-        var known = seen[name, default: [:]].filter { now - $0.value < Self.retention }
-        for address in usable { known[address] = now }
-        // Newest first; the order inside one answer does not matter, only that it is stable.
-        seen[name] = Dictionary(uniqueKeysWithValues: Self.ranked(known).prefix(Self.perName).map { ($0, known[$0]!) })
-    }
-
-    private static func ranked(_ known: [IPv4Address: TimeInterval]) -> [IPv4Address] {
-        known.sorted { ($1.value, $0.key) < ($0.value, $1.key) }.map(\.key)
+        seen.record(name, usable, at: now)
     }
 
     /// Fill the session: every written address first, then the newest address of each
@@ -133,7 +124,7 @@ public struct ExternalSiteAnswers: Sendable {
         }
         var queues: [(name: String, addresses: [IPv4Address])] = []
         for name in sites.names {
-            let ranked = Self.ranked(seen[name] ?? [:])
+            let ranked = seen.addresses(name) ?? []
             guard !ranked.isEmpty else { throw ExternalSites.Problem.unanswered(name) }
             var usable: [IPv4Address] = [], reason: ExternalError?
             let hosts = try ranked.map { try IPv4CIDR(address: $0, prefixLength: 32) }

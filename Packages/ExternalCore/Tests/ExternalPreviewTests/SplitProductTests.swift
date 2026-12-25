@@ -4,6 +4,7 @@ import XCTest
 import AppCore
 import ExternalCore
 @testable import ExternalPreview
+@testable import ProviderConfiguration
 
 @MainActor private final class House {
     let base = ApplicationFixture()
@@ -143,7 +144,18 @@ final class SplitProductTests: XCTestCase {
         XCTAssertEqual(RuleRowStatus.external(word, Live()).tone, .attention)
         XCTAssertEqual(RuleRowStatus.managed(app, .wireGuard, connected: true).tone, .quiet) // A list of addresses.
         XCTAssertEqual(RuleRowStatus.managed(app, .wireGuardApplications, connected: true), .init(text: "走 VPN", tone: .good))
+        func managed(_ mode: SplitRuleMode, _ site: ManagedSiteState?) -> RuleRowStatus { .managed(name, mode, connected: true, site: site) }
+        XCTAssertEqual(managed(.wireGuard, nil).tone, .quiet); XCTAssertEqual(managed(.wireGuard, .looking), managed(.wireGuard, nil))
+        XCTAssertEqual(managed(.wireGuard, .used(2)), .init(text: "走 VPN", tone: .good))
+        XCTAssertEqual(managed(.wireGuardBypass, .used(1)), .init(text: "直接连接", tone: .good))
+        for mode in [SplitRuleMode.wireGuard, .wireGuardBypass] {
+            for state in [ManagedSiteState.unusable, .unanswered] { XCTAssertEqual(managed(mode, state).tone, .attention) }
+        }
+        XCTAssertEqual(RuleRowStatus.managed(name, .wireGuard, connected: false, site: .unusable), .init()) // Of an earlier connection.
         XCTAssertFalse(SplitHelp.answers(.external).isEmpty)
+        for mode in SplitRuleMode.connection {
+            XCTAssertEqual(SplitHelp.answers(mode).contains { $0.0.contains("查不到地址") }, mode != .wireGuardApplications)
+        }
     }
 }
 #endif

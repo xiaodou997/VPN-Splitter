@@ -130,6 +130,20 @@ final class ScreenTests: XCTestCase {
         for _ in 0..<400 where product.notice == nil { try await Task.sleep(for: .milliseconds(5)) }
         XCTAssertEqual(product.notice?.action, .account)
         try await home("15-password")
+
+        // Websites in a list of the connection, in every state that a row can have.
+        connections.choose(.wireGuard); try await idle()
+        try await home("16-sites-empty")
+        try product.editor.add("intranet.example.com\nwiki.example.com\ntypo.example.com\nnew.example.com\n10.20.0.0/16"); try await idle()
+        try await home("17-sites-list")
+        port.reason = nil; product.press()
+        for _ in 0..<400 where port.deliveries < 3 { try await Task.sleep(for: .milliseconds(5)) }
+        port.sites = [.used(2), .unusable, .unanswered, .looking]; port.become(.connected)
+        for _ in 0..<400 where tunnel.sites.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
+        try await home("18-sites-connected")
+        try await draw("19-sites-help", SplitHelp(product: product), width: 500, height: 560)
+        try await draw("20-sites-scope", SplitScope(mode: .wireGuard), width: 450)
+        try await draw("21-bypass-scope", SplitScope(mode: .wireGuardBypass), width: 450)
     }
 }
 #endif

@@ -23,7 +23,7 @@ class SettingsContracts(unittest.TestCase):
         self.assertIn('.package(path: "../PolicyCore")', package)
         self.assertNotIn('.package(url:', package)
         native = (PACKAGE / "Tests/ManagedSettingsAppleTests/PacketTunnelSettingsFactoryTests.swift").read_text()
-        self.assertEqual(native.count('@Test func '), 4)
+        self.assertEqual(native.count('@Test func '), 5)
         self.assertIn('PacketTunnelSettingsFactory.makeForInspection', native)
         self.assertNotIn('setTunnelNetworkSettings', native)
 

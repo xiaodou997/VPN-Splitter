@@ -25,11 +25,11 @@ class RuntimeHostTests(unittest.TestCase):
                 FIXTURES / 'NativeRuntimeEngine.swift'])
             native = ROOT / 'integrations/wireguard'
             run([*swift, '-parse-as-library', *['-l' + n for n in built],
-                *[str(native / n) for n in ['ManagedTunnelSession.swift', 'ManagedPacketFlowSession.swift', 'ManagedWireGuardNativeInput.swift', 'ManagedServerNames.swift']],
-                *[str(FIXTURES / n) for n in ['NativeRuntimeDoubles.swift', 'NativeRuntimeHarness.swift']],
+                *[str(native / n) for n in ['ManagedTunnelSession.swift', 'ManagedPacketFlowSession.swift', 'ManagedWireGuardNativeInput.swift', 'ManagedServerNames.swift', 'ManagedSites.swift']],
+                *[str(FIXTURES / n) for n in ['NativeRuntimeDoubles.swift', 'SiteLookupDouble.swift', 'NativeRuntimeHarness.swift']],
                 '-Xlinker', '-rpath', '-Xlinker', str(work), '-o', str(work / 'harness')])
             result = run([str(work / 'harness')])
-            self.assertIn('runtime-host=PASS scenarios=14', result)
+            self.assertIn('runtime-host=PASS scenarios=21', result)
             print(result.strip())
 
 if __name__ == '__main__': unittest.main()

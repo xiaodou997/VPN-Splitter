@@ -18,7 +18,7 @@ private func profile(_ servers: String...) -> Data {
             precondition(count("engineStop") == (started ? 1 : 0) && count("clear") == (settings ? 1 : 0), "\(Trace.shared.read())")
             if settings { precondition(index("engineStop") < index("clear")) }
             precondition(count("backend_quiescent_network_restore_NOT_OBSERVED") == 1)
-            Trace.shared.reset(); ManagedUnderlayMonitor.first = .success(.init()); ManagedServerNames.become([:]); scenarios += 1
+            Trace.shared.reset(); ManagedUnderlayMonitor.first = .success(.init()); ManagedServerNames.become([:]); ManagedSiteLookup.become(); scenarios += 1
         }
         func running(_ data: Data = profile("203.0.113.9"), rules: String = "10.77.0.0/24", scope: ManagedTrafficScope = .listed,
                      separates: NETunnelProviderRoutingMethod = .destinationIP, dns: [String] = [], mtu: Int = 0) async throws -> Run {
@@ -117,6 +117,42 @@ private func profile(_ servers: String...) -> Data {
         engine.say(.ended(.credentials), run: 1); engine.assign(run: 1)
         engine.assign(server: "203.0.113.77"); await wait { !run.provider.reasserting }
         precondition(count("engineOpen") == 2 && count("cancel") == 0)
+        run.stop(); await finished()
+
+        // Websites, with the resolver that the server assigned: it answers for them alone.
+        func sites(_ run: Run) -> [ManagedSiteState]? { run.authorization?.current.sites }
+        ManagedSiteLookup.become(vpn: ["a.invalid": ["198.51.100.20"]], system: ["a.invalid": ["198.51.100.66"]])
+        run = try await running(rules: "a.invalid", dns: ["10.8.0.1"])
+        await wait { sites(run) == [.used(1)] }
+        precondition(applied() == "10.8.0.1,198.51.100.20 dns 10.8.0.1 for a.invalid" && count("apply") == 2, "\(Trace.shared.read())")
+        precondition(count("reasserting") == 0 && count("engineOpen") == 1 && count("engineReconnect") == 0)
+        // New addresses while the session is lost wait for the next one, which may bring another resolver.
+        engine.say(.reconnecting); await wait { run.provider.reasserting }
+        ManagedSiteLookup.become(vpn: ["a.invalid": ["198.51.100.21"]])
+        try await Task.sleep(for: .milliseconds(100))
+        precondition(count("apply") == 2)
+        engine.assign(dns: ["10.8.0.2"]); await wait { !run.provider.reasserting }
+        await wait { sites(run) == [.used(2)] }
+        precondition(applied() == "10.8.0.2,198.51.100.20 dns 10.8.0.2 for a.invalid", applied()) // Two neighbours are one route.
+        run.stop(); await finished()
+        // No resolver of the VPN and nothing else to route: the system's answers come before the settings.
+        ManagedSiteLookup.become(system: ["a.invalid": ["198.51.100.20"]])
+        run = try await running(rules: "a.invalid")
+        precondition(count("apply") == 1 && applied() == "198.51.100.20" && sites(run) == [.used(1)], "\(Trace.shared.read())")
+        run.stop(); await finished()
+        run = try Run(profile("203.0.113.9"), rules: "a.invalid"); await wait { count("engineStart") == 1 }
+        engine.assign(); await wait(8) { run.result != nil }
+        precondition(run.session.reason == .siteName); await finished(settings: false)
+        ManagedSiteLookup.become(silent: true)
+        run = try Run(profile("203.0.113.9"), rules: "a.invalid"); await wait { count("engineStart") == 1 }
+        engine.assign(); try await Task.sleep(for: .milliseconds(200))
+        precondition(run.result == nil && count("apply") == 0)
+        run.stop(); await wait(2) { run.result != nil }; await finished(settings: false)
+        // Everything but the websites.
+        ManagedSiteLookup.become(vpn: ["a.invalid": ["198.51.100.20"]])
+        run = try await running(rules: "a.invalid", scope: .unlisted, dns: ["10.8.0.1"])
+        await wait { sites(run) == [.used(1)] }
+        precondition(applied() == "0.0.0.0 - 192.168.1.0,198.51.100.20,203.0.113.9 dns 10.8.0.1", applied())
         run.stop(); await finished()
 
         // Reasons found before the core exists.

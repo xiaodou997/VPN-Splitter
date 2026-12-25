@@ -66,7 +66,7 @@ private func applied() -> String { String(Trace.shared.read().last { $0.hasPrefi
             precondition(count("engineStart") == (engine ? 1 : 0) && count("clear") == (settings ? 1 : 0))
             if engine { precondition(index("apply") < index("engineStart") && index("engineStop") < index("clear")) }
             precondition(count("backend_quiescent_network_restore_NOT_OBSERVED") == 1)
-            Trace.shared.reset(); ManagedUnderlayMonitor.first = .success(.init()); scenarios += 1
+            Trace.shared.reset(); ManagedUnderlayMonitor.first = .success(.init()); ManagedSiteLookup.become(); scenarios += 1
         }
         // Start and stop. The Mac's own tunnel address is not routed into the tunnel.
         var run = try Run(); await run.connected()
@@ -129,6 +129,56 @@ private func applied() -> String { String(Trace.shared.read().last { $0.hasPrefi
             catch { precondition(error as? ManagedRunFailure == .routing) }
             precondition(Trace.shared.read().isEmpty); scenarios += 1
         }
+
+        // Websites of a list that uses the VPN. Its resolver answers for them alone and is reached
+        // through the tunnel; their addresses follow. Nothing of that restarts the engine.
+        func sites(_ run: Run) -> [ManagedSiteState]? { try? run.broker.report(connection: run.connection).sites }
+        ManagedSiteLookup.become(vpn: ["a.invalid": ["198.51.100.20"]], system: ["a.invalid": ["198.51.100.66"], "b.invalid": ["198.51.100.67"]])
+        run = try Run(rules: "a.invalid\n192.0.2.0/24\nb.invalid"); await run.connected()
+        precondition(Trace.shared.read().first { $0.hasPrefix("apply") } == "apply 1.1.1.1,192.0.2.0 dns 1.1.1.1 for a.invalid,b.invalid", "\(Trace.shared.read())")
+        await wait { sites(run) == [.used(1), .unanswered] }
+        precondition(applied() == "1.1.1.1,192.0.2.0,198.51.100.20 dns 1.1.1.1 for a.invalid,b.invalid", applied())
+        // A new address comes next to the old one. No answer changes nothing.
+        ManagedSiteLookup.become(vpn: ["a.invalid": ["198.51.100.21"], "b.invalid": ["10.1.2.3"]])
+        await wait { sites(run) == [.used(2), .used(1)] }
+        precondition(applied() == "1.1.1.1,10.1.2.3,192.0.2.0,198.51.100.20 dns 1.1.1.1 for a.invalid,b.invalid", applied()) // Two neighbours are one route.
+        let applications = count("apply")
+        ManagedSiteLookup.become(); try await Task.sleep(for: .milliseconds(120))
+        precondition(count("apply") == applications && count("reasserting") == 0 && count("engineRefresh") == 0 && sites(run) == [.used(2), .used(1)])
+        // On a network that has the address itself, only that website stops working.
+        ManagedUnderlayMonitor.latest!.become(.success(.init(gateway: "10.1.2.1", lan: "10.1.2.0/24")))
+        await wait { count("network_followed") == 1 }
+        await wait { sites(run) == [.used(2), .unusable] }
+        precondition(!applied().contains("10.1.2.3") && count("cancel") == 0)
+        run.stop(); await finished()
+        // Without a resolver of the VPN the system's answers count. With nothing else to route they come first.
+        ManagedSiteLookup.become(vpn: ["a.invalid": ["198.51.100.66"]], system: ["a.invalid": ["198.51.100.20", "198.18.0.7"]])
+        run = try Run(rules: "a.invalid", dns: "192.168.1.1"); await run.connected()
+        precondition(count("apply") == 1 && applied() == "198.51.100.20" && sites(run) == [.used(1)], "\(Trace.shared.read())")
+        run.stop(); await finished()
+        // Only the VPN's resolver to route yet: connected at once, and the website is still looked for.
+        run = try Run(rules: "a.invalid"); await run.connected()
+        await wait { sites(run) == [.unanswered] }
+        precondition(applied() == "1.1.1.1 dns 1.1.1.1 for a.invalid", applied())
+        run.stop(); await finished()
+        // Nothing of the list could ever use the VPN: no address, or only that of the server.
+        for known in [[:], ["a.invalid": ["203.0.113.9"]]] {
+            ManagedSiteLookup.become(system: known)
+            run = try Run(rules: "a.invalid", dns: "192.168.1.1"); await wait { run.result != nil }
+            precondition(run.session.reason == .siteName, "\(String(describing: run.session.reason))")
+            await finished(engine: false, settings: false)
+        }
+        // Stopped while the start waits for the first answer: it ends at once.
+        ManagedSiteLookup.become(silent: true)
+        run = try Run(rules: "a.invalid", dns: "192.168.1.1"); try await Task.sleep(for: .milliseconds(200))
+        precondition(run.result == nil && count("apply") == 0)
+        run.stop(); await wait { run.result != nil }; await finished(engine: false, settings: false)
+        // Everything but the websites. One with the address of the resolver in use stays on the VPN.
+        ManagedSiteLookup.become(vpn: ["a.invalid": ["198.51.100.20"], "dns.invalid": ["1.1.1.1"]])
+        run = try Run(rules: "a.invalid\ndns.invalid", scope: .unlisted); await run.connected()
+        await wait { sites(run) == [.used(1), .unusable] }
+        precondition(applied() == "0.0.0.0 - 192.168.1.0,198.51.100.20,203.0.113.9 dns 1.1.1.1", applied())
+        run.stop(); await finished()
 
         // Reasons found before anything is changed.
         for (first, server, rules, reason) in [

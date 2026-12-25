@@ -58,8 +58,7 @@ public struct ManagedOpenVPNFile: Equatable, Sendable, CustomStringConvertible, 
 /// server assigns is known only after connecting; the rules are then checked once more.
 public struct CheckedManagedOpenVPNInput: Sendable, CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
     public let file: ManagedOpenVPNFile
-    public let policy: IPv4Policy
-    public let scope: ManagedTrafficScope
+    public let rules: ManagedTrafficRules
     fileprivate let configuration: Data
     fileprivate let policyArchive: Data
     public var metadata: OVMetadata { file.profile.metadata }
@@ -73,14 +72,14 @@ public enum ManagedOpenVPNInput {
         guard !policyArchive.isEmpty, policyArchive.count <= ManagedWireGuardInput.maximumBytes else { throw ManagedWireGuardInputError.resourceLimit }
         let source = configuration.withUnsafeBytes { Data($0) }, archive = policyArchive.withUnsafeBytes { Data($0) }
         let file = try ManagedOpenVPNFile(source)
-        let (policy, scope) = try ManagedWireGuardInput.decode(archive)
-        _ = try review(file.profile.metadata, policy: policy)
-        return .init(file: file, policy: policy, scope: scope, configuration: source, policyArchive: archive)
+        let rules = try ManagedWireGuardInput.decode(archive)
+        _ = try review(file.profile.metadata, rules)
+        return .init(file: file, rules: rules, configuration: source, policyArchive: archive)
     }
 
     /// The rules against what the file alone tells: the addresses of its servers and those
     /// that never use a tunnel. Returns how many address blocks use the VPN.
-    static func review(_ metadata: OVMetadata, policy: IPv4Policy) throws -> Int {
+    static func review(_ metadata: OVMetadata, _ list: ManagedTrafficRules) throws -> Int {
         do { try metadata.validate() } catch { throw ManagedWireGuardInputError.configuration }
         let hosts = Set(metadata.servers.filter { !$0.isHostname }.map(\.host)).sorted()
         guard hosts.allSatisfy(ManagedWireGuardInput.isUnicast) else { throw ManagedWireGuardInputError.endpoint }
@@ -89,13 +88,13 @@ public enum ManagedOpenVPNInput {
             InfrastructureRequirement(id: "server-\($0 + 1)", role: .vpnEndpoint, cidr: try IPv4CIDR($1 + "/32"))
         }
         do {
-            let plan = try IPv4ConstrainedPolicyCompiler.compile(ManagedWireGuardInput.keepingDirect(policy, fixed), capabilities: .openVPN,
+            let plan = try IPv4ConstrainedPolicyCompiler.compile(ManagedWireGuardInput.keepingDirect(list.policy, fixed), capabilities: .openVPN,
                 context: context, constraints: .init(context: context, infrastructure: fixed),
                 limits: .init(maxRules: ManagedWireGuardInput.maximumRules + fixed.count))
             let count = plan.routes.filter { $0.action == .vpn }.count
-            guard count > 0 else { throw ManagedWireGuardInputError.policy }
+            guard count > 0 || !list.sites.isEmpty else { throw ManagedWireGuardInputError.policy }
             return count
-        } catch let error as PolicyCompilationError { throw ManagedWireGuardInput.reason(error, policy) }
+        } catch let error as PolicyCompilationError { throw ManagedWireGuardInput.reason(error, list.policy) }
     }
 }
 
@@ -106,11 +105,12 @@ public enum ManagedConnectionMetadata: Equatable, Sendable {
     public var kind: ManagedProtocol {
         switch self { case .wireGuard: .wireGuard; case .openVPN: .openVPN }
     }
-    /// How many address blocks would use the VPN, or why these rules cannot work.
+    /// How many of the written address blocks would use the VPN, or why this list cannot work.
+    /// What its websites stand for is found out by the running connection.
     public func review(targets: String, scope: ManagedTrafficScope = .listed) throws -> Int {
         switch self {
         case .wireGuard(let value): try ManagedWireGuardInput.reviewDraft(value, targets: targets, scope: scope)
-        case .openVPN(let value): try ManagedOpenVPNInput.review(value, policy: ManagedWireGuardInput.draftPolicy(targets, scope: scope))
+        case .openVPN(let value): try ManagedOpenVPNInput.review(value, ManagedWireGuardInput.draftRules(targets, scope: scope))
         }
     }
 }
@@ -128,11 +128,8 @@ public enum CheckedManagedInput: Sendable {
     public var metadata: ManagedConnectionMetadata {
         switch self { case .wireGuard(let value): .wireGuard(value.metadata); case .openVPN(let value): .openVPN(value.metadata) }
     }
-    public var policy: IPv4Policy {
-        switch self { case .wireGuard(let value): value.policy; case .openVPN(let value): value.policy }
-    }
-    public var scope: ManagedTrafficScope {
-        switch self { case .wireGuard(let value): value.scope; case .openVPN(let value): value.scope }
+    public var rules: ManagedTrafficRules {
+        switch self { case .wireGuard(let value): value.rules; case .openVPN(let value): value.rules }
     }
     /// The bytes that passed the checks, for the one place that keeps them.
     func withValidatedSource<T>(_ body: (Data, Data) throws -> T) rethrows -> T {

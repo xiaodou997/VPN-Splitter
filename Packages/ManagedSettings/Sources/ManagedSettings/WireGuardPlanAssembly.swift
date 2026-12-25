@@ -28,6 +28,8 @@ public struct WireGuardPlanSource: Equatable, Sendable {
 public enum WireGuardDNSSelection: Equatable, Sendable {
     case keepSystemExplicitly
     case useConfigurationAsDefault
+    /// For these names only, when the rest keeps the system's resolvers.
+    case useConfigurationFor([String])
 }
 
 public enum WireGuardAssemblyError: String, Error, Sendable {
@@ -102,6 +104,9 @@ public struct PreparedWireGuardPlan: Equatable, Sendable {
         case .useConfigurationAsDefault:
             guard policy.defaultAction == .vpn, !dnsServers.isEmpty else { throw SettingsError.dnsChoice }
             dns = .tunnelDefault(servers: dnsServers)
+        case .useConfigurationFor(let domains):
+            guard policy.defaultAction == .direct, !dnsServers.isEmpty else { throw SettingsError.dnsChoice }
+            dns = .tunnelMatching(servers: dnsServers, domains: domains)
         }
         let mtu: ManagedMTU
         if let value = source.mtu, value != 0 {

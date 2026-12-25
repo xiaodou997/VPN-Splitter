@@ -81,11 +81,11 @@ struct ExternalProfilesPanel: View {
                     if appTrial {
                         Text("开启后，打开的应用、网站和 IP \(Text("不走 VPN").foregroundStyle(SplitStyle.tint).bold())，其他流量继续走原 VPN。")
                     } else if bypass {
-                        Text("连接后，选中的 IP \(Text("直接连接").foregroundStyle(SplitStyle.tint).bold())，其他 IPv4 流量都走 VPN。")
+                        Text("连接后，选中的网站和 IP \(Text("直接连接").foregroundStyle(SplitStyle.tint).bold())，其他 IPv4 流量都走 VPN。")
                     } else if byApplication {
                         Text("连接后，选中的应用 \(Text("走 VPN").foregroundStyle(SplitStyle.tint).bold())，其他应用直接连接。")
                     } else if managed {
-                        Text("连接后，选中的 IP \(Text("走 VPN").foregroundStyle(SplitStyle.tint).bold())，其他地址直接连接。")
+                        Text("连接后，选中的网站和 IP \(Text("走 VPN").foregroundStyle(SplitStyle.tint).bold())，其他流量直接连接。")
                     } else {
                         Text("开启后，选中的网站和 IP \(Text("直接连接").foregroundStyle(SplitStyle.tint).bold())，其他流量继续走原 VPN。")
                     }
@@ -101,7 +101,7 @@ struct ExternalProfilesPanel: View {
             HStack(spacing: 18) {
                 if hasBoth {
                     HStack(spacing: 0) {
-                        tabButton(false, managed ? "IP 地址" : "网站与 IP", "globe")
+                        tabButton(false, "网站与 IP", "globe")
                         tabButton(true, "应用", "square.grid.2x2")
                     }.padding(3).background(SplitStyle.separator, in: .rect(cornerRadius: 11))
                         .disabled(!input.isEmpty)
@@ -310,7 +310,7 @@ struct ExternalProfilesPanel: View {
                 .font(.system(size: 17, weight: .semibold))
             if searching { Button("清除搜索") { clearSearch() } }
             else if !locked {
-                Text(byApplication ? "选择需要通过 VPN 上网的应用。" : applications ? "选择常用应用，稍后可在这里管理。" : bypass ? "不添加也可以连接，所有 IPv4 流量都走 VPN。" : managed ? "添加需要通过 VPN 访问的 IP 地址。" : "添加你想绕过 VPN 直接访问的网站或 IP。")
+                Text(byApplication ? "选择需要通过 VPN 上网的应用。" : applications ? "选择常用应用，稍后可在这里管理。" : bypass ? "不添加也可以连接，所有 IPv4 流量都走 VPN。" : managed ? "添加需要通过 VPN 访问的网站或 IP。" : "添加你想绕过 VPN 直接访问的网站或 IP。")
                     .foregroundStyle(SplitStyle.muted)
                 Button(applications ? "选择应用" : "添加第一条规则", systemImage: "plus") { startAdding() }
                     .disabled(disabled || profiles.hasUnsavedChanges || !accepts).controlSize(.large)
@@ -426,10 +426,9 @@ struct ExternalProfilesPanel: View {
     @ViewBuilder private func sheetContent(_ item: RuleSheet) -> some View {
         switch item {
         case .add:
-            RuleEditorSheet(title: "添加规则", hint: managed ? "IP 地址或网段" : "网站、IP 地址或网段",
+            RuleEditorSheet(title: "添加规则", hint: "网站、IP 地址或网段",
                             detail: managed && !bypass ? "走 VPN" : "直接连接",
-                            note: bypass ? "只能填写 IPv4 地址或网段。其他地址继续走 VPN。" : managed ? "只可添加配置允许的 IPv4 地址或网段。" :
-                                "只处理填写的域名，子域名（如 www）要单独添加。同一 IP 上的其他网站也会直连。", profile: profileName) { text in
+                            note: "只处理填写的域名，子域名（如 www）要单独添加。同一 IP 上的其他网站也会一起受影响。", profile: profileName) { text in
                 let rule = try ExternalRuleTransfer.target(text)
                 try profiles.mode.validate([rule])
                 guard !contains(rule) else { throw RuleInputError.duplicate }

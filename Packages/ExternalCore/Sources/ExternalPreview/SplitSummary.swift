@@ -72,7 +72,7 @@ struct SplitSummary: Equatable {
         switch phase {
         case .idle:
             if !ready, mode != .wireGuardBypass {
-                let what = mode.listsApplications ? "应用" : " IP 地址"
+                let what = mode.listsApplications ? "应用" : "网站或 IP"
                 return .init(title: "先\(counts.total == 0 ? "添加" : "打开")要走 VPN 的\(what)", detail: mode.consequence)
             }
             return .init(title: "未连接", detail: "连接后，" + mode.consequence, press: ready ? .turnOn : .none)

@@ -65,7 +65,7 @@ struct PacketFlowHarness {
             precondition(c.interface.addresses[0].stringRepresentation == "10.55.0.2/24")
             precondition(c.peers[0].allowedIPs.map(\.stringRepresentation) == ["10.99.0.0/16", "10.88.0.7/32"])
             precondition(c.interface.listenPort == 0 && c.interface.mtu == 1420 && c.peers[0].persistentKeepAlive == 0)
-            precondition(value.policy.rules.count == 1 && value.serverNames == [nil])
+            precondition(value.rules.policy.rules.count == 1 && value.serverNames == [nil])
         }
         try scenario("bom-crlf-off-normalization") {
             let value = try native("\u{feff}" + config.replacingOccurrences(of: "\n", with: "\r\n"))

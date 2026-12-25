@@ -27,7 +27,7 @@ private func packet(_ length: Int) -> Data {
             say("FAILED \(run.session.reason?.rawValue ?? 0)")
             await wait { count("finishRun") == 1 }; say("FINISHED clear=\(count("clear"))"); return
         }
-        say("CONNECTED handshake=\(run.authorization?.handshakeObserved == true) \(applied())")
+        say("CONNECTED handshake=\(run.authorization?.current.answered == true) \(applied())")
         while let line = await Task.detached(operation: { readLine() }).value {
             let words = line.split(separator: " ")
             switch words[0] {

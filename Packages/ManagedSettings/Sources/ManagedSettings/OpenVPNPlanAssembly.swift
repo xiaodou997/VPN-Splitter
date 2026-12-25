@@ -10,10 +10,12 @@ public struct OpenVPNPlanSource: Equatable, Sendable {
     public let servers: [String]
     /// Empty: the system keeps its own resolvers.
     public let dnsServers: [String]
+    /// The names they answer for. Empty: every name.
+    public let domains: [String]
     public let mtu: Int
-    public init(address: String, prefix: Int, servers: [String], dnsServers: [String], mtu: Int) {
+    public init(address: String, prefix: Int, servers: [String], dnsServers: [String], domains: [String] = [], mtu: Int) {
         self.address = address; self.prefix = prefix; self.servers = servers
-        self.dnsServers = dnsServers; self.mtu = mtu
+        self.dnsServers = dnsServers; self.domains = domains; self.mtu = mtu
     }
 }
 
@@ -45,8 +47,10 @@ public enum PreparedOpenVPNPlan {
         }
         let plan = try IPv4ConstrainedPolicyCompiler.compile(policy, capabilities: .openVPN, context: context,
             constraints: .init(context: context, infrastructure: requirements), limits: limits)
+        let dns: ManagedDNSChoice = resolvers.isEmpty ? .keepSystemExplicitly :
+            source.domains.isEmpty ? .tunnelDefault(servers: resolvers) : .tunnelMatching(servers: resolvers, domains: source.domains)
         return try ManagedSettingsDraft.prepare(plan, input: SettingsInput(context: context, addresses: [address], endpoints: servers,
-            protocolPeers: [], dns: resolvers.isEmpty ? .keepSystemExplicitly : .tunnelDefault(servers: resolvers), mtu: .explicit(source.mtu)),
+            protocolPeers: [], dns: dns, mtu: .explicit(source.mtu)),
             maxRoutes: limits.maxRoutes)
     }
 }

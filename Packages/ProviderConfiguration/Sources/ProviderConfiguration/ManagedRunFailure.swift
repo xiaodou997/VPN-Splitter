@@ -7,6 +7,8 @@ public enum ManagedRunFailure: Int, Error, Sendable, CaseIterable {
     case unavailable = 1, configuration, network, otherVPN, serverName, ruleConflict, engine, settings, cleanup, routing
     // OpenVPN tells more than WireGuard: the server answers with a reason.
     case credentials, oneTimeCode, serverIdentity, clientIdentity, refused, keyPassword, noAddress, encryption, silent
+    /// Nothing of the list can use the VPN: no website has an address that could.
+    case siteName
 
     public static let domain = "VPNSplitter.WireGuard"
     public var error: NSError { NSError(domain: Self.domain, code: rawValue) }

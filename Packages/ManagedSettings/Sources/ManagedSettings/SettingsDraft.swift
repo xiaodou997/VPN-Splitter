@@ -66,15 +66,22 @@ public struct ManagedSettingsDraft: Equatable, Sendable {
             guard plan.decision(for: host).action == .direct else { throw SettingsError.infrastructureMismatch }
         }
         let mode: PolicyMode = plan.userIntent.defaultAction == .direct ? .include : .bypass
+        func check(_ servers: [IPv4Address]) throws {
+            guard (1...32).contains(servers.count), Set(servers).count == servers.count else { throw SettingsError.dnsChoice }
+            let declaredDNS = Set(declared.filter { $0.role == .vpnDNS }.map { $0.cidr.networkAddress })
+            guard declaredDNS == Set(servers), servers.allSatisfy({ plan.decision(for: $0).action == .vpn }) else { throw SettingsError.dnsRoute }
+        }
         switch input.dns {
         case .keepSystemExplicitly: break
         case .tunnelDefault(let servers):
             // Bypass has an explicit default route; Include must not accidentally take all DNS.
-            guard mode == .bypass, !servers.isEmpty, servers.count <= 32,
-                  Set(servers).count == servers.count else { throw SettingsError.dnsChoice }
-            let declaredDNS = Set(declared.filter { $0.role == .vpnDNS }.map { $0.cidr.networkAddress })
-            guard declaredDNS == Set(servers) else { throw SettingsError.dnsRoute }
-            guard servers.allSatisfy({ plan.decision(for: $0).action == .vpn }) else { throw SettingsError.dnsRoute }
+            guard mode == .bypass else { throw SettingsError.dnsChoice }
+            try check(servers)
+        case .tunnelMatching(let servers, let domains):
+            // The empty domain means every name, and that is not what a list of names says.
+            guard mode == .include, (1...64).contains(domains.count), Set(domains).count == domains.count,
+                  domains.allSatisfy({ (1...253).contains($0.utf8.count) && $0.contains(".") }) else { throw SettingsError.dnsChoice }
+            try check(servers)
         }
         let vpn = plan.routes.filter { $0.action == .vpn }.map(\.cidr)
         let direct = plan.routes.filter { $0.action == .direct }.map(\.cidr)

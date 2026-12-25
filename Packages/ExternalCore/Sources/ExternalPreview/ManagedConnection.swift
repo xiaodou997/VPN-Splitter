@@ -19,7 +19,7 @@ protocol ManagedConnectionPort: AnyObject {
     func holds(_ configuration: Data) async -> Bool
     func deliver(_ purpose: ManagedDeliveryPurpose, binding: ManagedDraftBinding,
                  revalidate: @escaping @MainActor () async throws -> Void) async throws -> UUID
-    func handshakeObserved() async throws -> Bool
+    func report() async throws -> ManagedRunReport
     func lastFailure() async -> ManagedRunFailure?
     func cancel()
 }
@@ -83,6 +83,9 @@ final class ManagedConnection: ObservableObject {
     /// The server has answered since this connection started.
     @Published private(set) var answered = false
     @Published private var silent = false
+    /// How the websites of the list are doing in this connection, by name.
+    @Published private(set) var sites: [String: ManagedSiteState] = [:]
+    private var names: [String] = []
     @Published private(set) var needs: Need?
     @Published private(set) var feedback: String?
     @Published private(set) var failed = false
@@ -195,6 +198,7 @@ final class ManagedConnection: ObservableObject {
     func connect(_ source: ConnectionSelection) {
         guard enabled, phase == .idle, source.canReview else { return }
         dismiss(); phase = .preparing; answered = false; silent = false; ending = false; connected = false
+        sites = [:]; names = []
         job = Task {
             defer { job = nil }
             do {
@@ -226,6 +230,7 @@ final class ManagedConnection: ObservableObject {
                 }
                 saveAgain = true
                 before = applications.isEmpty ? nil : network()
+                names = document.binding.rules.sites
                 resolvers = document.choice.draft.wireGuard?.dnsServers // OpenVPN learns them from the server.
                 _ = try await port.deliver(.run, binding: document.binding) { [self] in
                     // Starting ours would make the system end another VPN.
@@ -316,11 +321,11 @@ final class ManagedConnection: ObservableObject {
             }
             before = nil
             phase = .connected; saveAgain = false; connected = true
-            observeAnswer()
+            observe()
         case .waiting: if !ending { phase = .waiting }
         case .stopping: phase = .stopping
         case .idle:
-            watch?.cancel(); watch = nil
+            watch?.cancel(); watch = nil; sites = [:]
             let asked = ending
             phase = holdsApplications ? .stopping : .idle
             ending = false
@@ -338,16 +343,21 @@ final class ManagedConnection: ObservableObject {
         }
     }
 
-    private func observeAnswer() {
-        guard !answered, watch == nil, let port else { return }
+    /// Until the server has answered, and with websites as long as the connection exists.
+    private func observe() {
+        guard !answered || !names.isEmpty, watch == nil, let port else { return }
         watch = Task {
             defer { watch = nil }
             for round in 0... {
-                if (try? await port.handshakeObserved()) == true, !Task.isCancelled {
-                    answered = true; silent = false
-                    return
+                if let report = try? await port.report(), !Task.isCancelled {
+                    if report.answered, !answered { answered = true; silent = false }
+                    if report.sites.count == names.count {
+                        let now = Dictionary(uniqueKeysWithValues: zip(names, report.sites))
+                        if now != sites { sites = now }
+                    }
+                    if answered, names.isEmpty { return }
                 }
-                if round == 12 { silent = true }
+                if round == 12, !answered { silent = true }
                 do { try await Task.sleep(for: .seconds(round < 20 ? 1 : 5)) } catch { return }
             }
         }
@@ -361,6 +371,7 @@ final class ManagedConnection: ObservableObject {
         case .otherVPN: Failure.otherVPN.message
         case .serverName: "找不到配置里的服务器。请检查网络，或向提供方确认服务器地址。"
         case .ruleConflict: "有规则和当前网络的地址冲突。请修改规则，或换一个网络再试。"
+        case .siteName: "清单里的网站现在都用不了：查不到地址，或地址属于 VPN 服务器、本地网络，或不在配置允许的范围里。请检查网址和网络后重试。"
         case .configuration: "这份配置无法使用。请向提供方索取新的配置文件，再重新添加。"
         case .engine: "VPN 意外停止，已恢复直接连接。请重新连接。"
         case .settings: "系统没有接受 VPN 设置。请重新连接；仍不行时重启这台 Mac。"

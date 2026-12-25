@@ -25,17 +25,20 @@ public enum PacketTunnelSettingsFactory {
         result.ipv6Settings = nil
         switch draft.input.dns {
         case .keepSystemExplicitly: result.dnsSettings = nil
-        case .tunnelDefault(let servers):
-            let dns = NEDNSSettings(servers: servers.map(\.description))
-            dns.matchDomains = [""]
-            dns.matchDomainsNoSearch = true
-            dns.searchDomains = []
-            result.dnsSettings = dns
+        case .tunnelDefault(let servers): result.dnsSettings = resolvers(servers.map(\.description), for: [""])
+        case .tunnelMatching(let servers, let domains): result.dnsSettings = resolvers(servers.map(\.description), for: domains)
         }
         switch draft.input.mtu {
         case .explicit(let value): result.mtu = NSNumber(value: value)
         case .automaticOverhead80: result.tunnelOverheadBytes = 80
         }
         return result
+    }
+    private static func resolvers(_ servers: [String], for domains: [String]) -> NEDNSSettings {
+        let dns = NEDNSSettings(servers: servers)
+        dns.matchDomains = domains
+        dns.matchDomainsNoSearch = true
+        dns.searchDomains = []
+        return dns
     }
 }

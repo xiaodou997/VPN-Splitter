@@ -34,7 +34,7 @@ private final class TestTunnelPort: TunnelPort {
         if purpose == .run { state = .connected }
         return UUID()
     }
-    func handshakeObserved() async throws -> Bool { handshakes += 1; return true }
+    func report() async throws -> ManagedRunReport { handshakes += 1; return .init(answered: true) }
     func cancel() { cancelled = true; state = .idle }
 }
 

@@ -227,7 +227,7 @@ struct SplitHome: View {
                     Text(empty).foregroundStyle(SplitStyle.muted).multilineTextAlignment(.center)
                     HStack {
                         if editor.takesApplications { Button("选择应用") { sheet = .applications(nil) }.buttonStyle(SplitPrimaryStyle()) }
-                        if editor.takesTargets { Button(product.managed ? "添加 IP" : "添加网站或 IP") { sheet = .targets }.controlSize(.large) }
+                        if editor.takesTargets { Button("添加网站或 IP") { sheet = .targets }.controlSize(.large) }
                     }.disabled(!editable)
                 }
                 Spacer()
@@ -246,8 +246,8 @@ struct SplitHome: View {
     private var empty: String {
         switch product.mode {
         case .external: "哪些应用或网站不需要 VPN？\n可以把应用或网址直接拖到这里。"
-        case .wireGuard: "需要通过 VPN 访问哪些 IP 地址？"
-        case .wireGuardBypass: "清单是空的，所有流量都走 VPN。\n有不需要 VPN 的 IP 地址时，加到这里。"
+        case .wireGuard: "哪些网站需要通过 VPN 打开？\n可以把网址直接拖到这里。"
+        case .wireGuardBypass: "清单是空的，所有流量都走 VPN。\n有不需要 VPN 的网站时，把网址拖到这里。"
         case .wireGuardApplications: "哪些应用需要通过 VPN 上网？\n可以把应用直接拖到这里。"
         }
     }
@@ -337,7 +337,7 @@ struct SplitHome: View {
             do {
                 if importing {
                     guard let incoming = try await ExternalRuleFiles.choose(mode: product.mode) else { return }
-                    try editor.check(incoming.enabledRules.filter { $0.kind != .application }.map(\.target))
+                    try editor.check(incoming.enabledRules.filter { $0.kind != .application }.map(\.target), besides: [])
                     sheet = .importing(incoming)
                 } else if let draft = list.editor.draft { try await ExternalRuleFiles.export(draft, mode: product.mode) }
             } catch { self.error = RuleListEditor.message(error) }
@@ -355,9 +355,8 @@ struct SplitHome: View {
                 if let id, let app = apps.first { list.bindApplication(id, app: app); list.save() } else { try editor.add(apps) }
             }
         case .targets:
-            RuleEditorSheet(title: product.managed ? "添加 IP" : "添加网站或 IP",
-                            hint: product.managed ? "每行一个 IPv4 地址或网段。" : "每行一个网站、IPv4 地址或网段，例如 example.com。",
-                            multiline: true, note: product.managed ? "" : "只处理你填写的域名，子域名（如 www）要单独添加。同一 IP 上的其他网站也会一起受影响。") {
+            RuleEditorSheet(title: "添加网站或 IP", hint: "每行一个网站、IPv4 地址或网段，例如 example.com。", multiline: true,
+                            note: "只处理你填写的域名，子域名（如 www）要单独添加。同一 IP 上的其他网站也会一起受影响。") {
                 try editor.add($0)
             }
         case .edit(let rule):
@@ -495,7 +494,10 @@ struct SplitHelp: View {
         guard !mode.managed else {
             let password = ("提示账号或密码不对", "在「使用的 VPN」菜单里选「账号和密码…」，重新输入一次。仍然不对时，请向提供方确认。")
             return (account ? [password] : []) + [("连接后，走 VPN 的打不开", "看一下上方是不是「服务器没有回应」。如果是，请向提供方确认配置仍然有效，或换一个网络再试。"),
-                    ("选中的没有走 VPN", mode.listsApplications ? "完全退出这个应用再打开。已经建立的连接不会改变。" : "这里只认 IPv4 地址。网站换了地址，或者走 IPv6 时，不受影响。"), off]
+                    (mode == .wireGuardBypass ? "选中的还在走 VPN" : "选中的没有走 VPN", mode.listsApplications ? "完全退出这个应用再打开。已经建立的连接不会改变。" :
+                        "重新加载网页。子域名（如 www）要单独添加。只处理 IPv4 连接。浏览器用自己的加密 DNS 时，可能连到清单以外的地址。")] +
+                (mode.listsApplications ? [] : [("网站下面写着「查不到地址」", "先看网址有没有写错。VPN 提供 DNS 时由它来查，它可能不认识这个网站。去掉这个网站就能照常打开，或请提供方确认。"),
+                    ("其他网站也受影响", "它们和清单里的网站用着同一个 IP。需要分开时，改用「\(SplitRuleMode.wireGuardApplications.choice)」。")]) + [off]
         }
         return [("清单里的应用打不开", "它可能需要 VPN 才能用。先在清单里关掉它，再重新打开应用。关掉后能用，就让它继续走 VPN。"),
                 ("清单里的应用还在走 VPN", "完全退出应用再打开，因为已经建立的连接不会改变。只处理 IPv4 连接。"),

@@ -33,13 +33,15 @@ struct OpenVPNRequest: Sendable {
     let allowsCBC: Bool
 }
 
-/// The system settings for one assignment on one network.
+/// The system settings for one assignment on one network, with what the websites stand for.
 @MainActor
 private struct OpenVPNPlan {
     let assignment: OpenVPNAssignment
     let draft: ManagedSettingsDraft
+    let resolvers: [PolicyCore.IPv4Address]
+    let sites: [ManagedSiteState]
 
-    init(_ assignment: OpenVPNAssignment, input: CheckedManagedOpenVPNInput, servers: [String],
+    init(_ assignment: OpenVPNAssignment, input: CheckedManagedOpenVPNInput, answers: NameAnswers, servers: [String],
          network: ManagedUnderlaySnapshot, context: PlanContext) throws {
         self.assignment = assignment
         guard ManagedWireGuardInput.isUnicast(assignment.address) else { throw ManagedRunFailure.noAddress }
@@ -49,21 +51,16 @@ private struct OpenVPNPlan {
             let outside = [assignment.server] + servers.filter { $0 != assignment.server }
             let direct = try underlay.infrastructure + [.init(id: "own", role: .localAddress, cidr: IPv4CIDR(assignment.address + "/32"))] +
                 outside.enumerated().map { .init(id: "server-\($0)", role: .vpnEndpoint, cidr: try IPv4CIDR($1 + "/32")) }
-            // The same rule as for WireGuard: only a connection that carries everything uses the
-            // VPN's resolvers, and only those that are reached through it.
-            let elsewhere = direct.map(\.cidr) + input.policy.rules.compactMap { rule in
-                if rule.action == .direct, case .ipv4(let cidr) = rule.match { cidr } else { nil }
-            }
-            var resolvers: [String] = []
-            if input.policy.defaultAction == .vpn {
-                for text in assignment.dns where !resolvers.contains(text) && ManagedWireGuardInput.isUnicast(text) {
-                    if let address = try? PolicyCore.IPv4Address(text), !elsewhere.contains(where: { $0.contains(address) }) { resolvers.append(text) }
-                }
-            }
+            let rules = input.rules, elsewhere = direct.map(\.cidr)
+            resolvers = rules.resolvers(assignment.dns, direct: elsewhere)
+            let (policy, sites) = rules.resolved(answers, direct: elsewhere, resolvers: resolvers)
+            self.sites = sites
+            guard policy.defaultAction == .vpn || !policy.rules.isEmpty || !resolvers.isEmpty else { throw ManagedRunFailure.siteName }
             draft = try PreparedOpenVPNPlan.prepare(
-                source: .init(address: assignment.address, prefix: assignment.prefix, servers: outside, dnsServers: resolvers, mtu: mtu),
-                policy: ManagedWireGuardInput.keepingDirect(input.policy, direct), context: context, underlay: underlay)
-        } catch let error as PolicyCompilationError {
+                source: .init(address: assignment.address, prefix: assignment.prefix, servers: outside,
+                              dnsServers: resolvers.map(\.description), domains: policy.defaultAction == .vpn ? [] : rules.sites, mtu: mtu),
+                policy: ManagedWireGuardInput.keepingDirect(policy, direct), context: context, underlay: underlay)
+        } catch let error as ManagedRunFailure { throw error } catch let error as PolicyCompilationError {
             throw error.diagnostics.contains { $0.code == .infrastructureConflict } ? ManagedRunFailure.ruleConflict : .configuration
         } catch { throw ManagedRunFailure.configuration }
     }
@@ -159,6 +156,8 @@ final class ManagedOpenVPNSession: ManagedTunnelSession {
     private var losses = 0
     private var next: (epoch: UInt64, value: OpenVPNAssignment)?
     private var plan: OpenVPNPlan?
+    private var sites: ManagedSites!
+    private var moved = false
     private var up = false
     private var started = false
     private var changed = false
@@ -167,7 +166,7 @@ final class ManagedOpenVPNSession: ManagedTunnelSession {
 
     private init(provider: NEPacketTunnelProvider, input: CheckedManagedOpenVPNInput,
                  received: ManagedReceivedConfiguration, event: @escaping (String) -> Void) throws {
-        epoch = try FlowEpoch(received, provider: provider, scope: input.scope)
+        epoch = try FlowEpoch(received, provider: provider, scope: input.rules.scope)
         self.provider = provider; self.input = input; self.event = event
         let id = epoch.identity
         context = PlanContext(sessionID: id.session.uuidString, backendID: BackendCapabilities.openVPN.backendID, generation: id.generation, networkEpoch: 1)
@@ -175,6 +174,7 @@ final class ManagedOpenVPNSession: ManagedTunnelSession {
         controller = ProviderSessionController(identity: id, currentIdentity: { [epoch] in epoch.current() },
             timeouts: try .init(load: .seconds(12), start: .seconds(33), stop: .seconds(10)),
             event: { [weak self] in self?.handle($0) })
+        sites = ManagedSites(input.rules.sites, provider) { [weak self] in self?.moved = true; self?.follow() }
     }
     static func make(provider: NEPacketTunnelProvider, input: CheckedManagedOpenVPNInput,
                      received: ManagedReceivedConfiguration, event: @escaping (String) -> Void) throws -> ManagedOpenVPNSession {
@@ -210,7 +210,7 @@ final class ManagedOpenVPNSession: ManagedTunnelSession {
         }, completion: completion)
     }
     func stop(completion: @escaping ProviderSessionController.Completion) {
-        epoch.invalidate(); monitor.stop(); lookup?.cancel()
+        epoch.invalidate(); monitor.stop(); lookup?.cancel(); sites.stop()
         controller.stop(completion: completion)
     }
     /// Also without a changed network: the server has usually given up on a sleeping Mac.
@@ -282,6 +282,7 @@ final class ManagedOpenVPNSession: ManagedTunnelSession {
             while let self, self.epoch.current() != nil {
                 if self.changed { self.changed = false; await self.useNetwork() }
                 else if let value = self.next { self.next = nil; await self.use(value.value, value.epoch) }
+                else if self.moved { self.moved = false; await self.useSites() }
                 else { break }
             }
             self?.following = nil
@@ -306,25 +307,41 @@ final class ManagedOpenVPNSession: ManagedTunnelSession {
         guard await install(assignment, network), losses == before else { return }
         backend.engine.open(number)
         up = true
+        sites.ask(plan?.resolvers ?? [], again: started)
         if started { provider?.reasserting = false; event("resumed") }
         else { backend.finishStart(.success(())) }
+    }
+    /// The session goes on; the system only gets other routes.
+    private func useSites() async {
+        guard up, let old = plan, case .success(let network) = monitor.state else { return } // The next session uses them.
+        if await install(old.assignment, network), let plan, plan.needsSettings(after: old) { event("sites_followed") }
     }
     /// False when the run ended here.
     private func install(_ assignment: OpenVPNAssignment, _ network: ManagedUnderlaySnapshot) async -> Bool {
         guard let backend else { return false }
         do {
-            let value = try OpenVPNPlan(assignment, input: input, servers: servers, network: network, context: context)
+            func make() throws -> OpenVPNPlan {
+                try OpenVPNPlan(assignment, input: input, answers: sites.answers, servers: servers, network: network, context: context)
+            }
+            let value: OpenVPNPlan
+            do { value = try make() } catch ManagedRunFailure.siteName where plan == nil {
+                // Only websites, and nothing of the VPN to ask: their addresses have to come first.
+                sites.ask([]); await sites.settle()
+                guard epoch.current() != nil else { return false }
+                value = try make()
+            }
             if plan.map(value.needsSettings) ?? true {
                 do { try await backend.install(value) } catch { throw ManagedRunFailure.settings }
             }
             guard epoch.current() != nil else { return false }
             plan = value
+            epoch.authorization.recordSites(value.sites)
             return true
         } catch { end(error as? ManagedRunFailure ?? .settings); return false }
     }
     private func end(_ failure: ManagedRunFailure?) {
         if reason == nil, epoch.current() != nil || failure == nil { reason = failure }
-        epoch.invalidate(); monitor.stop(); lookup?.cancel()
+        epoch.invalidate(); monitor.stop(); lookup?.cancel(); sites.stop()
         controller.contextChanged()
     }
     private func handle(_ value: ProviderSessionEvent) {
@@ -341,7 +358,7 @@ final class ManagedOpenVPNSession: ManagedTunnelSession {
             event("failed_" + failure.rawValue + (reason.map { "_\($0)" } ?? ""))
             if started || failure == .cleanupUnconfirmed { provider?.cancelTunnelWithError((reason ?? .unavailable).error) }
         case .backendQuiescent:
-            epoch.invalidate(); monitor.stop(); lookup?.cancel()
+            epoch.invalidate(); monitor.stop(); lookup?.cancel(); sites.stop()
             ManagedExtensionRuntime.shared?.finishRun(epoch.identity.session)
             event("backend_quiescent_network_restore_NOT_OBSERVED")
             ManagedSessionSlot.release(self)

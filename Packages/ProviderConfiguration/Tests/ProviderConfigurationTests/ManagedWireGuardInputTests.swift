@@ -66,7 +66,7 @@ final class ManagedWireGuardInputTests: XCTestCase {
         let metadata = try WireGuardImport.parse(source())
         let count = try ManagedWireGuardInput.reviewDraft(metadata, targets: "10.20.1.0/24\n10.20.1.4\n10.20.2.7")
         XCTAssertEqual(count, try prepare(rules: "10.20.1.0/24\n10.20.1.4/32\n10.20.2.7/32").vpnRouteCount)
-        for text in ["10.20.1.4/24", "example.org", "10.20.1.2\n::1", "10.20.1.1/33"] {
+        for text in ["10.20.1.4/24", "example", "https://example.org", "10.20.1.2\n::1", "10.20.1.1/33"] {
             reject(.policy) { _ = try ManagedWireGuardInput.reviewDraft(metadata, targets: text) }
         }
         for text in ["", Array(repeating: "10.20.1.2", count: 257).joined(separator: "\n")] {
@@ -98,7 +98,7 @@ final class ManagedWireGuardInputTests: XCTestCase {
         XCTAssertEqual(result.metadata.peers[0].persistentKeepalive, 25)
         XCTAssertTrue(result.metadata.peers[0].hadPresharedKey)
         XCTAssertEqual(result.metadata.listenPort, 0); XCTAssertEqual(result.metadata.mtu, 1420)
-        XCTAssertEqual(result.policy.defaultAction, .direct); XCTAssertEqual(result.policy.rules.count, 2)
+        XCTAssertEqual(result.rules.policy.defaultAction, .direct); XCTAssertEqual(result.rules.policy.rules.count, 2)
         XCTAssertEqual(result.vpnRouteCount, 1)
         result.withValidatedSource { data, policy in
             XCTAssertEqual(data, config); XCTAssertEqual(policy, archive)
@@ -107,7 +107,7 @@ final class ManagedWireGuardInputTests: XCTestCase {
     func testCompiledRulesRetainFirstMatchAndDirectDefault() throws {
         let checked = try prepare(rules: "10.20.1.0/24\n10.20.1.128/25")
         let context = PlanContext(sessionID: "test", backendID: "wireguard", generation: 1, networkEpoch: 1)
-        let plan = try WireGuardPlanning.compile(checked.policy, metadata: checked.metadata, context: context)
+        let plan = try WireGuardPlanning.compile(checked.rules.policy, metadata: checked.metadata, context: context)
         XCTAssertEqual(plan.decision(for: try IPv4Address("10.20.1.140")).policyDecision.origin, .rule("managed-vpn-1"))
         XCTAssertEqual(plan.decision(for: try IPv4Address("8.8.8.8")).action, .direct)
         XCTAssertEqual(plan.decision(for: try IPv4Address("198.51.100.9")).action, .direct)
@@ -131,10 +131,10 @@ final class ManagedWireGuardInputTests: XCTestCase {
         // The usual wish: reach the other devices of the VPN's own subnet.
         for (rule, kept) in [("10.250.0.0/24", "10.250.0.2/32"), ("198.51.100.0/24", "198.51.100.9/32")] {
             let checked = try prepare(source(address: "10.250.0.2/24", allowed: "0.0.0.0/0"), rules: rule)
-            XCTAssertEqual(checked.policy.rules.count, 1)
+            XCTAssertEqual(checked.rules.policy.rules.count, 1)
             XCTAssertEqual(checked.vpnRouteCount, 8, "the /24 without one address")
             let address = InfrastructureRequirement(id: "own", role: .localAddress, cidr: try IPv4CIDR(kept))
-            let policy = ManagedWireGuardInput.keepingDirect(checked.policy, [address])
+            let policy = ManagedWireGuardInput.keepingDirect(checked.rules.policy, [address])
             XCTAssertEqual(policy.rules.map(\.action), [.direct, .vpn])
             XCTAssertEqual(policy.rules[0].match, .ipv4(address.cidr))
         }
@@ -144,7 +144,7 @@ final class ManagedWireGuardInputTests: XCTestCase {
         }
     }
     func testOnlyRequirementsInsideARuleBecomeExceptions() throws {
-        let policy = try prepare(source(allowed: "0.0.0.0/0"), rules: "10.0.0.0/8").policy
+        let policy = try prepare(source(allowed: "0.0.0.0/0"), rules: "10.0.0.0/8").rules.policy
         func kept(_ role: InfrastructureRole, _ cidr: String) throws -> Int {
             ManagedWireGuardInput.keepingDirect(policy, [.init(id: "x", role: role, cidr: try IPv4CIDR(cidr))]).rules.count - 1
         }
@@ -153,7 +153,7 @@ final class ManagedWireGuardInputTests: XCTestCase {
         XCTAssertEqual(try kept(.physicalLAN, "10.0.0.0/8"), 0, "the whole rule is the local network")
         XCTAssertEqual(try kept(.vpnDNS, "10.1.2.3/32"), 0, "a VPN resolver belongs in the VPN")
         // A second rule inside the local network must not vanish behind the exception.
-        let nested = try prepare(source(allowed: "0.0.0.0/0"), rules: "10.0.0.0/8\n10.1.2.5/32").policy
+        let nested = try prepare(source(allowed: "0.0.0.0/0"), rules: "10.0.0.0/8\n10.1.2.5/32").rules.policy
         let lan = InfrastructureRequirement(id: "lan", role: .physicalLAN, cidr: try IPv4CIDR("10.1.2.0/24"))
         XCTAssertEqual(ManagedWireGuardInput.keepingDirect(nested, [lan]).rules, nested.rules)
     }
@@ -219,10 +219,10 @@ final class ManagedWireGuardInputTests: XCTestCase {
         let whole = source(allowed: "0.0.0.0/1, 128.0.0.0/1, ::/0", extra: "DNS = 10.20.0.53, 10.20.0.53, fd00::1, corp.example")
         let empty = try ManagedWireGuardInput.encodePolicy("", scope: .unlisted)
         let input = try ManagedWireGuardInput.prepare(configuration: whole, policyArchive: empty)
-        XCTAssertEqual(input.policy, IPv4Policy(defaultAction: .vpn, rules: []))
+        XCTAssertEqual(input.rules.policy, IPv4Policy(defaultAction: .vpn, rules: []))
         XCTAssertEqual(input.part.dnsServers, ["10.20.0.53"])
         let rules = try ManagedWireGuardInput.encodePolicy("192.0.2.0/24", scope: .unlisted)
-        XCTAssertEqual(try ManagedWireGuardInput.decodePolicy(rules).rules.map(\.action), [.direct])
+        XCTAssertEqual(try ManagedWireGuardInput.decode(rules).policy.rules.map(\.action), [.direct])
         // The rules mean the opposite of the other direction and never bind to it.
         let binding = try ManagedDraftBinding(draft: UUID(), revision: UUID(), metadata: .wireGuard(input.metadata), targets: "192.0.2.0/24", scope: .unlisted)
         try binding.check(.wireGuard(ManagedWireGuardInput.prepare(configuration: whole, policyArchive: rules)))
@@ -234,24 +234,24 @@ final class ManagedWireGuardInputTests: XCTestCase {
         reject(.policy) { _ = try ManagedWireGuardInput.prepare(configuration: whole, policyArchive: ManagedWireGuardInput.encodePolicy("0.0.0.0/0", scope: .unlisted)) }
         for change: [String: Any] in [["schema": ManagedTrafficScope.unlisted.schema],
                                       ["schema": ManagedTrafficScope.unlisted.schema, "default": "VPN"], ["default": "VPN"]] {
-            reject(.policy) { _ = try ManagedWireGuardInput.decodePolicy(plist(change)) }
+            reject(.policy) { _ = try ManagedWireGuardInput.decode(plist(change)) }
         }
     }
     func testApplicationsAreAScopeAndNotAnEmptyListOfAddresses() throws {
         let whole = source(allowed: "0.0.0.0/0")
         let archive = try ManagedWireGuardInput.encodePolicy("", scope: .applications)
         let input = try ManagedWireGuardInput.prepare(configuration: whole, policyArchive: archive)
-        XCTAssertEqual(input.scope, .applications); XCTAssertEqual(input.policy, IPv4Policy(defaultAction: .vpn, rules: []))
+        XCTAssertEqual(input.rules.scope, .applications); XCTAssertEqual(input.rules.policy, IPv4Policy(defaultAction: .vpn, rules: []))
         // The same routes, but a tunnel for everything must never start in its place.
         let everything = try ManagedWireGuardInput.prepare(configuration: whole, policyArchive: ManagedWireGuardInput.encodePolicy("", scope: .unlisted))
-        XCTAssertEqual(everything.policy, input.policy); XCTAssertEqual(everything.scope, .unlisted)
+        XCTAssertEqual(everything.rules.policy, input.rules.policy); XCTAssertEqual(everything.rules.scope, .unlisted)
         let binding = try ManagedDraftBinding(draft: UUID(), revision: UUID(), metadata: .wireGuard(input.metadata), targets: "", scope: .applications)
         try binding.check(.wireGuard(input))
         XCTAssertThrowsError(try binding.check(.wireGuard(everything)))
         reject(.policyLimit) { _ = try ManagedWireGuardInput.encodePolicy("192.0.2.0/24", scope: .applications) }
         reject(.partialAllowedIPs) { _ = try ManagedWireGuardInput.prepare(configuration: source(), policyArchive: archive) }
         reject(.policy) {
-            _ = try ManagedWireGuardInput.decodePolicy(plist(["schema": ManagedTrafficScope.applications.schema, "default": "VPN", "directCIDRs": ["192.0.2.0/24"]]))
+            _ = try ManagedWireGuardInput.decode(plist(["schema": ManagedTrafficScope.applications.schema, "default": "VPN", "directCIDRs": ["192.0.2.0/24"]]))
         }
     }
     func testApplicationRulesHoldAnIdentityOnly() {
@@ -326,9 +326,9 @@ final class ManagedWireGuardInputTests: XCTestCase {
     }
     func testRuleOrderDuplicatesAndCanonicalizationArePreserved() throws {
         let result = try prepare(rules: " 10.20.1.7/24 \n\n10.20.1.0/24\n10.20.2.0/24")
-        XCTAssertEqual(result.policy.rules.map(\.id), ["managed-vpn-1", "managed-vpn-2", "managed-vpn-3"])
-        XCTAssertEqual(result.policy.rules[0].match, .ipv4(try IPv4CIDR("10.20.1.0/24")))
-        XCTAssertEqual(result.policy.rules.count, 3)
+        XCTAssertEqual(result.rules.policy.rules.map(\.id), ["managed-vpn-1", "managed-vpn-2", "managed-vpn-3"])
+        XCTAssertEqual(result.rules.policy.rules[0].match, .ipv4(try IPv4CIDR("10.20.1.0/24")))
+        XCTAssertEqual(result.rules.policy.rules.count, 3)
     }
     func testEmptyOversizedAndTooManyRulesAreRejected() throws {
         for text in ["", " \n\t", String(repeating: "1", count: 65_537), Array(repeating: "10.20.1.0/24", count: 257).joined(separator: "\n")] {

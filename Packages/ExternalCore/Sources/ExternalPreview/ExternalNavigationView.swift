@@ -303,7 +303,7 @@ struct ExternalRootView: View {
                 Text(status).foregroundStyle(SplitStyle.muted)
             }.padding(.top, 7)
             if live && !parts.locked {
-                Text(wireGuard.running ? connections.selected?.mode.choice ?? "" : "仅指定 IPv4 · 实际出口待核实").font(.caption).foregroundStyle(.secondary).padding(.top, 4)
+                Text(wireGuard.running ? connections.selected?.mode.choice ?? "" : "仅指定网站和 IP · 实际出口待核实").font(.caption).foregroundStyle(.secondary).padding(.top, 4)
             }
             if let reason = model.detectionError, !helper.active, connections.externalSelected {
                 Button(reason == .tunnelUnknown ? "请在原应用连接 VPN 后重新检查" : "检查原 VPN 后重试") {

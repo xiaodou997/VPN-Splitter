@@ -2,6 +2,8 @@
 
 ## 当前交付与下一步
 
+2026-12-25 · S2/S3 [MG-RULE-01 用配置文件连接时按网站分流](evidence/mg-rule-01-sites-in-a-connection.md)，决策见 [ADR-MG-RULE-01](adr/ADR-MG-RULE-01-sites-in-a-connection.md)。用 .conf 或 .ovpn 连接时，清单里可以加网站，两种协议相同。扩展每分钟更新网站的地址，配置文件或服务器给的 DNS 只用来查清单里的网站。离线测试和苹果 SDK 编译通过，真机未执行，测试项已加进 [VPN 配置文件测试单](mac-test-vpn-file.md)。
+
 2026-12-25 · S3 [OV-INT-01 正式版直接连接 OpenVPN](evidence/ov-int-01-openvpn-product.md)，决策见 [ADR-OV-INT-01](adr/ADR-OV-INT-01-openvpn-in-the-product.md)。.ovpn 和 .conf 用同一个入口添加，三种走法、重连和停止与 WireGuard 相同。账号和密码由应用自己的文件保存，不用钥匙串。真实协议已在本机回环地址上跑通，苹果 SDK 编译链接通过。签名、安装和真实服务器未执行。用户决定功能做完后统一真机测试，测试单是 [VPN 配置文件](mac-test-vpn-file.md)、[应用分流](mac-test-stage-2.md)和[网站与 IP](mac-test-sites.md)。
 
 2026-12-24 · S4-04 P3 [EX-UI-02 正式版新界面和自动恢复](evidence/ex-ui-02-one-list-one-switch.md)，决策见 [ADR-EX-UI-02](adr/ADR-EX-UI-02-one-list-one-switch.md)。应用、网站和 IP 放在一份清单，一个总开关。开着时遇到睡眠、换网络或原 VPN 重连会自动重新核对并继续。诊断、组件和恢复检查放进“设置 → 高级”。流程测试在 Linux 通过，苹果 SDK 编译和真机界面未执行。后续依次是 OpenVPN、WireGuard 按域名和 IPv6。

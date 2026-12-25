@@ -70,3 +70,14 @@ private func specimen(bypass: Bool = false, dns: Bool = false, automaticMTU: Boo
         endpoints: old.endpoints, protocolPeers: old.protocolPeers, dns: old.dns, mtu: old.mtu)
     #expect(throws: SettingsError.contextChanged) { try PacketTunnelSettingsFactory.makeForInspection(draft, current: changed) }
 }
+
+@Test func nativeResolversForWebsitesLeaveEveryOtherNameToTheMac() throws {
+    let prepared = try PreparedOpenVPNPlan.prepare(
+        source: .init(address: "10.8.0.6", prefix: 24, servers: ["198.51.100.20"], dnsServers: ["10.8.0.1"], domains: ["example.com"], mtu: 1400),
+        policy: IPv4Policy(defaultAction: .direct, rules: []),
+        context: .init(sessionID: "native-object-test", backendID: BackendCapabilities.openVPN.backendID, generation: 1, networkEpoch: 1),
+        underlay: .init(context: .init(sessionID: "native-object-test", backendID: BackendCapabilities.openVPN.backendID, generation: 1, networkEpoch: 1), infrastructure: []))
+    let dns = try #require(try PacketTunnelSettingsFactory.makeForInspection(prepared, current: prepared.input).dnsSettings)
+    #expect(dns.servers == ["10.8.0.1"] && dns.matchDomains == ["example.com"])
+    #expect(dns.matchDomainsNoSearch && dns.searchDomains == [])
+}

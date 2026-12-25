@@ -8,6 +8,7 @@ import Darwin
 // file path, shell command, Keychain lookup method, or serialized listener endpoint.
 @objc protocol ManagedCredentialXPC {
     func hello(reply: @escaping @Sendable (Data?, String?) -> Void)
+    /// A ManagedRunReport. The name is older than its second half and part of the interface.
     func handshake(reply: @escaping @Sendable (Data?, String?) -> Void)
     func stage(_ envelope: Data, reply: @escaping @Sendable (Data?, String?) -> Void)
 }
@@ -107,10 +108,10 @@ private final class ManagedXPCExport: NSObject, ManagedCredentialXPC, @unchecked
     }
     func handshake(reply: @escaping @Sendable (Data?, String?) -> Void) {
         Task { @MainActor in
-            guard alive.isLive(), let observed = try? broker.handshake(connection: id) else {
+            guard alive.isLive(), let report = try? broker.report(connection: id) else {
                 reply(nil, ManagedTransferError.connectionClosed.rawValue); return
             }
-            reply(Data([observed ? 1 : 0]), nil)
+            reply(report.data, nil)
         }
     }
     private static func code(_ error: Error) -> String {
@@ -253,10 +254,8 @@ final class ManagedXPCClient {
         guard challenge.ownerUID == ownerUID else { close(); throw ManagedTransferError.invalidIdentity }
         return challenge
     }
-    func handshake() async throws -> Bool {
-        let data = try await call { proxy, done in proxy.handshake(reply: done) }
-        guard data == Data([0]) || data == Data([1]) else { throw ManagedTransferError.invalidMessage }
-        return data.first == 1
+    func report() async throws -> ManagedRunReport {
+        try ManagedRunReport(await call { proxy, done in proxy.handshake(reply: done) })
     }
     func stage(_ envelope: ManagedDeliveryEnvelope) async throws {
         let bytes = try envelope.encodedForAuthenticatedXPC()

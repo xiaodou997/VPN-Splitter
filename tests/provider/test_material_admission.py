@@ -73,13 +73,13 @@ class MaterialAdmissionTests(unittest.TestCase):
             # Entire PolicyCore/importer, complete material and planning declarations.
             # Exclude unrelated workspace/vault/UI declarations at unique source boundaries.
             core = ROOT / 'Packages/PolicyCore/Sources/PolicyCore'
-            library('PolicyCore', [core / n for n in ['IPv4.swift', 'Policy.swift', 'Compiler.swift', 'Constraints.swift']])
+            library('PolicyCore', [core / n for n in ['IPv4.swift', 'Policy.swift', 'Compiler.swift', 'Constraints.swift', 'NameAnswers.swift']])
             app = ROOT / 'Packages/AppCore/Sources/AppCore'
             for name, marker in [('Credentials.swift', '/// Only this internal envelope'), ('WireGuardPlanning.swift', '/// Confirmation creates a NEW profile')]:
                 source = (app / name).read_text()
                 (build / name).write_text(source.split(marker, 1)[0])
             library('AppCore', [app / 'WireGuardImport.swift', app / 'OpenVPNImport.swift', build / 'Credentials.swift', build / 'WireGuardPlanning.swift'], ['PolicyCore'])
-            library('ProviderConfiguration', [S / n for n in ['ManagedLaunch.swift', 'ManagedWireGuardInput.swift', 'ManagedOpenVPNInput.swift']], ['AppCore', 'PolicyCore'])
+            library('ProviderConfiguration', [S / n for n in ['ManagedLaunch.swift', 'ManagedWireGuardInput.swift', 'ManagedOpenVPNInput.swift', 'ManagedTrafficRules.swift', 'ManagedSiteState.swift']], ['AppCore', 'PolicyCore'])
             (build / 'NetworkExtension.swift').write_text('''// TEST DOUBLE: no native framework behavior.
 import Foundation
 public enum NEProviderStopReason { case userInitiated }

@@ -78,9 +78,12 @@ public final class NEPacketTunnelProvider: @unchecked Sendable {
                                          completionHandler: (@Sendable ((any Error)?) -> Void)? = nil) {
         let ip = value?.ipv4Settings
         func list(_ routes: [NEIPv4Route]?) -> String { (routes ?? []).map(\.destinationAddress).joined(separator: ",") }
-        let excluded = list(ip?.excludedRoutes), dns = value?.dnsSettings.map { " " + $0.servers.joined(separator: ",") } ?? ""
+        let excluded = list(ip?.excludedRoutes), dns = value?.dnsSettings.map { dns in
+            let domains = dns.matchDomains ?? []
+            return " " + dns.servers.joined(separator: ",") + (domains == [""] ? "" : " for " + domains.joined(separator: ","))
+        }
         Trace.shared.record(value == nil ? "clear" : "apply " + list(ip?.includedRoutes) +
-            (excluded.isEmpty ? "" : " - " + excluded + " dns" + dns))
+            (excluded.isEmpty ? "" : " - " + excluded) + (excluded.isEmpty && dns == nil ? "" : " dns" + (dns ?? "")))
         if let completionHandler { Trace.shared.answer(completionHandler, clearing: value == nil) }
     }
     public func cancelTunnelWithError(_ error: (any Error)?) { Trace.shared.record("cancel \((error as NSError?)?.code ?? 0)") }

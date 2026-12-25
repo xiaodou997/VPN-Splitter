@@ -14,7 +14,7 @@ public enum ManagedWireGuardNativeInputError: String, Error {
 /// The whole file is compared first; only its IPv4 part then reaches the engine.
 public final class ManagedWireGuardNativeInput: CustomStringConvertible,
     CustomDebugStringConvertible, CustomReflectable {
-    public let policy: IPv4Policy
+    public let rules: ManagedTrafficRules
     private let interface: InterfaceConfiguration
     private let peers: [PeerConfiguration]
 
@@ -56,7 +56,7 @@ public final class ManagedWireGuardNativeInput: CustomStringConvertible,
             }
             return peer
         }
-        self.interface = interface; policy = admitted.policy
+        self.interface = interface; rules = admitted.rules
     }
     /// Server names in the order of `makeConfiguration().peers`; nil where the file has an address.
     public var serverNames: [String?] { peers.map { $0.endpoint?.hostname() } }

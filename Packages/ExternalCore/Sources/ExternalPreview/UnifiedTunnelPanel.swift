@@ -138,7 +138,7 @@ struct UnifiedTunnelPanel: View {
         case .activate: "允许本应用的 VPN 扩展建立和断开 WireGuard 连接。系统可能要求批准替换旧版扩展。"
         case .save: "将所选文件中的凭据和当前规则保存到本机私有钥匙串，替换系统中选中的 WireGuard 配置。不会连接。"
         case .check: "将已保存的配置交给系统扩展进行检查。本次不会建立 VPN 连接。"
-        case .connect: "仅启用列表中的 IPv4 规则。重叠或共享地址也会受影响。停止后请核查路由与 DNS。"
+        case .connect: "仅启用列表中的网站和 IPv4 规则。重叠或共享地址也会受影响。停止后请核查路由与 DNS。"
         default: "只读核查。"
         }
     }

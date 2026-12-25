@@ -69,7 +69,7 @@ struct ConnectionImport: Identifiable, Sendable {
         switch content {
         case .wireGuard(let metadata, _):
             guard let part = try? ManagedIPv4Part(metadata) else { return [] }
-            return (part.ignoresDNS ? ["只让选中的 IP 走 VPN 时，不使用文件里的 DNS。"] : []) + (part.ignoresIPv6 ? ["IPv6 地址不走 VPN。"] : [])
+            return (part.ignoresDNS ? ["只让选中的网站和 IP 走 VPN 时，文件里的 DNS 只用来查这些网站的地址。"] : []) + (part.ignoresIPv6 ? ["IPv6 地址不走 VPN。"] : [])
         case .openVPN(_, _, let document):
             return document.notes.map {
                 switch $0 {

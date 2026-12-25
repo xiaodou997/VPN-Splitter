@@ -20,7 +20,7 @@ protocol TunnelPort: AnyObject {
     func save(configuration: Data, policyArchive: Data, binding: ManagedDraftBinding?) async throws
     func deliver(_ purpose: ManagedDeliveryPurpose, binding: ManagedDraftBinding,
                  revalidate: @escaping @MainActor () async throws -> Void) async throws -> UUID
-    func handshakeObserved() async throws -> Bool
+    func report() async throws -> ManagedRunReport
     func cancel()
 }
 extension ManagedAppWorkflow: TunnelPort {}
@@ -232,7 +232,7 @@ final class UnifiedTunnel: NSObject, ObservableObject, @preconcurrency OSSystemE
                     try await doc.verify()
                     try await value.save(configuration: bytes, policyArchive: doc.binding.archive, binding: doc.binding)
                     profile = value.selectedProfile
-                    message = "已保存当前配置和选中的 IPv4 规则。尚未连接。"
+                    message = "已保存当前配置和选中的网站、IP。尚未连接。"
                 case .check, .connect:
                     guard matches(source) else { throw UnifiedFailure.changed }
                     let doc = try TunnelDocument(source)
@@ -300,7 +300,7 @@ final class UnifiedTunnel: NSObject, ObservableObject, @preconcurrency OSSystemE
                             value.cancel()
                             continue
                         }
-                        if !observed { observed = (try? await value.handshakeObserved()) == true }
+                        if !observed { observed = (try? await value.report())?.answered == true }
                         try Task.checkCancellation()
                         self.status = observed ? "已观察到握手" : "系统已连接 · 握手待确认"
                         self.message = "系统报告已连接，实际出口仍需核实。"

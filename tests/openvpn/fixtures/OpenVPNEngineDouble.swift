@@ -23,9 +23,11 @@ final class OpenVPNEngine: @unchecked Sendable {
     func pause() { Trace.shared.record("enginePause") }
     func stop(_ done: @escaping @Sendable () -> Void) { Trace.shared.record("engineStop"); DispatchQueue.global().async(execute: done) }
 
+    /// Like the real core: never on the main thread, and one word after the other.
+    private static let voice = DispatchQueue(label: "engine-double")
     func say(_ value: OpenVPNSignal, run: Int? = nil) {
         let number = run ?? self.run
-        DispatchQueue.global().async { [signal] in signal(number, value) }
+        Self.voice.async { [signal] in signal(number, value) }
     }
     func assign(_ address: String = "10.77.0.2", server: String = "203.0.113.9", mtu: Int = 0, dns: [String] = [], run: Int? = nil) {
         lock.lock(); epoch += 1; let next = epoch; lock.unlock()

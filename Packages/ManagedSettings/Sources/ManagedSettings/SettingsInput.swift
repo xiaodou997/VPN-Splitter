@@ -36,10 +36,11 @@ public struct TunnelIPv4Address: Equatable, Sendable {
 }
 
 /// No implicit DNS fallback. Keeping system DNS requires a caller's explicit choice.
-/// Domain DNS selection is deliberately absent until the S2 resolver contract exists.
 public enum ManagedDNSChoice: Equatable, Sendable {
     case keepSystemExplicitly
     case tunnelDefault(servers: [IPv4Address])
+    /// Only these names, and what is below them, are looked up through the tunnel.
+    case tunnelMatching(servers: [IPv4Address], domains: [String])
 }
 
 /// Explicit IPv4 MTU or the upstream macOS overhead candidate, not path discovery.
