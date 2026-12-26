@@ -79,6 +79,45 @@ public enum ExternalIPv4PathProbe {
         selectSource(address.description, index)
     }
 
+    /// Where the system would send a connection of an ordinary program, by interface name.
+    public enum Way: Hashable, Sendable {
+        case tunnel(String), direct(String), none, unknown
+    }
+
+    /// One answer for each address, in their order. Nothing is sent (ADR-DIAG-SITE-01).
+    public static func ways(_ addresses: [IPv4Address]) -> [Way] {
+        guard !addresses.isEmpty else { return [] }
+        let owners = interfaces()
+        return addresses.map { address in
+            switch selection(address, boundTo: nil) {
+            case .unreachable: .none
+            case .unknown: .unknown
+            case .selected(let source): way(owners[source] ?? [])
+            }
+        }
+    }
+
+    /// An address that no interface has, or more than one, does not tell which is used.
+    static func way(_ owners: Set<Way>) -> Way { owners.count == 1 ? owners.first! : .unknown }
+
+    /// The interfaces of each local address. A tunnel is told apart as in
+    /// `ExternalSystemSnapshotReader`.
+    private static func interfaces() -> [UInt32: Set<Way>] {
+        var first: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&first) == 0, let first else { return [:] }
+        defer { freeifaddrs(first) }
+        var result: [UInt32: Set<Way>] = [:]
+        for node in sequence(first: first, next: { $0.pointee.ifa_next }).prefix(8192) {
+            let entry = node.pointee
+            guard let socket = entry.ifa_addr, socket.pointee.sa_family == UInt8(AF_INET), entry.ifa_flags & UInt32(IFF_UP) != 0 else { continue }
+            let raw = UnsafeRawPointer(socket).assumingMemoryBound(to: sockaddr_in.self).pointee.sin_addr.s_addr
+            let name = String(cString: entry.ifa_name)
+            let tunnel = entry.ifa_flags & UInt32(IFF_POINTOPOINT) != 0 || name.hasPrefix("utun") || name.hasPrefix("tun")
+            result[UInt32(bigEndian: raw), default: []].insert(tunnel ? .tunnel(name) : .direct(name))
+        }
+        return result
+    }
+
     private static func selectSource(_ host: String, _ index: UInt32?) -> Selection {
         guard index != 0, let fd = openSocket(SOCK_DGRAM, index) else { return .unknown }
         defer { close(fd) }

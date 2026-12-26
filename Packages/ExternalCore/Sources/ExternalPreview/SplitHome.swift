@@ -9,7 +9,7 @@ import ExternalCore
 struct SplitHome: View {
     private enum Sheet: Identifiable {
         case applications(UUID?), targets, edit(ExternalSavedRule), create, rename, importing(ExternalSavedProfile)
-        case connect(URL?), account(ProfileDraft, connects: Bool), connections, help, scope, removal
+        case connect(URL?), account(ProfileDraft, connects: Bool), connections, question, help, scope, removal
         var id: String {
             switch self {
             case .applications(let id): "applications" + (id?.uuidString ?? "")
@@ -21,6 +21,7 @@ struct SplitHome: View {
             case .connect: "connect"
             case .account(let draft, _): "account" + draft.id.uuidString
             case .connections: "connections"
+            case .question: "question"
             case .help: "help"
             case .scope: "scope"
             case .removal: "removal"
@@ -83,6 +84,7 @@ struct SplitHome: View {
             switch request {
             case .applications: if editable, editor.takesApplications { sheet = .applications(nil) }
             case .targets: if editable, editor.takesTargets { sheet = .targets }
+            case .question: sheet = .question
             case .help: sheet = .help
             case .removal: sheet = .removal
             }
@@ -286,6 +288,7 @@ struct SplitHome: View {
     private var footer: some View {
         HStack {
             Button("打不开怎么办？", systemImage: "questionmark.circle") { sheet = .help }
+            Button("查网站走哪条路", systemImage: "arrow.triangle.branch") { sheet = .question }
             Spacer()
             Button("会影响哪些连接？", systemImage: "info.circle") { sheet = .scope }
             Button("设置", systemImage: "gearshape") { openSettings() }
@@ -384,6 +387,7 @@ struct SplitHome: View {
             ConnectionAccountSheet(connections: product.connections, draft: draft,
                                    connect: connects ? { product.dismissNotice(); product.press() } : nil)
         case .connections: ConnectionManager(connections: product.connections, locked: !product.switchable)
+        case .question: SiteQuerySheet(product: product)
         case .help: SplitHelp(product: product)
         case .scope: SplitScope(mode: product.mode)
         case .removal: SplitRemovalSheet(removal: product.removal, offersConnections: product.offersConnections)

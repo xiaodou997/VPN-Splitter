@@ -11,7 +11,7 @@ import ProviderConfiguration
 @MainActor
 final class SplitProduct: ObservableObject {
     /// Something another screen asks the main window to open.
-    enum Request: String, Identifiable { case applications, targets, help, removal; var id: String { rawValue } }
+    enum Request: String, Identifiable { case applications, targets, question, help, removal; var id: String { rawValue } }
 
     let split: ApplicationSplit
     let sites: SiteSplit

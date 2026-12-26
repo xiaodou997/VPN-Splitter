@@ -68,6 +68,7 @@ private struct SplitCommands: View {
         Button("添加网站或 IP…") { ask(.targets) }.keyboardShortcut("n", modifiers: .command)
             .disabled(!product.editable || !product.editor.takesTargets)
         Divider()
+        Button("查网站走哪条路…") { ask(.question) }.keyboardShortcut("k", modifiers: .command)
         Button("打不开怎么办？") { ask(.help) }
     }
     private func ask(_ request: SplitProduct.Request) {

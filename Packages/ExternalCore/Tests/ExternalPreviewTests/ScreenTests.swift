@@ -3,6 +3,7 @@
 import AppCore
 import AppKit
 import ExternalCore
+import PolicyCore
 import SwiftUI
 import XCTest
 @testable import ExternalPreview
@@ -150,6 +151,17 @@ final class ScreenTests: XCTestCase {
         try await draw("19-sites-help", SplitHelp(product: product), width: 500, height: 560)
         try await draw("20-sites-scope", SplitScope(mode: .wireGuard), width: 450)
         try await draw("21-bypass-scope", SplitScope(mode: .wireGuardBypass), width: 450)
+        // One question about a website, with answers that need no network.
+        func question(_ name: String, _ text: String, _ addresses: [UInt32], _ way: ExternalIPv4PathProbe.Way) async throws {
+            let query = SiteQuery(resolve: { _ in addresses.map(IPv4Address.init(rawValue:)) }, ways: { $0.map { _ in way } }, systemProxy: { false })
+            try await draw(name, SiteQuerySheet(product: product, text: text, query: query), width: 480, height: 470)
+        }
+        try await question("24-query-list", "intranet.example.com", [0x5DB8_D822], .tunnel("utun4"))
+        try await question("25-query-differs", "https://wiki.example.com/start", [0x5DB8_D823, 0x5DB8_D824], .direct("en0"))
+        try await question("26-query-problem", "typo", [], .none)
+        product.press(); port.become(.idle)
+        for _ in 0..<400 where product.active { try await Task.sleep(for: .milliseconds(5)) }
+        try await question("27-query-off", "www.example.net", [0xCB00_7201], .direct("en0"))
         // The uninstall, on parts that do nothing.
         try await draw("28-remove", SplitRemovalSheet(removal: SplitRemoval { _ in false }, offersConnections: true), width: 480)
         let half = SplitRemoval { step in
