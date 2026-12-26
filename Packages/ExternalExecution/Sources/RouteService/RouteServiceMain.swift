@@ -253,10 +253,12 @@ private final class RouteListener: NSObject, NSXPCListenerDelegate, @unchecked S
         }
         signal(SIGTERM, SIG_IGN)
         let termination = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .global())
-        termination.setEventHandler {
+        // Not bound to the main actor, which `main` is: the signal arrives on another queue.
+        let stop: @Sendable () -> Void = {
             watchdog.cancel()
             Task { await delegate.shutdown(); exit(0) }
         }
+        termination.setEventHandler(handler: stop)
         termination.resume()
         withExtendedLifetime((listener, delegate, watchdog, termination)) { dispatchMain() }
     }

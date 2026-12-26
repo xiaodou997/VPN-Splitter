@@ -339,6 +339,16 @@ class ExternalFlowContracts(unittest.TestCase):
         for file in ui.glob('*.swift'):
             if file.name != 'SplitRemoval.swift': self.assertNotIn('removal.start(', file.read_text(), file.name)
 
+    def test_the_service_undoes_its_rows_on_a_signal(self):
+        # The signal arrives on a global queue. A closure that Swift binds to the main
+        # actor stops the process there, before it has undone anything.
+        service = (ROOT / 'Packages/ExternalExecution/Sources/RouteService/RouteServiceMain.swift').read_text()
+        main = service.split('@main struct RouteServiceMain')[1]
+        self.assertIn('signal: SIGTERM, queue: .global()', main)
+        stop = main.split('let stop: @Sendable () -> Void = {')[1]
+        self.assertLess(stop.index('await delegate.shutdown(); exit(0)'), stop.index('termination.setEventHandler(handler: stop)'))
+        self.assertNotIn('setEventHandler {', main)
+
     def test_sites_and_applications_share_one_bounded_service_session(self):
         # ADR-EX-RULE-03
         ui = ROOT / 'Packages/ExternalCore/Sources/ExternalPreview'
