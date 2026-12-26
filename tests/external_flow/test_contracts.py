@@ -76,6 +76,10 @@ class ExternalFlowContracts(unittest.TestCase):
         self.assertIn('guard let datagrams, !datagrams.isEmpty else { return nil }', engine)
         run = engine[engine.index('private func run('):engine.index('private func runUDP(')]
         self.assertLess(run.index('Self.established(connection)'), run.index('local.open()'))
+        # A site that does not answer is a time-out for the program, not a Mac without a network.
+        self.assertIn('local.fail(error.flowError)', run)
+        for token in ['case .connectionRefused: .refused', 'case .connectionTimedOut: .timedOut', 'finish(.connectionTimedOut)']:
+            self.assertIn(token, engine)
         self.assertIn('catch is ApplicationRouteQueue.Busy', run)
         self.assertIn('enableKeepalive = true', engine)
         # A TCP flow that was never opened must close with an error.

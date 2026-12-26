@@ -19,7 +19,19 @@ private final class LockedBox<Value>: @unchecked Sendable {
 
 enum ExternalFlowRelayEngineError: Error {
     case connectionFailed
+    case connectionRefused
+    case connectionTimedOut
     case connectionCancelled
+
+    /// What the app's own connect() reports. A browser says "refused" or "took too
+    /// long" then, and not that the Mac is offline.
+    var flowError: NEAppProxyFlowError.Code {
+        switch self {
+        case .connectionRefused: .refused
+        case .connectionTimedOut: .timedOut
+        case .connectionFailed, .connectionCancelled: .hostUnreachable
+        }
+    }
 }
 
 /// NEAppProxyTCPFlow is not Sendable; ownership of the flow transfers exactly
@@ -337,6 +349,7 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
         } catch is ApplicationRouteQueue.Refused {
             outcome = .cancelled
         } catch {
+            if let error = error as? ExternalFlowRelayEngineError { local.fail(error.flowError) }
             outcome = .failed
         }
     }
@@ -425,8 +438,8 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
 
     /// Ends a TCP flow that was never opened. Without an error the app's
     /// pending connect() could return success for a connection that never was.
-    fileprivate static func refuse(_ flow: NEAppProxyTCPFlow) {
-        let error = NSError(domain: NEAppProxyErrorDomain, code: 3) // NEAppProxyFlowErrorHostUnreachable
+    fileprivate static func refuse(_ flow: NEAppProxyTCPFlow, _ code: NEAppProxyFlowError.Code = .hostUnreachable) {
+        let error = NSError(domain: NEAppProxyErrorDomain, code: code.rawValue)
         flow.closeReadWithError(error)
         flow.closeWriteWithError(error)
     }
@@ -446,13 +459,14 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
                 connection.stateUpdateHandler = { state in
                     switch state {
                     case .ready: finish(nil)
+                    case .failed(.posix(.ECONNREFUSED)), .waiting(.posix(.ECONNREFUSED)): finish(.connectionRefused)
                     case .failed, .waiting: finish(.connectionFailed)
                     case .cancelled: finish(.connectionCancelled)
                     default: break
                     }
                 }
                 connection.start(queue: .global(qos: .userInitiated))
-                DispatchQueue.global().asyncAfter(deadline: .now() + seconds) { finish(.connectionFailed) }
+                DispatchQueue.global().asyncAfter(deadline: .now() + seconds) { finish(.connectionTimedOut) }
             }
         } onCancel: { connection.cancel() }
     }
@@ -464,7 +478,9 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
 private final class TCPFlowPipe: ExternalFlowPipe, @unchecked Sendable {
     private let flow: NEAppProxyTCPFlow
     private let opened = LockedBox(false)
+    private let failure = LockedBox(NEAppProxyFlowError.Code.hostUnreachable)
     init(flow: NEAppProxyTCPFlow) { self.flow = flow }
+    func fail(_ code: NEAppProxyFlowError.Code) { failure.withLock { $0 = code } }
 
     func open() async throws {
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
@@ -496,7 +512,7 @@ private final class TCPFlowPipe: ExternalFlowPipe, @unchecked Sendable {
     func closeWrite() async { flow.closeWriteWithError(nil) }
     func close() async { shut() }
     func shut() {
-        guard opened.withLock({ $0 }) else { return ExternalFlowRelayEngine.refuse(flow) }
+        guard opened.withLock({ $0 }) else { return ExternalFlowRelayEngine.refuse(flow, failure.withLock { $0 }) }
         flow.closeReadWithError(nil)
         flow.closeWriteWithError(nil)
     }
