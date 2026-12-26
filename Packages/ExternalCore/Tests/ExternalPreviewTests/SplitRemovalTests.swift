@@ -23,7 +23,7 @@ import ExternalCore
         root = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".vpn-splitter-test-" + UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         folders = ["Lists", "Drafts"].map { [root] in root.appendingPathComponent(SplitData.prefix + $0, isDirectory: true) }
-        let lists = ExternalProfilesModel(store: ExternalProfileStore(directory: folders[0]))
+        let lists = SplitListModel(store: SplitListStore(directory: folders[0]))
         var environment = base.network.environment
         var removal: (() throws -> Void)?
         environment.remove = { try removal?() }
@@ -33,13 +33,13 @@ import ExternalCore
         let sites = SiteSplit(routes: routes, changes: nil, pace: .milliseconds(5), clock: { 0 }, resolve: { _ in [] })
         let pace = SplitSwitch.Pace(retries: [.milliseconds(20)], settle: .milliseconds(1), look: .milliseconds(50),
                                     approval: .milliseconds(5), approvalLimit: .milliseconds(200))
-        let power = SplitSwitch(split: split, sites: sites, pace: pace, workspace: { try await lists.confirmedWorkspace() }, watch: { _ in })
+        let power = SplitSwitch(split: split, sites: sites, pace: pace, workspace: { try await lists.confirmed(.except) }, watch: { _ in })
         let files = ManagedConfigurationFiles(backend: secrets, own: own), port = port
         let tunnel = ManagedConnection(enabled: true, files: files, openPort: { port }, otherVPN: { false }, allowExtension: { _ in }, defaults: base.defaults)
-        let connections = ConnectionSelection(drafts: ConnectionDrafts(directory: folders[1]), files: files, defaults: base.defaults)
-        product = SplitProduct(split: split, sites: sites, power: power, tunnel: tunnel, connections: connections, external: lists,
+        let connections = ConnectionLibrary(drafts: ConnectionDrafts(directory: folders[1]), files: files, defaults: base.defaults)
+        product = SplitProduct(split: split, sites: sites, power: power, tunnel: tunnel, connections: connections, lists: lists,
                                data: .init(folders: folders + [root.appendingPathComponent(SplitData.prefix + "Never")], defaults: base.defaults, domain: base.suite),
-                               login: LoginStart(items.system, defaults: base.defaults))
+                               login: LoginStart(items.system, defaults: base.defaults), defaults: base.defaults)
         let config = """
         [Interface]
         PrivateKey = \(Data(repeating: 1, count: 32).base64EncodedString())
@@ -56,10 +56,8 @@ import ExternalCore
             if let serviceError { throw serviceError }
             serviceRemovals += 1
         }
-        try await until { !lists.busy && lists.editor.loaded }
-        _ = try await connections.add(draft, file: Data(config.utf8), mode: .wireGuardBypass)
-        try await until { !connections.locked }
-        connections.select(nil)
+        try await until { !lists.busy && lists.lists != nil && !connections.busy }
+        try await connections.add(draft, file: Data(config.utf8))
         try product.editor.add([ApplicationFixture.app]); try await until { !lists.busy }
         try product.editor.add("9.9.9.9"); try await until { !lists.busy }
         base.defaults.set("kept by the app", forKey: "anything")
@@ -83,7 +81,7 @@ final class SplitRemovalTests: XCTestCase {
         let mac = try await Installed(); defer { mac.cleanup() }
         let product = mac.product
         product.login.set(true); XCTAssertEqual(mac.items.status, .enabled)
-        product.press()
+        product.turn(.except)
         try await mac.until { product.power.state == .on && product.sites.phase == .running }
         XCTAssertTrue(mac.base.network.marker)
         try await mac.remove(erasing: false)
@@ -95,9 +93,9 @@ final class SplitRemovalTests: XCTestCase {
         XCTAssertEqual(product.split.extensionStatus, .missing)
         XCTAssertEqual(mac.saved, [true, true]); XCTAssertEqual(mac.secrets.items.count, 1)
         // The window cannot bring anything back; leaving works.
-        XCTAssertEqual(product.summary.title, "已卸载"); XCTAssertEqual(product.summary.press, .none)
+        XCTAssertEqual(product.summary.title, "已卸载"); XCTAssertFalse(product.switchable)
         XCTAssertFalse(product.editable || product.switchable)
-        product.press(); XCTAssertFalse(product.active)
+        product.turn(.except); XCTAssertNil(product.current)
         product.removal.start(erasing: true); XCTAssertEqual(product.removal.phase, .finished)
         XCTAssertEqual(product.mayQuit(ask: { XCTFail(); return false }, go: {}), .terminateNow)
     }
@@ -105,9 +103,8 @@ final class SplitRemovalTests: XCTestCase {
     func testAConnectionIsEndedAndEverythingSavedCanGo() async throws {
         let mac = try await Installed(); defer { mac.cleanup() }
         let product = mac.product
-        product.connections.select(mac.connection)
-        try await mac.until { product.connections.canReview }
-        product.press()
+        product.look(at: .wireGuard)
+        product.turn(.except)
         try await mac.until { mac.port.deliveries == 1 }
         mac.port.become(.connected)
         product.removal.start(erasing: true)
@@ -127,7 +124,7 @@ final class SplitRemovalTests: XCTestCase {
         let mac = try await Installed(); defer { mac.cleanup() }
         let product = mac.product
         mac.base.network.keepsRowsAtTheEnd = true
-        product.press()
+        product.turn(.except)
         try await mac.until { product.power.state == .on && product.sites.phase == .running }
         mac.base.network.auditFails = true
         try await mac.remove(erasing: true)
@@ -152,10 +149,10 @@ final class SplitRemovalTests: XCTestCase {
         XCTAssertEqual(product.removal.states[.service], .waiting); XCTAssertEqual(product.removal.states[.data], .waiting)
         XCTAssertEqual(mac.serviceRemovals, 0); XCTAssertEqual(mac.saved, [true, true])
         product.removal.reset(); XCTAssertEqual(product.removal.phase, .idle)
-        product.press()
+        product.turn(.except)
         try await mac.until { product.power.state == .on }
-        product.press()
-        try await mac.until { !product.active }
+        product.turn(.off)
+        try await mac.until { product.current == nil }
     }
 
     /// Other problems do not keep the rest, but what cannot be undone waits for all of it.
@@ -220,11 +217,14 @@ final class SplitRemovalTests: XCTestCase {
     }
 
     /// Fixed names only: what a development build saved under another one is not listed.
-    func testTheFoldersOfTheProduct() throws {
+    func testTheFoldersOfTheProduct() {
         XCTAssertEqual(ManagedAppFolder.names("io.github.xiaodou997.VPNSplitter.FlowProbe"),
                        ["io.github.xiaodou997.VPNSplitter.FlowProbe.openvpn", "io.github.xiaodou997.VPNSplitter.FlowProbe.managed"])
-        XCTAssertEqual(try ExternalProfileStore.applicationStore().directory.lastPathComponent, SplitData.prefix + "ExternalProfiles")
-        XCTAssertEqual(ConnectionDrafts().directory?.lastPathComponent, SplitData.prefix + "ConnectionDrafts")
+        XCTAssertEqual(SplitData.lists(product: true)?.lastPathComponent, SplitData.prefix + "ExternalProfiles")
+        XCTAssertEqual(SplitData.drafts(product: true)?.lastPathComponent, SplitData.prefix + "ConnectionDrafts")
+        // A development build has no access to them.
+        XCTAssertEqual(SplitData.lists()?.lastPathComponent, SplitData.prefix + "Preview.ExternalProfiles")
+        XCTAssertEqual(SplitData.drafts()?.lastPathComponent, SplitData.prefix + "Preview.ConnectionDrafts")
     }
 }
 

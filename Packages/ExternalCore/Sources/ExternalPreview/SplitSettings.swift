@@ -18,7 +18,7 @@ enum SplitSettingsTab: String, CaseIterable {
 
 struct SplitSettings: View {
     @ObservedObject var product: SplitProduct
-    @ObservedObject var preferences: ConsumerPreferences
+    @ObservedObject var preferences: SplitPreferences
     var components = OpenSourceComponent.bundled
     @AppStorage("splitSettingsTab") private var tab = SplitSettingsTab.general.rawValue
     @State private var licenses = false
@@ -48,7 +48,7 @@ struct SplitSettings: View {
                 }.labelsHidden().fixedSize()
             }
             Divider()
-            SplitSettingsRow(title: "在菜单栏显示", detail: "关闭窗口后，仍可在菜单栏开关。") {
+            SplitSettingsRow(title: "在菜单栏显示", detail: "关闭窗口后，仍可在菜单栏切换。") {
                 Toggle(isOn: $preferences.menuBar) { EmptyView() }.toggleStyle(SplitSwitchStyle()).accessibilityLabel("在菜单栏显示")
             }
             Divider()
@@ -113,12 +113,12 @@ private struct SplitPermissions: View {
     @ObservedObject var product: SplitProduct
     @ObservedObject var split: ApplicationSplit
     private var idle: Bool {
-        !product.active && split.phase == .idle && !split.checkingExtension && !split.changingService
+        product.current == nil && split.phase == .idle && !split.checkingExtension && !split.changingService
     }
 
     var body: some View {
         SplitSettingsGroup(name: "系统权限") {
-            SplitSettingsRow(title: "网络扩展", detail: product.offersConnections ? "识别你选择的应用，也用来连接你添加的 VPN。" : "识别你选择的应用。") {
+            SplitSettingsRow(title: "网络扩展", detail: (product.sources.count > 1) ? "识别你选择的应用，也用来连接你添加的 VPN。" : "识别你选择的应用。") {
                 Text(split.checkingExtension ? "正在读取…" : split.extensionStatus == .enabled ? "已允许" : split.extensionStatus.label)
                     .foregroundStyle(split.extensionStatus == .enabled ? SplitStyle.mint : SplitStyle.muted)
             }
@@ -134,7 +134,7 @@ private struct SplitPermissions: View {
                 Button("打开系统设置") { split.openExtensionSettings() }
             }
         }
-        if let feedback = split.feedback, !product.active { SplitNotice(text: feedback, warning: split.failed) }
+        if let feedback = split.feedback, product.current == nil { SplitNotice(text: feedback, warning: split.failed) }
         Color.clear.frame(height: 0).task { await split.refreshExtensionStatus() }
             .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
                 Task { await split.refreshExtensionStatus() }
@@ -145,23 +145,25 @@ private struct SplitPermissions: View {
 /// Everything a user only needs when something is wrong, or wants to decide in detail.
 private struct SplitAdvanced: View {
     @ObservedObject var product: SplitProduct
-    @StateObject private var network = ExternalModel()
+    @StateObject private var network = NetworkCheck()
     @State private var components = false
     @State private var feedback: String?
     @Environment(\.openWindow) private var openWindow
     private var split: ApplicationSplit { product.split }
-    private var hasApplications: Bool { (try? ApplicationSelection(product.external.editor.workspace)) != nil }
+    /// The list whose applications connect directly next to another VPN.
+    private var list: SavedSplitList? { product.lists.lists?.saved(.except) }
+    private var hasApplications: Bool { list.flatMap { try? ApplicationSelection($0) } != nil }
 
     var body: some View {
         SplitSettingsGroup(name: "应用") {
-            SplitSettingsRow(title: "组件", detail: hasApplications ? "平时自动选择。可以逐个指定应用的哪些组件不走 VPN。" : "先在清单里打开至少一个不走 VPN 的应用。") {
+            SplitSettingsRow(title: "组件", detail: hasApplications ? "用 VPN 应用时，平时自动选择。可以逐个指定应用的哪些组件不走 VPN。" : "先在清单里打开至少一个不走 VPN 的应用。") {
                 Button("选择组件…") { components = true }
-                    .disabled(!hasApplications || product.external.busy || product.external.hasUnsavedChanges || product.power.state == .recovery)
+                    .disabled(!hasApplications || product.lists.busy || product.power.state == .recovery)
             }
         }
         SplitSettingsGroup(name: "恢复") {
             SplitSettingsRow(title: "检查残留", detail: "核对并清理上次留下的临时设置。不会断开原来的 VPN。") {
-                Button("检查") { product.power.audit() }.disabled(product.active && product.power.state != .recovery)
+                Button("检查") { product.power.audit() }.disabled(product.current != nil)
             }
             if let text = product.sites.phase == .recovery ? product.sites.feedback : split.feedback, !product.power.isOn {
                 Divider()
@@ -174,7 +176,7 @@ private struct SplitAdvanced: View {
             SplitSettingsRow(title: "导出摘要", detail: feedback ?? "只有上面几行，不含访问地址和密钥。") { Button("导出…") { export() } }
             Divider()
             SplitSettingsRow(title: "检查网络", detail: network.message) {
-                Button("检查") { network.detect(previewRules: false) }.disabled(network.busy)
+                Button("检查") { network.start() }.disabled(network.busy)
             }
             if let snapshot = network.observation {
                 SplitFact(title: "直接连接经过", value: snapshot.physicalPaths.map { "\($0.interface) → \($0.gateway.description)" }.joined(separator: "\n"))
@@ -191,13 +193,13 @@ private struct SplitAdvanced: View {
             }
         }
         .sheet(isPresented: $components) {
-            ApplicationReviewPanel(workspace: product.external.editor.workspace, start: nil, offersInspection: false) { product.power.componentsSaved() }
+            if let list { ApplicationReviewPanel(list: list) { product.power.componentsSaved() } }
         }
     }
 
     /// Counts and states only. Never addresses, names or raw failure text.
     private var summary: [(String, String)] {
-        var rows = [("使用的 VPN", product.connection.map { $0.openVPN == nil ? "WireGuard" : "OpenVPN" } ?? "已有的 VPN 应用"), ("状态", product.summary.title)]
+        var rows = [("使用的 VPN", product.source.name), ("状态", product.summary.title)]
         if split.phase == .running, let report = split.report {
             let failures = report.relayFailed + report.relayUDPFailed
             let refused = report.relayRefusedLimit + report.relayUDPRefusedLimit + report.relayRefusedPaused + report.relayRefusedInterface

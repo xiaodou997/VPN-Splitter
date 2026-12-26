@@ -336,11 +336,12 @@ final class ExternalApplicationSearchModel: ObservableObject {
 
 struct ExternalAppIcon: View {
     let identifier: String?
+    var size: CGFloat = 38
     var body: some View {
         if let identifier, let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: identifier) {
             Image(nsImage: NSWorkspace.shared.icon(forFile: url.path))
-                .resizable().frame(width: 34, height: 34)
-        } else { SplitIcon(symbol: "app") }
+                .resizable().frame(width: size, height: size)
+        } else { SplitIcon(symbol: "app", size: size) }
     }
 }
 
@@ -357,22 +358,6 @@ struct ApplicationChoices {
         } else {
             if single { values.removeAll() }
             values.append(app)
-        }
-    }
-}
-
-import ExternalCore
-
-extension ApplicationChoices {
-    static func additions(_ selection: [ExternalInstalledApplication], existing: [ExternalSavedRule],
-                          enabled: Bool = false) throws -> [ExternalSavedRule] {
-        guard !selection.isEmpty else { throw RuleInputError.empty }
-        guard selection.count + existing.count <= 64 else { throw RuleInputError.tooMany }
-        var known = Set(existing.compactMap(\.applicationIdentifier))
-        return try selection.map { app in
-            guard known.insert(app.signingIdentifier).inserted else { throw RuleInputError.duplicate }
-            return try ExternalSavedRule(kind: .application, target: app.displayName,
-                                         applicationIdentifier: app.signingIdentifier, enabled: enabled).validated()
         }
     }
 }
@@ -407,9 +392,9 @@ struct ExternalApplicationPicker: View {
                 if !choices.values.isEmpty { Text("已选 \(choices.values.count) 个").foregroundStyle(.secondary) }
                 Spacer()
                 Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("保存选择") {
+                Button(choices.single ? "更换" : "添加") {
                     do { try selected(choices.values); dismiss() }
-                    catch { failure = (error as? RuleInputError)?.message ?? (error as? ExternalProfileError)?.message ?? "无法保存，请重新选择应用。" }
+                    catch { failure = RuleListEditor.message(error) }
                 }.buttonStyle(SplitPrimaryStyle()).keyboardShortcut(.defaultAction).disabled(choices.values.isEmpty)
             }
         }
@@ -458,14 +443,14 @@ struct ExternalApplicationPicker: View {
                                 }
                             }
                             Spacer()
-                            if saved { Text("已保存").foregroundStyle(.secondary) }
+                            if saved { Text("已在清单里").foregroundStyle(.secondary) }
                             else {
                                 Image(systemName: checked ? "checkmark.square.fill" : "square")
                                     .font(.title2).foregroundStyle(checked ? SplitStyle.tint : .secondary)
                             }
                         }.contentShape(.rect).padding(.vertical, 4)
                     }.buttonStyle(.plain).disabled(saved).help(app.signingIdentifier)
-                        .accessibilityValue(saved ? "已保存" : checked ? "已选" : "未选")
+                        .accessibilityValue(saved ? "已在清单里" : checked ? "已选" : "未选")
                 }.listStyle(.plain).scrollContentBackground(.hidden).clipShape(.rect(cornerRadius: 10))
             }
         }

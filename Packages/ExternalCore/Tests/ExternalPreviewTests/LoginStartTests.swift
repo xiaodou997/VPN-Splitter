@@ -103,13 +103,13 @@ final class LoginStartTests: XCTestCase {
         try await house.saved()
         house.product.login.set(true)
         try house.product.editor.add([ApplicationFixture.app]); try await house.saved()
-        house.product.press()
+        house.product.turn(.except)
         try await house.until { house.product.power.state == .on }
         try await end(house)
 
         let again = try House(after: house), product = again.product
         again.base.network.absent = true; again.base.network.vpn = false
-        product.resume(); XCTAssertTrue(product.active); XCTAssertFalse(product.switchable)
+        product.resume(); XCTAssertEqual(product.position, .except)
         try await again.until { product.power.state == .paused(.network) } // Not a reason to give up.
         XCTAssertNil(product.notice); XCTAssertFalse(product.needsUser)
         again.base.network.absent = false
@@ -117,13 +117,13 @@ final class LoginStartTests: XCTestCase {
         XCTAssertEqual(again.base.port.starts, 0)
         again.base.network.vpn = true
         try await again.until { product.power.state == .on }
-        XCTAssertEqual(again.base.port.starts, 1); XCTAssertTrue(product.summary.isOn)
+        XCTAssertEqual(again.base.port.starts, 1); XCTAssertEqual(product.summary.tone, .on)
 
         // A start after a crash. What it left comes first, and nothing goes on by itself.
         let third = try House(after: again)
         try await third.saved()
         third.product.resume(); XCTAssertEqual(third.product.power.state, .recovery)
-        product.press(); try await again.until { !product.active }
+        product.turn(.off); try await again.until { product.current == nil }
     }
 
     func testACleanupThatHangsDoesNotStopTheLogout() async throws {
@@ -131,7 +131,7 @@ final class LoginStartTests: XCTestCase {
         try await house.saved()
         house.product.login.set(true)
         try house.product.editor.add([ApplicationFixture.app]); try await house.saved()
-        house.product.press()
+        house.product.turn(.except)
         try await house.until { house.product.power.state == .on }
         house.base.port.stuck = true
         var left = false
@@ -148,62 +148,62 @@ final class LoginStartTests: XCTestCase {
     }
 
     func testOnlyWhatWasOnGoesOn() async throws {
-        let house = try House(connects: true); defer { house.cleanup() }
+        let house = try House(); defer { house.cleanup() }
         let product = house.product
         try await house.saved()
         try product.editor.add([ApplicationFixture.app]); try await house.saved()
         func start(_ state: SplitSwitch.State = .off, _ line: UInt = #line) async throws {
-            let next = try House(connects: true, after: house)
+            let next = try House(after: house)
             next.product.resume()
-            try await next.until(line) { !next.product.list.busy && !next.product.connections.locked }
+            try await next.until(line) { !next.lists.busy && next.product.connections.loaded }
             try await Task.sleep(for: .milliseconds(150))
             XCTAssertEqual(next.product.power.state, state, line: line); XCTAssertEqual(next.product.needsUser, state == .recovery, line: line)
             XCTAssertEqual(next.base.port.starts, 0, line: line); XCTAssertEqual(next.vpn.deliveries, 0, line: line)
         }
         // On, but the user does not want it back.
-        product.press(); try await house.until { product.power.state == .on }
+        product.turn(.except); try await house.until { product.power.state == .on }
         try await end(house); house.items.status = .enabled
         try await start()
 
         // Off when the session ended.
-        let second = try House(connects: true, after: house)
+        let second = try House(after: house)
         try await second.saved(); try await end(second); try await start()
 
         // The user left the app, which turns it off.
-        let third = try House(connects: true, after: house)
-        try await third.saved(); third.product.press()
+        let third = try House(after: house)
+        try await third.saved(); third.product.turn(.except)
         try await third.until { third.product.power.state == .on }
         var left = false
         XCTAssertEqual(third.product.mayQuit(ask: { true }, go: { left = true }), .terminateCancel)
         try await third.until { left }; try await start()
 
         // Another VPN is chosen than the one that was on.
-        house.base.defaults.set(UUID().uuidString, forKey: "splitWasOnAtLogout"); try await start()
+        house.base.defaults.set("wireGuard except " + UUID().uuidString, forKey: "splitWasOnAtLogout"); try await start()
 
         // What the last run left has to be cleaned up first, which the user starts.
-        house.base.defaults.set("external", forKey: "splitWasOnAtLogout")
+        house.base.defaults.set("app except ", forKey: "splitWasOnAtLogout")
         house.base.defaults.set(UUID().uuidString, forKey: "applicationSplitPendingV1")
         try await start(.recovery)
     }
 
     func testAConnectionGoesOnWhenThereIsANetwork() async throws {
-        let house = try House(connects: true); defer { house.cleanup() }
+        let house = try House(); defer { house.cleanup() }
         try await house.saved()
         house.product.login.set(true)
-        _ = try await house.connect("Work", .wireGuardBypass)
+        _ = try await house.connect(); house.product.look(at: .wireGuard)
         func connected(_ house: House, _ line: UInt = #line) async throws {
             try await house.until(line) { house.product.tunnel.phase == .connecting }
             house.vpn.become(.connected)
             try await house.until(line) { house.product.tunnel.phase == .connected }
         }
-        house.product.press(); try await connected(house)
+        house.product.turn(.except); try await connected(house)
         try await end(house)
 
-        let again = try House(connects: true, after: house), product = again.product
+        let again = try House(after: house), product = again.product
         again.online = false
         product.resume()
-        try await again.until { product.managed && !product.connections.locked }
-        XCTAssertEqual(product.summary, .resuming(managed: true)); XCTAssertEqual(product.summary.press, .turnOff)
+        try await again.until { product.connections.loaded && product.lists.lists != nil }
+        XCTAssertEqual(product.summary, .resuming(managed: true)); XCTAssertEqual(product.position, .except)
         try await Task.sleep(for: .milliseconds(100)); XCTAssertEqual(again.vpn.deliveries, 0)
         again.online = true
         try await again.until { again.vpn.deliveries == 1 }
@@ -211,27 +211,27 @@ final class LoginStartTests: XCTestCase {
         try await again.until { again.vpn.deliveries == 2 }
         XCTAssertNil(product.notice)
         try await connected(again)
-        try await again.until { product.summary.isOn && product.tunnel.running }
+        try await again.until { product.position == .except && product.tunnel.running && product.summary != .resuming(managed: true) }
         try await end(again)
 
         // What the user has to solve is said once, and not tried again.
-        let third = try House(connects: true, after: again)
+        let third = try House(after: again)
         third.product.resume()
         try await third.until { third.vpn.deliveries == 1 }
         third.vpn.reason = .credentials; third.vpn.become(.idle)
-        try await third.until { third.product.switchable && third.product.notice != nil }
+        try await third.until { third.product.current == nil && third.product.notice != nil }
         XCTAssertTrue(third.product.needsUser); XCTAssertEqual(third.product.notice?.action, .account)
         try await Task.sleep(for: .milliseconds(100)); XCTAssertEqual(third.vpn.deliveries, 1)
     }
 
     func testItGivesUpAfterTheLastTryAndAPressStopsTheWaiting() async throws {
-        let house = try House(connects: true); defer { house.cleanup() }
+        let house = try House(); defer { house.cleanup() }
         try await house.saved()
         house.product.login.set(true)
-        let work = try await house.connect("Work", .wireGuardBypass)
+        let work = try await house.connect()
         func start() throws -> House {
-            house.base.defaults.set(work.id.uuidString, forKey: "splitWasOnAtLogout")
-            return try House(connects: true, after: house)
+            house.base.defaults.set("wireGuard except " + work.id.uuidString, forKey: "splitWasOnAtLogout")
+            return try House(after: house)
         }
         let tries = try start()
         tries.vpn.reason = .silent; tries.product.resume()
@@ -239,14 +239,14 @@ final class LoginStartTests: XCTestCase {
             try await tries.until { tries.vpn.deliveries == round && tries.product.tunnel.phase == .connecting }
             tries.vpn.become(.idle)
         }
-        try await tries.until { tries.product.switchable }
+        try await tries.until { tries.product.current == nil && tries.product.notice != nil }
         XCTAssertEqual(tries.product.notice?.text, ManagedConnection.message(ManagedRunFailure.silent)); XCTAssertEqual(tries.vpn.deliveries, 2)
 
         let stopped = try start()
         stopped.online = false; stopped.product.resume()
-        try await stopped.until { stopped.product.managed && stopped.product.summary.press == .turnOff }
-        stopped.product.press()
-        try await stopped.until { stopped.product.switchable }
+        try await stopped.until { stopped.product.position == .except && stopped.product.connections.loaded }
+        stopped.product.turn(.off)
+        try await stopped.until { stopped.product.current == nil }
         stopped.online = true
         try await Task.sleep(for: .milliseconds(100))
         XCTAssertEqual(stopped.vpn.deliveries, 0); XCTAssertNil(stopped.product.notice)
@@ -254,9 +254,9 @@ final class LoginStartTests: XCTestCase {
         // A logout meanwhile is no reason to forget it.
         let waiting = try start()
         waiting.online = false; waiting.product.resume()
-        try await waiting.until { waiting.product.managed && !waiting.product.connections.locked }
+        try await waiting.until { waiting.product.position == .except && waiting.product.connections.loaded }
         try await end(waiting)
-        XCTAssertEqual(waiting.product.login.take(), work.id.uuidString)
+        XCTAssertEqual(waiting.product.login.take(), "wireGuard except " + work.id.uuidString)
     }
 }
 #endif

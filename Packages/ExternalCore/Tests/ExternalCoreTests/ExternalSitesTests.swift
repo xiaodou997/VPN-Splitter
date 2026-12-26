@@ -35,14 +35,14 @@ final class ExternalSitesTests: XCTestCase {
     func testOnlyEnabledAddressRulesAreUsedAndNothingIsDroppedSilently() throws {
         let sites = try ExternalSites([
             rule("8.8.8.8", .ipCIDR), rule("8.8.8.0/24", .ipCIDR), rule("9.9.9.9/32", .ipCIDR), rule("Example.COM"),
-            rule("example.com", .domainSuffix), rule("off.example", enabled: false), rule("word", .domainKeyword, enabled: false),
+            rule("off.example", enabled: false), rule("word", .domainKeyword, enabled: false),
             .init(kind: .application, target: "Chat", applicationIdentifier: "org.example.chat")
         ])
         XCTAssertEqual(sites.blocks.map(\.shortText), ["8.8.8.0/24", "9.9.9.9"]) // The nested address adds nothing.
         XCTAssertEqual(sites.names, ["example.com"])
         XCTAssertEqual(problem([]), ExternalSites.Problem.none)
         XCTAssertEqual(problem([rule("example.com", enabled: false)]), ExternalSites.Problem.none)
-        XCTAssertEqual(problem([rule("example.com"), rule("word", .domainKeyword)]), .unsupported("word"))
+        XCTAssertThrowsError(try ExternalSites([rule("example.com"), rule("word", .domainKeyword)]))
         XCTAssertEqual(problem([rule("8.8.0.0/23", .ipCIDR)]), .tooWide("8.8.0.0/23"))
     }
 
@@ -138,7 +138,7 @@ final class ExternalSitesTests: XCTestCase {
     }
 
     func testEveryProblemHasItsOwnWords() {
-        let problems: [ExternalSites.Problem] = [.none, .unsupported("a"), .tooWide("a"), .tooMany, .unanswered("a"), .virtualAddress("a"),
+        let problems: [ExternalSites.Problem] = [.none, .tooWide("a"), .tooMany, .unanswered("a"), .virtualAddress("a"),
             .privateAddress("a"), .refused("a", .protectedRange), .refused("a", .existingRouteConflict), .refused("a", .expired)]
         XCTAssertEqual(Set(problems.map(\.message)).count, problems.count)
     }

@@ -106,10 +106,7 @@ final class ApplicationFixture {
         bundleIdentifier: id, location: URL(fileURLWithPath: "/synthetic/Chat.app"),
         verifiedCode: Data(repeating: 54, count: 20))
 
-    static func workspace(_ list: [ExternalSavedRule]) -> ExternalProfileWorkspace {
-        let profile = ExternalSavedProfile(name: "Sample", rules: list)
-        return .init(revision: UUID(), profiles: [profile], selectedID: profile.id)
-    }
+    static func saved(_ rules: [ExternalSavedRule]) -> SavedSplitList { .init(way: .except, revision: UUID(), list: .init(rules: rules)) }
 
     static func path(_ index: UInt32 = 7) throws -> ApplicationPath {
         let network = FakeNetwork()
@@ -119,7 +116,7 @@ final class ApplicationFixture {
 
     let port = FakeApplicationPort()
     let suite = UUID().uuidString
-    let document = workspace([rule])
+    let document = saved([rule])
     lazy var defaults = UserDefaults(suiteName: suite)!
     let network = FakeNetwork()
     var index: UInt32 { get { network.index } set { network.index = newValue } }
@@ -154,17 +151,16 @@ final class ApplicationSplitTests: XCTestCase {
         typealias F = ApplicationFixture
         var off = F.rule
         off.enabled = false
-        XCTAssertThrowsError(try ApplicationSelection(F.workspace([off])))
-        let mixed = F.workspace([F.rule, .init(target: "192.0.2.1")])
+        XCTAssertThrowsError(try ApplicationSelection(F.saved([off])))
+        let mixed = F.saved([F.rule, .init(target: "192.0.2.1/32")])
         XCTAssertEqual(try ApplicationSelection(mixed).rules, [F.rule]) // The address belongs to the other part.
-        XCTAssertThrowsError(try ApplicationSelection(F.workspace([.init(target: "192.0.2.1")])))
-        XCTAssertThrowsError(try mixed.selected?.routeExecutionRulesText())
-        XCTAssertThrowsError(try ApplicationSelection(F.workspace([F.rule,
+        XCTAssertThrowsError(try ApplicationSelection(F.saved([.init(target: "192.0.2.1/32")])))
+        XCTAssertThrowsError(try ApplicationSelection(F.saved([F.rule,
             .init(kind: .application, target: "Copy", applicationIdentifier: F.id)])))
-        XCTAssertThrowsError(try ApplicationSelection(F.workspace([.init(kind: .application, target: "Missing")])))
-        XCTAssertThrowsError(try ApplicationSelection(F.workspace([.init(kind: .application,
+        XCTAssertThrowsError(try ApplicationSelection(F.saved([.init(kind: .application, target: "Missing")])))
+        XCTAssertThrowsError(try ApplicationSelection(F.saved([.init(kind: .application,
             target: "Self", applicationIdentifier: "io.github.xiaodou997.VPNSplitter.FlowProbe")])))
-        let apps = try ApplicationSelection(F.workspace([F.rule, .init(target: "192.0.2.1", enabled: false)]))
+        let apps = try ApplicationSelection(F.saved([F.rule, .init(target: "192.0.2.1/32", enabled: false)]))
         XCTAssertThrowsError(try ApplicationReview(selection: apps, installed: []))
         XCTAssertThrowsError(try ApplicationReview(selection: apps, installed: [F.app, F.app]))
         var changed = F.app
@@ -195,7 +191,7 @@ final class ApplicationSplitTests: XCTestCase {
         XCTAssertEqual(index.match(identifier: id, code: two.code), .verified(owner: app.id, slot: 0))
         XCTAssertEqual(index.match(identifier: app.id, code: try XCTUnwrap(app.verifiedCode)), .unselected)
         try review.remember(in: f.defaults)
-        let data = try XCTUnwrap(f.defaults.data(forKey: "applicationComponents.v2." + selection.profile.uuidString))
+        let data = try XCTUnwrap(f.defaults.data(forKey: "applicationComponents.v2." + selection.list.uuidString))
         XCTAssertFalse(String(decoding: data, as: UTF8.self).contains(two.code.base64EncodedString()))
         XCTAssertFalse(String(decoding: data, as: UTF8.self).contains("/synthetic"))
         let newBuild = ApplicationComponent(name: two.name, identifier: id, code: Data(repeating: 13, count: 20), kind: "app")
@@ -220,7 +216,7 @@ final class ApplicationSplitTests: XCTestCase {
         let other = ExternalInstalledApplication(displayName: "Editor", signingIdentifier: "editor", bundleIdentifier: nil,
             location: URL(fileURLWithPath: "/synthetic/Editor.app"), verifiedCode: Data(repeating: 4, count: 20),
             components: [shared])
-        let pair = try ApplicationSelection(F.workspace([F.rule, second]))
+        let pair = try ApplicationSelection(F.saved([F.rule, second]))
         var review = try ApplicationReview(selection: pair, installed: [firstApp, other])
         XCTAssertNoThrow(try review.plan(interfaceIndex: 7))
         review.groups[0].chosen.insert(shared)
@@ -246,7 +242,7 @@ final class ApplicationSplitTests: XCTestCase {
         let rule = ExternalSavedRule(kind: .application, target: "Music", applicationIdentifier: "org.example.music")
         var off = ExternalSavedRule(kind: .application, target: "Off", applicationIdentifier: "org.example.off")
         off.enabled = false
-        let selection = try ApplicationSelection(F.workspace([F.rule, off, rule]))
+        let selection = try ApplicationSelection(F.saved([F.rule, off, rule]))
         let second = ExternalInstalledApplication(displayName: rule.target, signingIdentifier: "org.example.music",
             bundleIdentifier: nil, location: URL(fileURLWithPath: "/synthetic/Music.app"),
             verifiedCode: Data(repeating: 9, count: 20))
@@ -265,11 +261,6 @@ final class ApplicationSplitTests: XCTestCase {
         var loaded = original
         try loaded.restore(from: f.defaults)
         XCTAssertEqual(loaded.groups, review.groups)
-        loaded.direction = .include
-        XCTAssertFalse(loaded.canExchange)
-        XCTAssertThrowsError(try loaded.plan(interfaceIndex: 7))
-        loaded.direction = .bypass
-        XCTAssertEqual(loaded.groups, review.groups)
         loaded.groups[0].delivery = .system
         XCTAssertFalse(loaded.ready)
         XCTAssertFalse(loaded.canExchange)
@@ -280,7 +271,7 @@ final class ApplicationSplitTests: XCTestCase {
         let f = ApplicationFixture()
         defer { f.cleanup() }
         var original = try f.review
-        let id = original.selection.profile.uuidString
+        let id = original.selection.list.uuidString
         let legacyKey = "applicationComponents.v1." + id
         let key = "applicationComponents.v2." + id
         var old = original.groups[0].remembered
@@ -300,18 +291,11 @@ final class ApplicationSplitTests: XCTestCase {
         XCTAssertThrowsError(try original.restore(from: f.defaults))
     }
 
-    @MainActor func testIncludeCannotArmOrPersistAndChangedBuildCannotStart() async throws {
+    @MainActor func testAChangedBuildCannotStart() async throws {
         let f = ApplicationFixture()
         defer { f.cleanup() }
         let session = f.make()
         try await f.authorize(session)
-        var preview = try f.review
-        preview.direction = .include
-        XCTAssertFalse(preview.ready)
-        XCTAssertThrowsError(try preview.plan(interfaceIndex: 7))
-        XCTAssertThrowsError(try preview.remember(in: f.defaults))
-        session.start(f.document, review: preview) { try ApplicationSelection(f.document) }
-        XCTAssertEqual(session.phase, .idle)
         var changed = ApplicationFixture.app
         changed.verifiedCode = Data(repeating: 17, count: 20)
         let stale = try ApplicationReview(selection: ApplicationSelection(f.document), installed: [changed])
@@ -660,7 +644,7 @@ final class ApplicationSplitTests: XCTestCase {
         defer { f.cleanup() }
         let session = f.make()
         try await f.authorize(session)
-        session.start(f.document, review: try f.review) { try ApplicationSelection(ApplicationFixture.workspace([ApplicationFixture.rule])) }
+        session.start(f.document, review: try f.review) { try ApplicationSelection(ApplicationFixture.saved([ApplicationFixture.rule])) }
         try await f.wait(session, .idle)
         XCTAssertEqual(f.port.starts, 0)
         f.port.beforeStartReturns = { [weak f] in f?.index = 9 }

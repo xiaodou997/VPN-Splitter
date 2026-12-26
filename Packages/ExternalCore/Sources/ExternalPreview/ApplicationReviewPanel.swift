@@ -4,14 +4,10 @@ import SwiftUI
 import ExternalCore
 import ExternalFlowWire
 
+/// Which components of the selected applications do not use the VPN.
 struct ApplicationReviewPanel: View {
-    let workspace: ExternalProfileWorkspace
-    let start: ((ApplicationReview) throws -> Void)?
-    var inspectionOnly = false
-    /// The product has a real way for "only these applications use the VPN".
-    var offersInspection = true
-    var saved: (() -> Void)?
-    @StateObject private var inspection = ApplicationInspectionModel()
+    let list: SavedSplitList
+    let saved: () -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var review: ApplicationReview?
     @State private var search = ""
@@ -20,7 +16,7 @@ struct ApplicationReviewPanel: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            SplitHeading(symbol: "square.stack.3d.up", title: inspectionOnly ? "反向分流检查" : "选择组件")
+            SplitHeading(symbol: "square.stack.3d.up", title: "选择组件")
             if let binding = Binding($review) {
                 editor(binding)
             } else {
@@ -28,7 +24,7 @@ struct ApplicationReviewPanel: View {
                 if error == nil {
                     HStack {
                         ProgressView().controlSize(.small)
-                        Text(inspectionOnly ? "正在核对已保存应用的签名和组件…" : "正在核对已启用应用的签名和组件…")
+                        Text("正在核对这些应用的签名和组件…")
                     }.frame(maxWidth: .infinity)
                 }
                 Spacer()
@@ -36,46 +32,22 @@ struct ApplicationReviewPanel: View {
             if let error { SplitNotice(text: error, warning: true) }
             HStack {
                 if let review {
-                    if review.direction == .bypass {
-                        Text("不走 VPN \(review.directCount) · 跟随原 VPN \(review.groups.count - review.directCount) · 共 \(review.total) 个组件")
-                            .foregroundStyle(.secondary)
-                    } else {
-                        Text("已选 \(review.total) 个组件").foregroundStyle(.secondary)
-                    }
+                    Text("不走 VPN \(review.directCount) · 跟随原 VPN \(review.groups.count - review.directCount) · 共 \(review.total) 个组件")
+                        .foregroundStyle(.secondary)
                 }
                 Spacer()
-                Button(inspectionOnly ? "关闭" : "取消") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
                 if review == nil && error != nil {
                     Button("重新扫描") { error = nil; attempt = UUID() }
-                } else if let review, review.direction == .include {
-                    if inspection.state == .checking {
-                        ProgressView().controlSize(.small)
-                        Button("取消检查") { inspection.invalidate() }
-                    } else {
-                        Button(inspection.report == nil ? "检查系统规则" : "重新检查") {
-                            inspection.check(review)
-                        }.buttonStyle(SplitPrimaryStyle()).disabled(!review.complete)
-                    }
-                } else if !inspectionOnly {
-                    Button(start == nil ? "保存" : "确认开启分流") { confirm() }
-                        .buttonStyle(SplitPrimaryStyle()).disabled(review?.ready != true)
+                } else {
+                    Button("保存") { confirm() }.buttonStyle(SplitPrimaryStyle()).disabled(review?.ready != true)
                 }
             }
         }
         .padding(21).frame(width: 600, height: 510).background(SplitStyle.paper)
-        .onChange(of: review?.groups) { clearInspection() }
-        .onChange(of: review?.direction) { clearInspection(); search = "" }
-        .onChange(of: workspace) {
-            review = nil
-            clearInspection()
-            attempt = UUID()
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .splitNetworkChanged)) { _ in inspection.invalidate() }
-        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.willSleepNotification)) { _ in inspection.invalidate() }
-        .onDisappear { inspection.invalidate() }
         .task(id: attempt) {
             do {
-                var snapshot = try await ApplicationSelection(workspace, inspectionOnly: inspectionOnly).inventory()
+                var snapshot = try await ApplicationSelection(list).inventory()
                 try Task.checkCancellation()
                 try snapshot.restore(from: .standard)
                 review = snapshot
@@ -87,44 +59,22 @@ struct ApplicationReviewPanel: View {
     }
 
     @ViewBuilder private func editor(_ draft: Binding<ApplicationReview>) -> some View {
-        if !inspectionOnly {
-            HStack {
-                if offersInspection { Picker("分流方向", selection: draft.direction) {
-                    Text("清单内分流").tag(ApplicationReview.Direction.bypass)
-                    Text("全局反向 · 仅检查").tag(ApplicationReview.Direction.include)
-                }.pickerStyle(.segmented).labelsHidden() }
-                Spacer()
-                if draft.wrappedValue.direction == .bypass && draft.wrappedValue.groups.count > 1 {
-                    Button("交换两组", systemImage: "arrow.left.arrow.right") {
-                        draft.wrappedValue.exchangeGroups()
-                    }.disabled(!draft.wrappedValue.canExchange || !search.isEmpty)
-                }
-            }
-        }
-        if draft.wrappedValue.direction.available {
+        HStack(alignment: .top) {
             Text("勾选的组件不走 VPN。没有勾选的组件和清单以外的应用不变。")
                 .foregroundStyle(SplitStyle.muted).fixedSize(horizontal: false, vertical: true)
-            if start != nil {
-                Text("开启前和连续失败时，会连接 223.5.5.5:443 检查直连，对方可见来源 IP。必要时自动添加临时路由，其他主动绑定同一网卡的程序也可能使用。")
-                    .font(.callout).foregroundStyle(SplitStyle.muted).fixedSize(horizontal: false, vertical: true)
+            Spacer()
+            if draft.wrappedValue.groups.count > 1 {
+                Button("交换两组", systemImage: "arrow.left.arrow.right") { draft.wrappedValue.exchangeGroups() }
+                    .disabled(!draft.wrappedValue.canExchange || !search.isEmpty)
             }
-        } else {
-            inspectionStatus
         }
         TextField("按名称或签名标识筛选组件", text: $search).textFieldStyle(.roundedBorder)
         ScrollView {
             LazyVStack(spacing: 12) {
-                ForEach(draft.groups) { group in
-                    ApplicationComponentGroup(group: group, term: search.trimmingCharacters(in: .whitespacesAndNewlines),
-                                              assigning: draft.wrappedValue.direction == .bypass,
-                                              scope: inspection.report?.scopes[group.wrappedValue.id])
-                }
+                ForEach(draft.groups) { ApplicationComponentGroup(group: $0, term: search.trimmingCharacters(in: .whitespacesAndNewlines)) }
             }
         }
-        if draft.wrappedValue.direction == .include {
-            Text("仅在内存中比较自有 VPN 规则。不会开启分流、修改系统设置或保存此次勾选。")
-                .font(.caption).foregroundStyle(.secondary)
-        } else if draft.wrappedValue.directCount == 0 {
+        if draft.wrappedValue.directCount == 0 {
             Text("至少要有一个应用不走 VPN。").foregroundStyle(SplitStyle.amber)
         } else {
             Text(search.isEmpty
@@ -134,34 +84,13 @@ struct ApplicationReviewPanel: View {
         }
     }
 
-    private func clearInspection() {
-        inspection.invalidate()
-        if review != nil { error = nil }
-    }
-
-    @ViewBuilder private var inspectionStatus: some View {
-        switch inspection.state {
-        case .idle:
-            SplitNotice(text: "目标是选中组件走 VPN，其余直连。可检查系统规则能否表达选择，以及当前网络的限制。")
-        case .checking:
-            SplitNotice(text: "正在复核签名、系统应用规则与当前 IPv4 路径…")
-        case .checked(let result):
-            SplitNotice(text: result.baseline.explanation + " 已在内存核对 \(result.scopes.count) 个应用。当前无法开启反向分流。", warning: true)
-        case .failed(let reason):
-            SplitNotice(text: reason, warning: true)
-        case .expired:
-            SplitNotice(text: "检查结果已过期，请重新检查当前网络。")
-        }
-    }
-
     private func confirm() {
         guard let review, review.ready else { return }
         do {
             // Bound the serialized request even at the widest possible interface index.
             _ = try review.plan(interfaceIndex: UInt32(Int32.max))
             try review.remember(in: .standard)
-            try start?(review)
-            saved?()
+            saved()
             dismiss()
         } catch {
             self.error = (error as? ApplicationSplitFailure)?.message ?? "未能保存本机组件选择。"
@@ -172,8 +101,6 @@ struct ApplicationReviewPanel: View {
 private struct ApplicationComponentGroup: View {
     @Binding var group: ApplicationReview.Group
     let term: String
-    let assigning: Bool
-    let scope: ApplicationRouteInspection.Scope?
 
     var body: some View {
         let visible = group.matching(term)
@@ -182,12 +109,10 @@ private struct ApplicationComponentGroup: View {
                 Text(group.title).fontWeight(.semibold).lineLimit(1)
                 Text("\(group.chosen.count)/\(group.candidates.count)").foregroundStyle(.secondary)
                 Spacer()
-                if assigning {
-                    Picker("处理方式", selection: $group.delivery) {
-                        Text("不走 VPN").tag(ApplicationFlowPlan.Delivery.direct)
-                        Text("跟随原 VPN").tag(ApplicationFlowPlan.Delivery.system)
-                    }.labelsHidden().pickerStyle(.segmented).fixedSize().accessibilityLabel(group.title + "的处理方式")
-                }
+                Picker("处理方式", selection: $group.delivery) {
+                    Text("不走 VPN").tag(ApplicationFlowPlan.Delivery.direct)
+                    Text("跟随原 VPN").tag(ApplicationFlowPlan.Delivery.system)
+                }.labelsHidden().pickerStyle(.segmented).fixedSize().accessibilityLabel(group.title + "的处理方式")
             }
             Text(group.owner + (group.team.map { "  ·  " + $0 } ?? "  ·  仅核验主程序"))
                 .font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
@@ -201,16 +126,6 @@ private struct ApplicationComponentGroup: View {
                 }
             }
             .controlSize(.small)
-            if let scope {
-                switch scope {
-                case .includesSpawnedTools:
-                    Text("包含主程序时，系统规则还可能覆盖它启动的其他工具，无法限定到勾选项。")
-                        .font(.callout).foregroundStyle(SplitStyle.amber).fixedSize(horizontal: false, vertical: true)
-                case .toolsOnly(let count):
-                    Text("已读回 \(count) 个工具条件，实际启动关系与出口仍待验证。")
-                        .font(.callout).foregroundStyle(SplitStyle.muted).fixedSize(horizontal: false, vertical: true)
-                }
-            }
             if group.excluded > 0 {
                 Text("另有 \(group.excluded) 个组件未通过核验，未纳入。").font(.caption).foregroundStyle(SplitStyle.amber)
             }

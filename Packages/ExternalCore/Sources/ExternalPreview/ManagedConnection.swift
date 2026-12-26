@@ -3,6 +3,7 @@
 import SwiftUI
 import AppCore
 import ExternalCore
+import CryptoKit
 import SystemConfiguration
 import ProviderConfiguration
 
@@ -47,6 +48,37 @@ struct NetworkDefaults: Equatable, Sendable {
     }
 }
 
+/// What one connection is made with, read once and checked again right before the start.
+struct ManagedRun {
+    enum Failure: Error { case changed }
+    let draft: ProfileDraft
+    let way: SplitWay
+    let effect: SplitEffect
+    let scope: ManagedTrafficScope
+    let binding: ManagedDraftBinding
+    /// The applications of the list, for the scope that needs them.
+    let list: SavedSplitList?
+    var source: SplitSource { .init(binding.kind) }
+
+    init(_ draft: ProfileDraft, _ way: SplitWay, _ lists: SplitLists) throws {
+        guard let metadata = ManagedConnectionMetadata(draft) else { throw Failure.changed }
+        effect = SplitEffect(lists[way].rules, way, .init(metadata.kind))
+        guard way == .except || !effect.applications || !effect.targets else { throw RuleInputError.mixed }
+        guard way == .except || !effect.rules.isEmpty else { throw RuleInputError.empty }
+        scope = ManagedTrafficScope(way, applications: effect.applications)
+        self.draft = draft; self.way = way; list = lists.saved(way)
+        // Without any saved entry, everything uses the VPN; the connection stands for that list.
+        binding = try ManagedDraftBinding(draft: draft.id, revision: Self.revision(lists.revision ?? draft.id, scope), metadata: metadata,
+                                          targets: scope == .applications ? "" : effect.rules.map(\.target).joined(separator: "\n"), scope: scope)
+    }
+    /// Both lists are one document with one revision. What the system keeps for one of them
+    /// must not pass for the other.
+    private static func revision(_ document: UUID, _ scope: ManagedTrafficScope) -> UUID {
+        let d = Array(SHA256.hash(data: Data("\(document.uuidString) \(scope)".utf8)))
+        return UUID(uuid: (d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7], d[8], d[9], d[10], d[11], d[12], d[13], d[14], d[15]))
+    }
+}
+
 /// The WireGuard or OpenVPN connection of the product: one press connects, one disconnects. The
 /// extension owns the routes and removes them with the tunnel, also when this app is
 /// gone, so nothing here has to be recovered later. A changed network or a sleeping Mac
@@ -66,7 +98,7 @@ final class ManagedConnection: ObservableObject {
             case .file: "无法使用钥匙串中的配置。请解锁这台 Mac 后重试，或重新选择原来的 .conf 文件。"
             case .lost: "找不到这个连接保存的配置。请在「管理连接」里移除它，再重新导入 .ovpn 文件。"
             case .noAccount: "请先填写这个连接的账号和密码。"
-            case .applications: "有应用无法确认身份，或装了多个版本。请在规则里重新选择它，或先关闭它的开关。"
+            case .applications: "有应用无法确认身份，或装了多个版本。请在清单里重新选择它，或先关闭它的开关。"
             case .tooMany: "选中的应用包含的组件太多。请减少几个应用再连接。"
             case .everyone: "这台 Mac 没有把选中的应用和其他应用分开，已断开 VPN，所有应用恢复直接连接。"
             case .held: "VPN 已断开，但系统还没有确认放开选中的应用。如果它们不能上网，请在「系统设置 → VPN」中移除 VPN Splitter。"
@@ -90,7 +122,8 @@ final class ManagedConnection: ObservableObject {
     private var names: [String] = []
     /// From the first answer of the server to the end of the connection.
     @Published private(set) var details: ConnectionDetails?
-    private var draft: ProfileDraft?
+    /// Of the connection that exists or is on its way.
+    @Published private(set) var run: ManagedRun?
     /// Set while the details are on the screen: only then are they kept up to date.
     var watched = false { didSet { if watched, !oldValue { observe() } } }
     @Published private(set) var needs: Need?
@@ -103,7 +136,7 @@ final class ManagedConnection: ObservableObject {
     private let openPort: @MainActor () throws -> any ManagedConnectionPort
     private let otherVPN: @MainActor () async throws -> Bool
     private let allowExtension: @MainActor (_ asking: @MainActor () -> Void) async throws -> Void
-    private let programs: @Sendable (ExternalProfileWorkspace) async throws -> [ManagedApplicationRule]
+    private let programs: @Sendable (SavedSplitList) async throws -> [ManagedApplicationRule]
     private let network: @MainActor () -> NetworkDefaults
     private let defaults: UserDefaults
     /// Set while the system holds a switched-on configuration for programs, also after a crash.
@@ -124,7 +157,7 @@ final class ManagedConnection: ObservableObject {
          openPort: @escaping @MainActor () throws -> any ManagedConnectionPort,
          otherVPN: @escaping @MainActor () async throws -> Bool,
          allowExtension: @escaping @MainActor (_ asking: @MainActor () -> Void) async throws -> Void,
-         programs: @escaping @Sendable (ExternalProfileWorkspace) async throws -> [ManagedApplicationRule] = ManagedConnection.installed,
+         programs: @escaping @Sendable (SavedSplitList) async throws -> [ManagedApplicationRule] = ManagedConnection.installed,
          network: @escaping @MainActor () -> NetworkDefaults = NetworkDefaults.current, defaults: UserDefaults = .standard) {
         self.enabled = enabled; self.files = files; self.openPort = openPort
         self.otherVPN = otherVPN; self.allowExtension = allowExtension
@@ -136,8 +169,8 @@ final class ManagedConnection: ObservableObject {
     }
 
     /// Every signed part of the selected applications, checked where they are installed.
-    static let installed: @Sendable (ExternalProfileWorkspace) async throws -> [ManagedApplicationRule] = { workspace in
-        let review = try await ApplicationSelection(workspace).inventory()
+    static let installed: @Sendable (SavedSplitList) async throws -> [ManagedApplicationRule] = { list in
+        let review = try await ApplicationSelection(list).inventory()
         let rules = try Set(review.groups.flatMap(\.candidates).map { part -> ManagedApplicationRule in
             guard let identity = part.nativeIdentity,
                   let rule = ManagedApplicationRule(identifier: part.identifier, requirement: identity.requirement) else {
@@ -182,44 +215,24 @@ final class ManagedConnection: ObservableObject {
     }
     var unanswered: Bool { phase == .connected && !answered && silent }
     var running: Bool { phase == .connected || phase == .waiting }
-    var title: String {
-        switch phase {
-        case .idle: "连接 VPN"
-        case .preparing, .connecting: "取消连接"
-        case .authorizing: "取消等待授权"
-        case .connected, .waiting: "断开 VPN"
-        case .stopping: "正在断开…"
-        }
-    }
-    var status: String {
-        switch phase {
-        case .idle: "未连接"
-        case .preparing: "正在准备"
-        case .authorizing: "等待系统授权"
-        case .connecting: "正在连接"
-        case .connected: answered ? "已连接" : unanswered ? "服务器没有回应" : "等待服务器回应"
-        case .waiting: "正在重新连接"
-        case .stopping: "正在断开"
-        }
-    }
-
     func dismiss() { feedback = nil; failed = false; passing = false; needs = nil }
 
-    func connect(_ source: ConnectionSelection) {
-        guard enabled, phase == .idle, source.canReview else { return }
+    /// `verify` throws when what `run` was made from is not the same any more.
+    func connect(_ run: ManagedRun, verify: @escaping @MainActor () async throws -> Void) {
+        guard enabled, phase == .idle else { return }
+        self.run = run
         dismiss(); phase = .preparing; answered = false; silent = false; ending = false; connected = false
         sites = [:]; names = []; details = nil
         job = Task {
             defer { job = nil }
             do {
-                let document = try TunnelDocument(source)
-                try await document.verify()
-                let applications = document.choice.mode.listsApplications ? try await applications(document.workspace) : []
+                try await verify()
+                let applications = run.scope == .applications ? try await applications(run.list) : []
                 guard let files else { throw Failure.install }
                 let file: Data
-                let own = document.binding.kind == .openVPN
+                let own = run.binding.kind == .openVPN
                 do {
-                    guard let value = try await files.read(document.binding.draft, document.binding.kind) else { throw Failure.noFile }
+                    guard let value = try await files.read(run.binding.draft, run.binding.kind) else { throw Failure.noFile }
                     if own, try !ManagedOpenVPNFile(value).complete { throw Failure.noAccount }
                     file = value
                 } catch { throw own ? error as? Failure == .noAccount ? .noAccount : .lost : error as? Failure ?? .file }
@@ -233,19 +246,20 @@ final class ManagedConnection: ObservableObject {
                 let same = port.select(applications)
                 if !applications.isEmpty { defaults.set(true, forKey: holding) }
                 // The record may be older than the file, for instance after a new password.
-                var current = !saveAgain && same && document.binding.matches(port.selectedProfile)
+                var current = !saveAgain && same && run.binding.matches(port.selectedProfile)
                 if current { current = await port.holds(file) }
                 if !current {
-                    try await port.save(configuration: file, policyArchive: document.binding.archive, binding: document.binding)
+                    try await port.save(configuration: file, policyArchive: run.binding.archive, binding: run.binding)
                 }
                 saveAgain = true
                 before = applications.isEmpty ? nil : network()
-                names = document.binding.rules.sites; draft = document.choice.draft
-                resolvers = document.choice.draft.wireGuard?.dnsServers // OpenVPN learns them from the server.
-                _ = try await port.deliver(.run, binding: document.binding) { [self] in
+                names = run.binding.rules.sites
+                resolvers = run.draft.wireGuard?.dnsServers // OpenVPN learns them from the server.
+                _ = try await port.deliver(.run, binding: run.binding) { [self] in
                     // Starting ours would make the system end another VPN.
                     guard try await !otherVPN() else { throw Failure.otherVPN }
-                    try await document.verify()
+                    try await verify()
+                    try Task.checkCancellation()
                 }
                 if Task.isCancelled { stop() } else { update() }
             } catch {
@@ -259,8 +273,8 @@ final class ManagedConnection: ObservableObject {
     }
 
     /// For a connection that was added before its file was kept, or after a Keychain loss.
-    func supply(_ url: URL, _ source: ConnectionSelection) {
-        guard enabled, phase == .idle, let files, let draft = source.selected?.draft else { return }
+    func supply(_ url: URL, for draft: ProfileDraft, then connect: @escaping () -> Void) {
+        guard enabled, phase == .idle, let files else { return }
         phase = .preparing
         job = Task {
             do {
@@ -268,7 +282,8 @@ final class ManagedConnection: ObservableObject {
                 guard try ManagedWireGuardInput.inspectConfiguration(file) == draft.wireGuard else { throw Failure.differentFile }
                 try await files.save(file, for: draft.id)
                 phase = .idle
-                connect(source)
+                job = nil
+                connect()
             } catch {
                 phase = .idle; job = nil
                 fail(Self.message(error))
@@ -302,9 +317,10 @@ final class ManagedConnection: ObservableObject {
         return value
     }
 
-    private func applications(_ workspace: ExternalProfileWorkspace) async throws -> [ManagedApplicationRule] {
+    private func applications(_ list: SavedSplitList?) async throws -> [ManagedApplicationRule] {
+        guard let list else { throw Failure.applications }
         do {
-            let rules = try await programs(workspace)
+            let rules = try await programs(list)
             guard !rules.isEmpty else { throw Failure.applications }
             return rules
         } catch let error as Failure { throw error } catch is CancellationError { throw CancellationError() }
@@ -370,8 +386,8 @@ final class ManagedConnection: ObservableObject {
             for round in 0... {
                 if let report = try? await port.report(), !Task.isCancelled {
                     if report.answered, !answered { answered = true; silent = false }
-                    if answered, let draft {
-                        let now = ConnectionDetails(server: ConnectionDetails.server(draft, place: report.server),
+                    if answered, let run {
+                        let now = ConnectionDetails(server: ConnectionDetails.server(run.draft, place: report.server),
                                                     since: details?.since ?? .now, traffic: report.traffic)
                         if now != details { details = now }
                     }
@@ -424,7 +440,8 @@ final class ManagedConnection: ObservableObject {
     static func message(_ error: any Error) -> String {
         switch error {
         case let failure as Failure: return failure.message
-        case let failure as UnifiedFailure where failure.isChanged: return "规则刚刚有改动。请保存后再连接。"
+        case is ManagedRun.Failure, is ExternalProfileError: return "清单刚刚有改动，没有连接。请再试一次。"
+        case let failure as RuleInputError: return failure.message
         case let failure as ManagedWireGuardInputError: return failure.consumerMessage
         case let failure as ApplicationSplitFailure: return failure.message
         case ManagedTransferError.publicationUnconfirmed:

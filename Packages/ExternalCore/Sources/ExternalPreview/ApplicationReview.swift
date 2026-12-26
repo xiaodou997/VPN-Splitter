@@ -7,11 +7,6 @@ import ExternalFlowWire
 /// A local selection hint is never sent to the provider. Each start needs a
 /// reviewed snapshot, fresh installation checks and an exact set of sources.
 struct ApplicationReview: Sendable {
-    enum Direction: Sendable {
-        case bypass, include
-        var available: Bool { self == .bypass }
-    }
-
     struct Group: Identifiable, Equatable, Sendable {
         let id: UUID
         let title: String
@@ -66,21 +61,10 @@ struct ApplicationReview: Sendable {
 
     let selection: ApplicationSelection
     var groups: [Group]
-    private var otherDirection: [Group]?
-    var direction = Direction.bypass {
-        didSet {
-            guard direction != oldValue else { return }
-            let previous = groups
-            if let otherDirection { groups = otherDirection }
-            otherDirection = previous
-        }
-    }
     var complete: Bool { !groups.isEmpty && groups.allSatisfy { !$0.chosen.isEmpty } }
     var directCount: Int { groups.filter { $0.delivery == .direct }.count }
-    var canExchange: Bool {
-        !selection.inspectionOnly && direction == .bypass && directCount > 0 && directCount < groups.count
-    }
-    var ready: Bool { !selection.inspectionOnly && direction.available && complete && directCount > 0 }
+    var canExchange: Bool { directCount > 0 && directCount < groups.count }
+    var ready: Bool { complete && directCount > 0 }
 
     mutating func exchangeGroups() {
         guard canExchange else { return }
@@ -89,7 +73,7 @@ struct ApplicationReview: Sendable {
         }
     }
     var total: Int { groups.reduce(0) { $0 + $1.chosen.count } }
-    private var preferenceKey: String { "applicationComponents.v2." + selection.profile.uuidString }
+    private var preferenceKey: String { "applicationComponents.v2." + selection.list.uuidString }
 
     init(selection: ApplicationSelection, installed: [ExternalInstalledApplication]) throws {
         self.selection = selection
@@ -104,14 +88,13 @@ struct ApplicationReview: Sendable {
             return Group(id: rule.id, title: rule.target, owner: id, team: app.team, candidates: components,
                          excluded: app.excluded, chosen: Set(components.filter(\.suggested)))
         }
-        if selection.inspectionOnly { direction = .include }
     }
 
     // V4 only had explicit direct selections. Don't let it read a system
     // assignment as a direct grant on downgrade.
     private func preferences(in defaults: UserDefaults) throws -> [Preference] {
         let legacy = defaults.object(forKey: preferenceKey) == nil
-        let key = legacy ? "applicationComponents.v1." + selection.profile.uuidString : preferenceKey
+        let key = legacy ? "applicationComponents.v1." + selection.list.uuidString : preferenceKey
         guard let stored = defaults.object(forKey: key) else { return [] }
         guard let data = stored as? Data, data.count <= 4 * 1024 * 1024,
               var values = try? JSONDecoder().decode([Preference].self, from: data),
@@ -125,7 +108,6 @@ struct ApplicationReview: Sendable {
     }
 
     mutating func restore(from defaults: UserDefaults) throws {
-        guard !selection.inspectionOnly, direction == .bypass else { return }
         let preferences = try preferences(in: defaults)
         for index in groups.indices {
             if let saved = preferences.first(where: { $0.rule == groups[index].id }) {
@@ -154,7 +136,7 @@ struct ApplicationReview: Sendable {
         guard ready else { throw ApplicationSplitFailure.unsupported }
         let previous = try preferences(in: defaults)
         let keep = previous.filter { pref in !groups.contains { $0.id == pref.rule } }
-        let hints = groups.map(\.remembered) + keep.prefix(64 - groups.count)
+        let hints = groups.map(\.remembered) + keep.prefix(max(0, 64 - groups.count))
         let data = try JSONEncoder().encode(hints)
         guard data.count <= 4 * 1024 * 1024 else { throw ApplicationSplitFailure.capacity }
         defaults.set(data, forKey: preferenceKey)

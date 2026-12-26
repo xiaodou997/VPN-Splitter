@@ -49,22 +49,5 @@ class ApplicationPickerContracts(unittest.TestCase):
             self.assertEqual(ran.returncode, 0, ran.stderr)
             self.assertIn('native_candidate_discovery=PASS', ran.stdout)
 
-    def test_rule_ui_uses_picker_and_shows_stable_identity(self):
-        panel = (UI / 'ExternalProfilesPanel.swift').read_text()
-        model = (UI / 'ExternalProfilesModel.swift').read_text()
-        self.assertIn('ExternalApplicationPicker', panel)
-        self.assertIn('applicationIdentifier', panel)
-        self.assertIn('profiles.bindApplication', panel)
-        self.assertIn('profile.rules[index].applicationIdentifier = nil', model)
-        self.assertIn('applicationIdentifier = app.signingIdentifier', model)
-
-    def test_mac_sources_parse(self):
-        sources = [UI / 'ExternalApplicationCatalog.swift',
-                   UI / 'ExternalProfilesModel.swift',
-                   UI / 'ExternalProfilesPanel.swift']
-        result = subprocess.run(['swiftc','-frontend','-parse','-target','arm64-apple-macos26.0',
-                                 *map(str,sources)], capture_output=True, text=True, timeout=30)
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-
 if __name__ == '__main__':
     unittest.main()

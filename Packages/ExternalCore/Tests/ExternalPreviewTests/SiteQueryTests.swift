@@ -12,9 +12,10 @@ final class SiteAnswerTests: XCTestCase {
     private let vpn = Way.tunnel("utun4"), wifi = Way.direct("en0")
     private func site(_ name: String, _ on: Bool = true) -> ExternalSavedRule { .init(kind: .domain, target: name, enabled: on) }
     private func net(_ text: String, _ on: Bool = true) -> ExternalSavedRule { .init(kind: .ipCIDR, target: text, enabled: on) }
-    private func answer(_ target: String, _ ways: [(String, Way)], _ mode: SplitRuleMode, _ rules: [ExternalSavedRule], on: Bool = true,
+    private enum Mode { case app, only, except }
+    private func answer(_ target: String, _ ways: [(String, Way)], _ mode: Mode, _ rules: [ExternalSavedRule], on: Bool = true,
                         routes: [String] = [], editable: Bool = true, proxy: Bool = false) throws -> SiteAnswer {
-        try SiteAnswer(SiteAnswer.target(target), ways.map { (address: try IPv4Address($0.0), way: $0.1) }, .init(mode: mode, rules: rules, on: on,
+        try SiteAnswer(SiteAnswer.target(target), ways.map { (address: try IPv4Address($0.0), way: $0.1) }, .init(source: mode == .app ? .app : .openVPN, way: mode == .only ? .only : .except, rules: rules, on: on,
             routes: routes.map { try IPv4CIDR($0) }, editable: editable, systemProxy: proxy))
     }
 
@@ -36,79 +37,79 @@ final class SiteAnswerTests: XCTestCase {
     /// The title is always what the system does. A list that is not followed is said so.
     func testAListNextToAnExistingVPN() throws {
         let rules = [site("example.com"), site("off.example.org", false), net("8.8.4.0/24")]
-        let good = try answer("example.com", [("93.184.216.34", wifi)], .external, rules, routes: ["93.184.216.34/32"])
+        let good = try answer("example.com", [("93.184.216.34", wifi)], .app, rules, routes: ["93.184.216.34/32"])
         XCTAssertEqual(good.path, .direct); XCTAssertEqual(good.title, "直接连接"); XCTAssertFalse(good.differs || good.addable)
         XCTAssertEqual(good.reason, "它在清单里，已经生效。"); XCTAssertNil(good.later); XCTAssertEqual(good.list, "在清单里，要求直接连接")
         XCTAssertEqual(good.rows, [.init(address: "93.184.216.34", way: "直接连接（en0）")]); XCTAssertTrue(good.notes.isEmpty)
 
-        let ignored = try answer("example.com", [("93.184.216.34", vpn)], .external, rules)
+        let ignored = try answer("example.com", [("93.184.216.34", vpn)], .app, rules)
         XCTAssertEqual(ignored.title, "走原来的 VPN"); XCTAssertTrue(ignored.differs); XCTAssertTrue(ignored.reason.contains("没有生效"))
-        let virtual = try answer("example.com", [("198.18.0.7", vpn)], .external, rules)
+        let virtual = try answer("example.com", [("198.18.0.7", vpn)], .app, rules)
         XCTAssertTrue(virtual.differs); XCTAssertTrue(virtual.reason.contains("fake-ip"))
 
-        let other = try answer("example.net", [("203.0.114.1", vpn)], .external, rules)
+        let other = try answer("example.net", [("203.0.114.1", vpn)], .app, rules)
         XCTAssertFalse(other.differs); XCTAssertTrue(other.addable); XCTAssertTrue(other.reason.hasPrefix("它不在清单里，跟随原来的 VPN。"))
-        let disabled = try answer("off.example.org", [("203.0.114.1", vpn)], .external, rules)
+        let disabled = try answer("off.example.org", [("203.0.114.1", vpn)], .app, rules)
         XCTAssertFalse(disabled.addable); XCTAssertTrue(disabled.reason.hasPrefix("它在清单里，但开关关着"))
-        let www = try answer("www.example.com", [("203.0.114.1", vpn)], .external, rules)
-        XCTAssertEqual(www.notes, ["清单里有「example.com」，但每个域名要单独添加。"]); XCTAssertTrue(www.addable)
-        XCTAssertFalse(try answer("example.com.evil.net", [("203.0.114.1", vpn)], .external, rules).notes.contains { $0.contains("清单里有") })
+        let www = try answer("www.example.com", [("203.0.114.1", vpn)], .app, rules)
+        XCTAssertEqual(www.notes, ["清单里有「example.com」，但每个域名要单独添加，子域名也一样。"]); XCTAssertTrue(www.addable)
+        XCTAssertFalse(try answer("example.com.evil.net", [("203.0.114.1", vpn)], .app, rules).notes.contains { $0.contains("清单里有") })
 
         // Direct without being in the list, for three different reasons.
-        XCTAssertTrue(try answer("shared.example.net", [("93.184.216.34", wifi)], .external, rules, routes: ["93.184.216.34/32"]).reason.contains("同一个 IP"))
-        XCTAssertTrue(try answer("dns.example.net", [("8.8.4.4", wifi)], .external, rules).reason.contains("8.8.4.0/24"))
-        XCTAssertTrue(try answer("nas.example.net", [("192.168.1.9", wifi)], .external, rules).reason.contains("本地网络"))
-        XCTAssertTrue(try answer("bank.example.net", [("203.0.114.1", wifi)], .external, rules).reason.contains("没有接管"))
-        XCTAssertEqual(try answer("8.8.4.4", [("8.8.4.4", wifi)], .external, rules).reason, "它在清单里，已经生效。")
+        XCTAssertTrue(try answer("shared.example.net", [("93.184.216.34", wifi)], .app, rules, routes: ["93.184.216.34/32"]).reason.contains("同一个 IP"))
+        XCTAssertTrue(try answer("dns.example.net", [("8.8.4.4", wifi)], .app, rules).reason.contains("8.8.4.0/24"))
+        XCTAssertTrue(try answer("nas.example.net", [("192.168.1.9", wifi)], .app, rules).reason.contains("本地网络"))
+        XCTAssertTrue(try answer("bank.example.net", [("203.0.114.1", wifi)], .app, rules).reason.contains("没有接管"))
+        XCTAssertEqual(try answer("8.8.4.4", [("8.8.4.4", wifi)], .app, rules).reason, "它在清单里，已经生效。")
     }
 
     func testBeforeTheSwitchIsOnItSaysWhatWillChange() throws {
         let rules = [site("example.com"), site("off.example.org", false)]
-        func later(_ target: String, _ way: Way, _ mode: SplitRuleMode) throws -> String? { try answer(target, [("93.184.216.34", way)], mode, rules, on: false).later }
-        XCTAssertEqual(try later("example.com", vpn, .external), "开启后，它会直接连接。")
-        XCTAssertEqual(try later("example.net", vpn, .external), "开启后不变，它不在清单里。")
-        XCTAssertEqual(try later("off.example.org", vpn, .external), "它在清单里，但开关关着。开启后不变。")
-        XCTAssertEqual(try later("example.com", wifi, .wireGuard), "连接后，它会走 VPN。")
-        XCTAssertEqual(try later("example.net", wifi, .wireGuard), "连接后不变，它不在清单里。")
-        XCTAssertEqual(try later("example.com", wifi, .wireGuardBypass), "连接后不变。")
-        XCTAssertEqual(try later("example.net", wifi, .wireGuardBypass), "连接后，它会走 VPN。")
-        let now = try answer("example.com", [("93.184.216.34", wifi)], .wireGuard, rules, on: false)
+        func later(_ target: String, _ way: Way, _ mode: Mode) throws -> String? { try answer(target, [("93.184.216.34", way)], mode, rules, on: false).later }
+        XCTAssertEqual(try later("example.com", vpn, .app), "打开全局 VPN 后，它会直接连接。")
+        XCTAssertEqual(try later("example.net", vpn, .app), "打开全局 VPN 后不变，它不在清单里。")
+        XCTAssertEqual(try later("off.example.org", vpn, .app), "它在清单里，但开关关着。打开全局 VPN 后不变。")
+        XCTAssertEqual(try later("example.com", wifi, .only), "打开局部 VPN 后，它会走 VPN。")
+        XCTAssertEqual(try later("example.net", wifi, .only), "打开局部 VPN 后不变，它不在清单里。")
+        XCTAssertEqual(try later("example.com", wifi, .except), "打开全局 VPN 后不变。")
+        XCTAssertEqual(try later("example.net", wifi, .except), "打开全局 VPN 后，它会走 VPN。")
+        let now = try answer("example.com", [("93.184.216.34", wifi)], .only, rules, on: false)
         XCTAssertEqual(now.title, "直接连接"); XCTAssertEqual(now.reason, "VPN 还没有连接。"); XCTAssertFalse(now.differs)
-        XCTAssertTrue(try answer("example.com", [("93.184.216.34", vpn)], .wireGuard, rules, on: false).reason.contains("其他 VPN"))
+        XCTAssertTrue(try answer("example.com", [("93.184.216.34", vpn)], .only, rules, on: false).reason.contains("其他 VPN"))
     }
 
     func testAListOfAConnection() throws {
         let rules = [site("example.com"), net("10.20.0.0/16")]
-        XCTAssertEqual(try answer("example.com", [("93.184.216.34", vpn)], .wireGuard, rules).reason, "它在清单里，已经生效。")
-        XCTAssertEqual(try answer("example.com", [("93.184.216.34", vpn)], .wireGuard, rules).title, "走 VPN")
-        XCTAssertTrue(try answer("example.com", [("93.184.216.34", wifi)], .wireGuard, rules).differs)
-        XCTAssertEqual(try answer("example.net", [("203.0.114.1", wifi)], .wireGuard, rules).reason, "它不在清单里，所以直接连接。")
-        let shared = try answer("example.net", [("203.0.114.1", vpn)], .wireGuard, rules)
+        XCTAssertEqual(try answer("example.com", [("93.184.216.34", vpn)], .only, rules).reason, "它在清单里，已经生效。")
+        XCTAssertEqual(try answer("example.com", [("93.184.216.34", vpn)], .only, rules).title, "走 VPN")
+        XCTAssertTrue(try answer("example.com", [("93.184.216.34", wifi)], .only, rules).differs)
+        XCTAssertEqual(try answer("example.net", [("203.0.114.1", wifi)], .only, rules).reason, "它不在清单里，所以直接连接。")
+        let shared = try answer("example.net", [("203.0.114.1", vpn)], .only, rules)
         XCTAssertFalse(shared.differs); XCTAssertTrue(shared.reason.contains("可能和清单里的某个网站用着同一个 IP"))
-        XCTAssertTrue(try answer("wiki.example.net", [("10.20.1.1", vpn)], .wireGuard, rules).reason.contains("10.20.0.0/16"))
-        XCTAssertEqual(try answer("example.net", [("203.0.114.1", vpn)], .wireGuardBypass, rules).reason, "它不在清单里，所以走 VPN。")
-        XCTAssertTrue(try answer("example.com", [("93.184.216.34", vpn)], .wireGuardBypass, rules).differs)
-        XCTAssertTrue(try answer("printer.example.net", [("192.168.1.9", wifi)], .wireGuardBypass, rules).reason.contains("本地网络"))
+        XCTAssertTrue(try answer("wiki.example.net", [("10.20.1.1", vpn)], .only, rules).reason.contains("10.20.0.0/16"))
+        XCTAssertEqual(try answer("example.net", [("203.0.114.1", vpn)], .except, rules).reason, "它不在清单里，所以走 VPN。")
+        XCTAssertTrue(try answer("example.com", [("93.184.216.34", vpn)], .except, rules).differs)
+        XCTAssertTrue(try answer("printer.example.net", [("192.168.1.9", wifi)], .except, rules).reason.contains("本地网络"))
     }
 
     func testNoAnswerIsNotTurnedIntoOne() throws {
         let rules = [site("example.com")]
-        let mixed = try answer("example.com", [("93.184.216.34", wifi), ("93.184.216.35", vpn)], .external, rules)
+        let mixed = try answer("example.com", [("93.184.216.34", wifi), ("93.184.216.35", vpn)], .app, rules)
         XCTAssertEqual(mixed.path, .unclear); XCTAssertEqual(mixed.title, "不确定"); XCTAssertTrue(mixed.differs); XCTAssertEqual(mixed.rows.count, 2)
-        XCTAssertFalse(try answer("example.net", [("93.184.216.34", wifi), ("93.184.216.35", vpn)], .external, rules).differs)
-        XCTAssertEqual(try answer("example.com", [("93.184.216.34", .unknown)], .external, rules).title, "不确定")
-        XCTAssertEqual(try answer("example.com", [("93.184.216.34", .none)], .external, rules).title, "现在连不上")
+        XCTAssertFalse(try answer("example.net", [("93.184.216.34", wifi), ("93.184.216.35", vpn)], .app, rules).differs)
+        XCTAssertEqual(try answer("example.com", [("93.184.216.34", .unknown)], .app, rules).title, "不确定")
+        XCTAssertEqual(try answer("example.com", [("93.184.216.34", .none)], .app, rules).title, "现在连不上")
     }
 
     func testApplicationsDecideOrAreMentioned() throws {
         let app = ExternalSavedRule(kind: .application, target: "Mail", applicationIdentifier: "org.example.Mail")
-        let on = try answer("example.com", [("93.184.216.34", wifi)], .wireGuardApplications, [app])
+        let on = try answer("example.com", [("93.184.216.34", wifi)], .only, [app])
         XCTAssertEqual(on.title, "看由哪个应用打开"); XCTAssertEqual(on.path, .unclear); XCTAssertFalse(on.addable || on.differs)
-        let off = try answer("example.com", [("93.184.216.34", wifi)], .wireGuardApplications, [app], on: false)
-        XCTAssertEqual(off.title, "直接连接"); XCTAssertEqual(off.later, "连接后，选中的应用打开它时走 VPN，其他应用直接连接。")
-        XCTAssertEqual(try answer("example.net", [("203.0.114.1", vpn)], .external, [app]).notes, ["清单里的应用打开它时直接连接，和这里的结果无关。"])
-        XCTAssertTrue(try answer("example.net", [("203.0.114.1", vpn)], .external, [], proxy: true).notes[0].contains("系统代理"))
-        XCTAssertFalse(try answer("example.net", [("203.0.114.1", vpn)], .external, [], editable: false).addable)
+        let off = try answer("example.com", [("93.184.216.34", wifi)], .only, [app], on: false)
+        XCTAssertEqual(off.title, "直接连接"); XCTAssertEqual(off.later, "打开后，选中的应用打开它时走 VPN，其他应用直接连接。")
+        XCTAssertEqual(try answer("example.net", [("203.0.114.1", vpn)], .app, [app]).notes, ["清单里的应用打开它时直接连接，和这里的结果无关。"])
+        XCTAssertTrue(try answer("example.net", [("203.0.114.1", vpn)], .app, [], proxy: true).notes[0].contains("系统代理"))
+        XCTAssertFalse(try answer("example.net", [("203.0.114.1", vpn)], .app, [], editable: false).addable)
     }
 }
 
@@ -120,14 +121,14 @@ final class SiteQueryTests: XCTestCase {
     }
     private func house() async throws -> (SplitProduct, () -> Void) {
         let base = ApplicationFixture(), root = FileManager.default.temporaryDirectory.appendingPathComponent("split-query-" + UUID().uuidString)
-        let lists = ExternalProfilesModel(store: ExternalProfileStore(directory: root)), split = base.make()
+        let lists = SplitListModel(store: SplitListStore(directory: root)), split = base.make()
         let sites = SiteSplit(routes: base.routes, changes: nil, pace: .milliseconds(5), clock: { 0 }, resolve: { _ in [] })
-        let power = SplitSwitch(split: split, sites: sites, workspace: { try await lists.confirmedWorkspace() }, watch: { _ in })
+        let power = SplitSwitch(split: split, sites: sites, workspace: { try await lists.confirmed(.except) }, watch: { _ in })
         let tunnel = ManagedConnection(enabled: false, files: nil, openPort: { throw ManagedTransferError.unavailable }, otherVPN: { false },
                                        allowExtension: { _ in }, defaults: base.defaults)
         let product = SplitProduct(split: split, sites: sites, power: power, tunnel: tunnel,
-            connections: ConnectionSelection(drafts: ConnectionDrafts(directory: root.appendingPathComponent("drafts")), defaults: base.defaults), external: lists)
-        for _ in 0..<400 where lists.busy || !lists.editor.loaded { try await Task.sleep(for: .milliseconds(5)) }
+            connections: ConnectionLibrary(drafts: ConnectionDrafts(directory: root.appendingPathComponent("drafts")), defaults: base.defaults), lists: lists, defaults: base.defaults)
+        for _ in 0..<400 where lists.busy || lists.lists == nil { try await Task.sleep(for: .milliseconds(5)) }
         return (product, { base.cleanup(); try? FileManager.default.removeItem(at: root) })
     }
 
@@ -147,7 +148,7 @@ final class SiteQueryTests: XCTestCase {
         query.ask("nonsense", product); XCTAssertEqual(query.state, .failed(SiteAnswer.Problem.invalid.message))
         query.forget(); XCTAssertEqual(query.state, .idle)
         // A question changes nothing that is saved.
-        XCTAssertTrue(product.rules.isEmpty); XCTAssertFalse(product.active)
+        XCTAssertTrue(product.rules.isEmpty); XCTAssertNil(product.current)
     }
 
     func testAMissingOrSlowAnswerAndAClosedWindow() async throws {

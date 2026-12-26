@@ -73,11 +73,34 @@ final class ConnectionPort: ManagedConnectionPort {
     }
 }
 
+/// Saved connections with both lists, and what the window would connect with.
+@MainActor
+final class ConnectionDesk {
+    let library: ConnectionLibrary
+    let lists: SplitListModel
+    var kind = ManagedProtocol.wireGuard
+    var way = SplitWay.only
+    init(_ root: URL, _ files: ManagedConfigurationFiles?, _ defaults: UserDefaults) {
+        library = ConnectionLibrary(drafts: ConnectionDrafts(directory: root), files: files, defaults: defaults)
+        lists = SplitListModel(store: SplitListStore(directory: root.appendingPathComponent("lists")))
+    }
+    var ready: Bool { !library.busy && !lists.busy && lists.lists != nil }
+    var draft: ProfileDraft? { library.current(kind) }
+    var editor: RuleListEditor { .init(lists: lists, way: way, source: .init(kind), metadata: draft.flatMap(ManagedConnectionMetadata.init)) }
+    func run() throws -> ManagedRun { try ManagedRun(XCTUnwrap(draft), way, XCTUnwrap(lists.lists)) }
+}
+extension ManagedConnection {
+    @MainActor func connect(_ desk: ConnectionDesk) {
+        guard let run = try? desk.run() else { return XCTFail("The list cannot be used.") }
+        connect(run) { guard try await desk.lists.confirmed()[run.way].rules == run.list?.list.rules ?? [] else { throw ManagedRun.Failure.changed } }
+    }
+}
+
 @MainActor
 final class ManagedConnectionTests: XCTestCase {
     private var root: URL!
     private var suite = ""
-    private var source: ConnectionSelection!
+    private var source: ConnectionDesk!
     private var draft: ProfileDraft!
     private let items = SavedItems(), own = SavedItems()
     private let port = ConnectionPort()
@@ -113,29 +136,29 @@ final class ManagedConnectionTests: XCTestCase {
         suite = UUID().uuidString
         let files = ManagedConfigurationFiles(backend: items, own: own)
         defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        source = ConnectionSelection(drafts: ConnectionDrafts(directory: root), files: files, defaults: defaults)
+        source = ConnectionDesk(root, files, defaults)
+        try await wait { self.source.ready }
         draft = ProfileDraft(name: "Synthetic")
         draft.wireGuard = try ManagedWireGuardInput.inspectConfiguration(Data(config.utf8))
-        _ = try await source.add(draft, file: keepingFile ? Data(config.utf8) : nil)
-        try await wait { !self.source.locked }
+        try await source.library.add(draft, file: keepingFile ? Data(config.utf8) : nil)
         try await addRule("10.20.1.8")
         return open()
     }
     private func open() -> ManagedConnection {
-        ManagedConnection(enabled: true, files: source.files, openPort: { self.port }, otherVPN: { self.otherVPN }, allowExtension: { asking in
+        ManagedConnection(enabled: true, files: source.library.files, openPort: { self.port }, otherVPN: { self.otherVPN }, allowExtension: { asking in
             if self.extensionAsks { asking() }
             if let error = self.extensionError { throw error }
             if self.extensionAsks { try await Task.sleep(for: .milliseconds(100)) }
-        }, programs: { workspace in
-            try XCTUnwrap(workspace.selected).enabledRules.map {
+        }, programs: { list in
+            try list.enabledRules.map {
                 if $0.target == "Unsigned" { throw ApplicationSplitFailure.missing }
                 return try XCTUnwrap(ManagedApplicationRule(identifier: $0.applicationIdentifier!, requirement: "identifier \($0.target)"))
             }
         }, network: { self.network }, defaults: defaults)
     }
     private func addRule(_ target: String) async throws {
-        try XCTUnwrap(source.selected?.rules).insert([ExternalRuleTransfer.target(target)])
-        try await wait { !self.source.locked && self.source.canReview }
+        try source.editor.add(target)
+        try await wait { self.source.ready }
     }
     private func clean() {
         try? FileManager.default.removeItem(at: root)
@@ -151,13 +174,12 @@ final class ManagedConnectionTests: XCTestCase {
         try await wait { link.phase == .connecting }
         XCTAssertEqual(port.saved, Data(config.utf8)); XCTAssertEqual(port.saves, 1)
         port.become(.connected)
-        XCTAssertEqual(link.phase, .connected); XCTAssertEqual(link.status, "等待服务器回应")
+        XCTAssertEqual(link.phase, .connected)
         port.answers = true
         try await wait { link.answered }
-        XCTAssertEqual(link.status, "已连接")
         // A lost network is not an end, and coming back needs nothing from the user.
-        port.become(.waiting); XCTAssertTrue(link.running); XCTAssertEqual(link.status, "正在重新连接")
-        port.become(.connected); XCTAssertEqual(link.status, "已连接")
+        port.become(.waiting); XCTAssertTrue(link.running)
+        port.become(.connected)
         link.stop(); link.stop()
         XCTAssertEqual(port.cancels, 1); XCTAssertEqual(link.phase, .stopping)
         port.become(.idle)
@@ -234,13 +256,13 @@ final class ManagedConnectionTests: XCTestCase {
             XCTAssertEqual(ConnectionDetails.duration(seconds), text)
         }
         let details = ConnectionDetails(server: nil, since: .init(timeIntervalSince1970: 0), traffic: .init(sent: 35_400_000, received: 1_234_567_890))
-        XCTAssertEqual(details.summary(at: .init(timeIntervalSince1970: 3900)), "1 小时 5 分钟 · 下载 1.23 GB · 上传 35.4 MB")
-        XCTAssertTrue(ConnectionDetails(server: nil, since: .now, traffic: .init(sent: .max)).summary(at: .now).contains("下载 0"))
+        XCTAssertEqual(details.duration(at: .init(timeIntervalSince1970: 3900)) + " " + details.amount, "1 小时 5 分钟 下载 1.23 GB · 上传 35.4 MB")
+        XCTAssertTrue(ConnectionDetails(server: nil, since: .now, traffic: .init(sent: .max)).amount.contains("下载 0"))
     }
 
     func testWebsitesOfTheListSayHowTheyAreDoing() async throws {
         let link = try await prepare(); defer { clean() }
-        try await addRule("shop.example.com"); try await addRule("example.org")
+        try await addRule("example.org"); try await addRule("shop.example.com") // The last one comes first.
         link.connect(source); try await wait { link.phase == .connecting }
         XCTAssertTrue(link.sites.isEmpty)
         port.answers = true; port.sites = [.used(2), .looking]
@@ -259,21 +281,15 @@ final class ManagedConnectionTests: XCTestCase {
         port.become(.idle); try await wait { link.feedback != nil }
         XCTAssertTrue(try XCTUnwrap(link.feedback).contains("网站"))
     }
-    func testAListHoldsAtMostThirtyTwoWebsitesThatAreOn() async throws {
+    /// The list may be longer: it is shared, and not everything has to be on.
+    func testAConnectionTakesAtMostThirtyTwoWebsites() async throws {
         _ = try await prepare(); defer { clean() }
-        let rules = try XCTUnwrap(source.selected?.rules), editor = RuleListEditor(profiles: rules, metadata: source.selected?.metadata)
-        func settled() async throws { try await wait { !self.source.locked && self.source.canReview } }
-        try editor.add((1...31).map { "s\($0).example.com" }.joined(separator: "\n")); try await settled()
-        XCTAssertThrowsError(try editor.add("a.example.org\nb.example.org")) { XCTAssertEqual($0 as? ManagedWireGuardInputError, .siteLimit) }
-        try editor.add("a.example.org"); try await settled()
-        XCTAssertThrowsError(try editor.add("b.example.org"))
-        let last = try XCTUnwrap(rules.editor.draft?.rules.last)
-        try editor.edit(last, "b.example.org"); try await settled() // The same number as before.
-        try editor.enable(try XCTUnwrap(rules.editor.draft?.rules.last), false); try await settled()
-        try editor.add("c.example.org"); try await settled()
-        XCTAssertThrowsError(try editor.enable(try XCTUnwrap(rules.editor.draft?.rules.first { $0.target == "b.example.org" }), true))
-        try editor.add("10.20.9.0/24"); try await settled() // Addresses have a limit of their own.
-        XCTAssertEqual(rules.editor.draft?.rules.count, 35)
+        try source.editor.add((1...32).map { "s\($0).example.com" }.joined(separator: "\n")); try await wait { self.source.ready }
+        XCTAssertNoThrow(try source.run())
+        try source.editor.add("more.example.org"); try await wait { self.source.ready }
+        XCTAssertThrowsError(try source.run()) { XCTAssertEqual($0 as? ManagedWireGuardInputError, .siteLimit) }
+        try source.editor.enable(try XCTUnwrap(source.lists.rules(.only).first), false)
+        XCTAssertNoThrow(try source.run()); XCTAssertEqual(source.lists.rules(.only).count, 34)
     }
 
     func testNothingStartsNextToAnotherVPN() async throws {
@@ -296,9 +312,9 @@ final class ManagedConnectionTests: XCTestCase {
         let wrong = root.appendingPathComponent("wrong.conf"), right = root.appendingPathComponent("right.conf")
         try Data(config.replacingOccurrences(of: "10.250.0.2", with: "10.250.0.3").utf8).write(to: wrong)
         try Data(config.utf8).write(to: right)
-        link.supply(wrong, source); try await wait { !link.locked }
+        link.supply(wrong, for: draft) { XCTFail() }; try await wait { !link.locked }
         XCTAssertEqual(link.feedback, ManagedConnection.Failure.differentFile.message); XCTAssertTrue(items.items.isEmpty)
-        link.supply(right, source); try await wait { link.phase == .connecting }
+        link.supply(right, for: draft) { link.connect(self.source) }; try await wait { link.phase == .connecting }
         XCTAssertEqual(items.items[draft.id.uuidString], Data(config.utf8)); XCTAssertNil(link.needs)
     }
 
@@ -338,10 +354,9 @@ final class ManagedConnectionTests: XCTestCase {
 
     func testTheOtherDirectionKeepsBothListsAndNeedsNoRule() async throws {
         let link = try await prepare(); defer { clean() }
-        source.choose(.wireGuardBypass)
-        try await wait { !self.source.locked && self.source.canReview }
-        XCTAssertEqual(source.selected?.rules.mode, .wireGuardBypass)
-        XCTAssertTrue(try XCTUnwrap(source.selected?.rules).editor.workspace.profiles.isEmpty)
+        source.way = .except
+        try await wait { self.source.ready }
+        XCTAssertTrue(source.lists.rules(.except).isEmpty)
         link.connect(source); try await wait { link.phase == .connecting }
         XCTAssertEqual(port.saves, 1)
         port.become(.connected); link.stop(); port.become(.idle)
@@ -349,9 +364,8 @@ final class ManagedConnectionTests: XCTestCase {
         link.connect(source); try await wait { link.phase == .connecting }
         XCTAssertEqual(port.saves, 2)
         port.become(.connected); link.stop(); port.become(.idle)
-        source.choose(.wireGuard)
-        try await wait { !self.source.locked && self.source.canReview }
-        XCTAssertEqual(source.selected?.rules.editor.draft?.enabledRules.map(\.target), ["10.20.1.8/32"])
+        source.way = .only
+        XCTAssertEqual(source.lists.lists?.only.enabledRules.map(\.target), ["10.20.1.8/32"])
         link.connect(source); try await wait { link.phase == .connecting }
         XCTAssertEqual(port.saves, 3)
     }
@@ -390,12 +404,12 @@ final class ManagedConnectionTests: XCTestCase {
         XCTAssertThrowsError(try item.connection(named: "x", username: "", password: "", keyPassword: ""))
         item = try item.adding([file]); XCTAssertEqual(item.missing, ["ca.crt"]) // Not the file that was asked for.
         item = try item.adding([authority]); XCTAssertEqual(item.missing, [])
-        XCTAssertEqual(item.modes, [.wireGuardApplications, .wireGuardBypass, .wireGuard]); XCTAssertEqual(item.notes.count, 2)
+        XCTAssertTrue(item.takesEverything); XCTAssertEqual(item.notes.count, 2)
         let account = ConnectionAccount(username: "tester")
         XCTAssertFalse(account.complete(item.openVPN?.profile?.metadata))
         let (saved, bytes) = try item.connection(named: "Office", username: "tester", password: "first", keyPassword: "")
-        _ = try await source.add(saved, file: bytes, mode: .wireGuardBypass)
-        try await wait { !self.source.locked && self.source.canReview }
+        try await source.library.add(saved, file: bytes); source.kind = .openVPN; source.way = .except
+        try await wait { self.source.ready }
         XCTAssertEqual(Array(own.items.keys), [saved.id.uuidString]); XCTAssertEqual(Array(items.items.keys), [draft.id.uuidString])
         for name in try FileManager.default.contentsOfDirectory(atPath: root.path) where name.hasSuffix(".json") {
             XCTAssertFalse(try String(contentsOf: root.appendingPathComponent(name), encoding: .utf8).contains("first"))
@@ -407,9 +421,9 @@ final class ManagedConnectionTests: XCTestCase {
         port.become(.idle); try await wait { link.feedback != nil }
         XCTAssertEqual(link.needs, .account); XCTAssertEqual(link.feedback, ManagedConnection.message(.credentials))
         port.reason = nil
-        let old = try await source.openVPNFile(saved.id)
+        let old = try await source.library.openVPNFile(saved.id)
         XCTAssertEqual(old.username, "tester")
-        try await source.save(.init(profile: old.profile, username: "tester", password: "second", keyPassword: ""), for: saved.id)
+        try await source.library.save(.init(profile: old.profile, username: "tester", password: "second", keyPassword: ""), for: saved.id)
         link.connect(source); try await wait { link.phase == .connecting }
         XCTAssertNil(link.needs); XCTAssertEqual(try ManagedOpenVPNFile(XCTUnwrap(port.saved)).password, "second")
         port.become(.connected); link.stop(); port.become(.idle)
@@ -418,7 +432,7 @@ final class ManagedConnectionTests: XCTestCase {
         link.connect(source); try await wait { link.phase == .connecting }
         XCTAssertEqual(port.saves, saves)
         port.become(.connected); link.stop(); port.become(.idle)
-        try await source.save(.init(profile: old.profile, username: "tester", password: "third", keyPassword: ""), for: saved.id)
+        try await source.library.save(.init(profile: old.profile, username: "tester", password: "third", keyPassword: ""), for: saved.id)
         link.connect(source); try await wait { link.phase == .connecting }
         XCTAssertEqual(port.saves, saves + 1)
         port.become(.connected); link.stop(); port.become(.idle)
@@ -426,10 +440,10 @@ final class ManagedConnectionTests: XCTestCase {
         own.items = [:]
         link.connect(source); try await wait { !link.locked }
         XCTAssertEqual(link.feedback, ManagedConnection.Failure.lost.message); XCTAssertNil(link.needs)
-        try await source.save(.init(profile: old.profile, username: "tester", password: "", keyPassword: ""), for: saved.id)
+        try await source.library.save(.init(profile: old.profile, username: "tester", password: "", keyPassword: ""), for: saved.id)
         link.connect(source); try await wait { !link.locked }
         XCTAssertEqual(link.needs, .account)
-        _ = try await source.remove(saved.id)
+        try await source.library.remove(saved.id)
         XCTAssertTrue(own.items.isEmpty); XCTAssertEqual(items.items.count, 1)
     }
 
@@ -440,22 +454,20 @@ final class ManagedConnectionTests: XCTestCase {
         let url = folder.appendingPathComponent("Office.conf")
         try Data(config.utf8).write(to: url)
         var item = try ConnectionImport.read(url)
-        XCTAssertEqual(item.kind, .wireGuard); XCTAssertEqual(item.modes.count, 3)
+        XCTAssertEqual(item.kind, .wireGuard); XCTAssertTrue(item.takesEverything)
         XCTAssertTrue(ConnectionAccount().complete(item.openVPN?.profile?.metadata))
         try Data(config.replacingOccurrences(of: "0.0.0.0/0, ::/0", with: "10.20.0.0/16").utf8).write(to: url)
         item = try ConnectionImport.read(url)
-        XCTAssertEqual(item.modes, [.wireGuard])
+        XCTAssertFalse(item.takesEverything)
         try Data("hello".utf8).write(to: url)
         XCTAssertThrowsError(try ConnectionImport.read(url)) { XCTAssertFalse(ConnectionImport.message($0).isEmpty) }
     }
 
     private func chooseApplications(_ names: String...) async throws {
-        source.choose(.wireGuardApplications)
-        try await wait { !self.source.locked }
-        try XCTUnwrap(source.selected?.rules).insert(names.map {
+        try source.editor.add(names.map {
             ExternalSavedRule(kind: .application, target: $0, applicationIdentifier: "com.example." + $0)
-        })
-        try await wait { !self.source.locked && self.source.canReview }
+        }, replacing: true)
+        try await wait { self.source.ready }
     }
 
     func testSelectedApplicationsAreHandedOverAndReleasedWithTheTunnel() async throws {
@@ -473,7 +485,7 @@ final class ManagedConnectionTests: XCTestCase {
         XCTAssertEqual(port.saves, 1)
         port.become(.connected); port.become(.idle); try await wait { link.feedback != nil }
         XCTAssertEqual(port.releases, 2); XCTAssertFalse(link.failed)
-        source.choose(.wireGuard); try await wait { !self.source.locked && self.source.canReview }
+        source.way = .only; try source.lists.edit(.only) { for i in $0.indices { $0[i].enabled = $0[i].kind != .application } }; try await wait { self.source.ready }
         link.connect(source); try await wait { link.phase == .connecting }
         XCTAssertEqual(port.applications, []); XCTAssertEqual(port.saves, 2)
         port.become(.connected); link.stop(); port.become(.idle)
@@ -541,15 +553,25 @@ final class ManagedConnectionTests: XCTestCase {
     func testRemovingAConnectionRemovesItsKeys() async throws {
         _ = try await prepare(); defer { clean() }
         XCTAssertEqual(items.items.count, 1)
-        let rules = try XCTUnwrap(source.selected?.rules)
-        XCTAssertFalse(rules.editor.workspace.profiles.isEmpty)
         var second = ProfileDraft(name: "Second")
         second.wireGuard = draft.wireGuard
-        _ = try await source.add(second, file: Data(config.utf8))
-        try await wait { !self.source.locked }
+        try await source.library.add(second, file: Data(config.utf8))
+        try await wait { self.source.ready }
         XCTAssertEqual(items.items.count, 2)
-        _ = try await source.remove(second.id)
+        try await source.library.remove(second.id)
         XCTAssertEqual(Array(items.items.keys), [draft.id.uuidString])
+        XCTAssertEqual(source.draft?.id, draft.id); XCTAssertEqual(source.lists.rules(.only).count, 1) // The lists belong to all of them.
+    }
+
+    func testTheOneThatWasUsedIsFoundAgain() async throws {
+        _ = try await prepare(); defer { clean() }
+        var second = ProfileDraft(name: "Second"); second.wireGuard = draft.wireGuard
+        try await source.library.add(second, file: Data(config.utf8))
+        XCTAssertEqual(source.draft, second) // What was added last.
+        source.library.choose(draft); XCTAssertEqual(source.draft, draft); XCTAssertNil(source.library.current(.openVPN))
+        let again = ConnectionDesk(root, nil, defaults)
+        try await wait { again.ready }
+        XCTAssertEqual(again.draft, draft); XCTAssertEqual(again.library.all(.wireGuard), [draft, second])
     }
 }
 #endif

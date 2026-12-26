@@ -8,16 +8,11 @@ import PolicyCore
 
 struct SiteSelection: Equatable, Sendable {
     let revision: UUID
-    let profile: UUID
     let rules: [ExternalSavedRule]
 
-    init(_ workspace: ExternalProfileWorkspace) throws {
-        guard let revision = workspace.revision, let profile = try workspace.validated(persisted: true).selected else {
-            throw ExternalSites.Problem.none
-        }
-        self.revision = revision
-        self.profile = profile.id
-        rules = profile.enabledRules.filter { $0.kind != .application }
+    init(_ saved: SavedSplitList) throws {
+        revision = saved.revision
+        rules = try saved.list.validated().enabledRules.filter { $0.kind != .application }
     }
 }
 
@@ -107,11 +102,11 @@ struct SiteSelection: Equatable, Sendable {
     func dismiss() { if phase == .idle { feedback = nil } }
 
     /// `current` reads the saved rules again; a session never outlives a change to them.
-    func start(_ workspace: ExternalProfileWorkspace, current: @escaping @MainActor () async throws -> SiteSelection) {
+    func start(_ list: SavedSplitList, current: @escaping @MainActor () async throws -> SiteSelection) {
         guard phase == .idle else { return }
         let selection: SiteSelection, sites: ExternalSites
         do {
-            selection = try SiteSelection(workspace)
+            selection = try SiteSelection(list)
             sites = try ExternalSites(selection.rules)
         } catch { failed = true; reason = error; feedback = Self.message(error); return }
         reason = nil

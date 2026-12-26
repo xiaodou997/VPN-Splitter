@@ -4,7 +4,7 @@ import PolicyCore
 
 /// The websites and addresses of one profile that should not use the original VPN
 /// (ADR-EX-RULE-03). Rules only name targets; a gateway or interface never comes
-/// from here. A DOMAIN-SUFFIX rule covers the written name itself, not subdomains.
+/// from here. A name stands for itself, not for its subdomains.
 public struct ExternalSites: Equatable, Sendable {
     public static let maximumRoutes = 64
     public static let maximumNames = 32
@@ -12,16 +12,15 @@ public struct ExternalSites: Equatable, Sendable {
     public static let widestPrefix = 24
 
     public enum Problem: Error, Equatable, Sendable {
-        case none, unsupported(String), tooWide(String), tooMany
+        case none, tooWide(String), tooMany
         case unanswered(String), virtualAddress(String), privateAddress(String)
         case refused(String, ExternalError)
 
         public var message: String {
             switch self {
             case .none: "没有已打开的网站或 IP 规则。"
-            case .unsupported(let target): "「\(target)」是域名关键字，无法对应到固定地址。请先停用它，或改填完整域名。"
             case .tooWide(let target): "网段 \(target) 太大。每条最多一个 /24 网段（256 个地址），请拆成更小的网段。"
-            case .tooMany: "已打开的网站和 IP 太多。最多同时使用 32 个网站，网站和 IP 合计 64 个地址或网段。"
+            case .tooMany: "已打开的网站和 IP 太多。最多同时使用 32 个网站，网站和 IP 合计 64 个。请先关掉一些。"
             case .unanswered(let name): "没有查到「\(name)」的 IPv4 地址。请检查域名和网络，或先停用这条规则。"
             case .virtualAddress(let name): "原 VPN 为「\(name)」返回了虚拟地址，无法按网站直连。请改填 IP，或在原 VPN 中关闭虚拟 DNS（fake-ip）。"
             case .privateAddress(let name): "「\(name)」解析到内网地址，不能直连。请先停用这条规则。"
@@ -38,19 +37,18 @@ public struct ExternalSites: Equatable, Sendable {
     public let blocks: [IPv4CIDR]
     public let names: [String]
 
-    /// Enabled rules only. Applications are a separate part of the session and are
-    /// skipped here; a keyword has no address and is refused, never dropped.
+    /// Enabled rules only. Applications are a separate part of the session and are skipped here.
     public init(_ rules: [ExternalSavedRule]) throws {
         var blocks: Set<IPv4CIDR> = [], names: [String] = []
         for rule in rules where rule.enabled {
             switch rule.kind {
             case .application: continue
-            case .domainKeyword: throw Problem.unsupported(rule.target)
+            case .domainKeyword, .domainSuffix: throw ExternalProfileError.invalidRules
             case .ipCIDR:
                 guard let block = Self.block(rule) else { throw ExternalProfileError.invalidRules }
                 guard block.prefixLength >= Self.widestPrefix else { throw Problem.tooWide(rule.target) }
                 blocks.insert(block)
-            case .domain, .domainSuffix:
+            case .domain:
                 guard let name = Self.name(rule) else { throw ExternalProfileError.invalidRules }
                 if !names.contains(name) { names.append(name) }
             }
@@ -68,11 +66,7 @@ public struct ExternalSites: Equatable, Sendable {
         rule.kind == .ipCIDR ? try? IPv4CIDR(rule.target.contains("/") ? rule.target : rule.target + "/32") : nil
     }
     public static func name(_ rule: ExternalSavedRule) -> String? {
-        switch rule.kind {
-        case .domain: ExternalSavedRule.normalizedDomainValue(rule.target, suffix: false)
-        case .domainSuffix: ExternalSavedRule.normalizedDomainValue(rule.target, suffix: true)
-        default: nil
-        }
+        rule.kind == .domain ? ExternalSavedRule.normalizedDomainValue(rule.target, suffix: false) : nil
     }
 }
 

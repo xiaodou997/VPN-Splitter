@@ -6,167 +6,245 @@ import Combine
 import ExternalCore
 import ProviderConfiguration
 
-/// State of the product behind its window, menu bar and settings (ADR-EX-UI-02). It
-/// knows no views, and no view decides anything that is not decided here.
+/// State of the product behind its window, menu bar and settings (ADR-EX-UI-05). It knows no
+/// views, and no view decides anything that is not decided here.
+///
+/// Three questions, each with one answer: which VPN (`source`), which way (`turn`), and what is
+/// selected (`lists`, one list for each way). Looking at another VPN changes nothing that is on.
 @MainActor
 final class SplitProduct: ObservableObject {
     /// Something another screen asks the main window to open.
     enum Request: Equatable {
-        case applications, targets, question, help, removal
-        case connect(URL?, SplitRuleMode?), account(ProfileDraft), connections
+        case add(SplitKind), question, help, removal, connect(URL?), account(ProfileDraft), connections
     }
-    /// What the two lines under the switch can do (ADR-EX-UI-03). All of it needs the switch off.
-    enum Change: Equatable {
-        /// Nil is the VPN of another application.
-        case use(ProfileDraft?), way(SplitRuleMode, ProfileDraft), open(Request)
-    }
+    struct Use: Equatable { var source: SplitSource, way: SplitWay }
 
     let split: ApplicationSplit
     let sites: SiteSplit
+    /// Next to the VPN of another application.
     let power: SplitSwitch
+    /// The VPN from a file.
     let tunnel: ManagedConnection
-    let connections: ConnectionSelection
-    /// The lists of an existing VPN.
-    let external: ExternalProfilesModel
+    let connections: ConnectionLibrary
+    let lists: SplitListModel
     let removal: SplitRemoval
     let login: LoginStart
+    /// The ones this build has an engine for.
+    let sources: [SplitSource]
+    /// A build without the rights to change anything still shows everything.
+    let works: Bool
     @Published var request: Request?
-    /// Waits for the user, because something is on.
-    @Published var question: Change?
-    /// Waits until everything is off and cleaned up.
-    @Published private var next: Task<Void, Never>?
-    /// After a login, until what was on before is on its way again.
-    @Published private var resuming: Task<Void, Never>?
+    /// The one on the screen.
+    @Published private(set) var source: SplitSource
+    /// Why the last press did nothing.
+    @Published private var hint: Notice?
+    /// Waits until everything else is off, or after a login for the network.
+    @Published private var wish: Use?
+    private var resuming = false
+    private var job: Task<Void, Never>?
+    private let memory: SplitMemory
     private let pace: SplitSwitch.Pace
     private let signal = SplitSignal()
     private var subscriptions: [AnyCancellable] = []
     private var quitting = false
 
     init(split: ApplicationSplit, sites: SiteSplit, power: SplitSwitch, tunnel: ManagedConnection,
-         connections: ConnectionSelection, external: ExternalProfilesModel, data: SplitData? = nil,
-         login: LoginStart = LoginStart(.absent), pace: SplitSwitch.Pace = .init()) {
+         connections: ConnectionLibrary, lists: SplitListModel, data: SplitData? = nil,
+         login: LoginStart = LoginStart(.absent), sources: [SplitSource] = SplitSource.allCases, works: Bool = true,
+         defaults: UserDefaults = .standard, pace: SplitSwitch.Pace = .init()) {
         self.split = split; self.sites = sites; self.power = power
-        self.tunnel = tunnel; self.connections = connections; self.external = external
-        self.login = login; self.pace = pace
+        self.tunnel = tunnel; self.connections = connections; self.lists = lists
+        self.login = login; self.sources = sources; self.works = works; self.pace = pace
+        memory = SplitMemory(defaults: defaults)
+        source = memory.source.flatMap { sources.contains($0) ? $0 : nil } ?? .app
         removal = SplitRemoval(split: split, sites: sites, power: power, tunnel: tunnel, connections: connections, login: login, data: data)
         for changes in [split.objectWillChange, sites.objectWillChange, power.objectWillChange, tunnel.objectWillChange,
-                        connections.objectWillChange, external.objectWillChange, removal.objectWillChange, login.objectWillChange] {
+                        connections.objectWillChange, lists.objectWillChange, removal.objectWillChange, login.objectWillChange] {
             subscriptions.append(changes.sink { [weak self] _ in self?.objectWillChange.send(); self?.signal.poke() })
         }
+        adoptEarlierChoice()
     }
     convenience init() {
-        let split = ApplicationSplit(), sites = SiteSplit(routes: split.routes), external = ExternalProfilesModel()
-        let files = ManagedConnection.files()
-        self.init(split: split, sites: sites, power: SplitSwitch(split: split, sites: sites, profiles: external),
-                  tunnel: ManagedConnection(split: split, files: files), connections: ConnectionSelection(files: files),
-                  external: external, data: .current(), login: LoginStart(.app))
+        let split = ApplicationSplit(), sites = SiteSplit(routes: split.routes), files = ManagedConnection.files()
+        let connections = ConnectionLibrary(drafts: ConnectionDrafts(directory: SplitData.drafts()), files: files)
+        let store = SplitData.lists().map { directory in
+            SplitListStore(directory: directory, earlier: EarlierLists(external: directory, connections: connections.drafts.directory,
+                                                                       current: SplitMemory(defaults: .standard).earlier))
+        }
+        let lists = SplitListModel(store: store), works = ApplicationSplit.available
+        self.init(split: split, sites: sites, power: SplitSwitch(split: split, sites: sites, lists: lists),
+                  tunnel: ManagedConnection(split: split, files: files), connections: connections, lists: lists, data: .current(),
+                  login: LoginStart(.app), sources: SplitSource.allCases.filter {
+                      !works || $0 == .app || ManagedConnection.available && ($0 == .wireGuard || ManagedConnection.takesOpenVPN)
+                  }, works: works)
     }
 
-    /// Without the engines a saved connection stays on disk and is not offered.
-    var offersConnections: Bool { tunnel.enabled }
-    var managed: Bool { offersConnections && connections.managed }
-    var connection: ProfileDraft? { managed ? connections.selected?.draft : nil }
-    var list: ExternalProfilesModel { managed ? connections.selected?.rules ?? external : external }
-    var mode: SplitRuleMode { managed ? connections.selected?.mode ?? .external : .external }
-    var editor: RuleListEditor { .init(profiles: list, metadata: connection.flatMap(ManagedConnectionMetadata.init)) }
-    var rules: [ExternalSavedRule] { list.editor.draft?.rules ?? [] }
-    /// Any of the two ways is on, or on its way there or back.
-    var active: Bool { !free || resuming != nil }
-    private var free: Bool { power.state == .off && !tunnel.locked }
-
-    private var listReady: Bool { !removal.locked && list.editor.loaded && !list.editor.mustReload && !list.hasUnsavedChanges }
-    /// A list of an existing VPN can change while it is used; the switch then takes it over.
-    var editable: Bool {
-        !list.busy && listReady && !connections.busy && !tunnel.locked && power.state != .recovery && power.state != .closing
-    }
-    var switchable: Bool { resuming == nil && ready }
-    private var ready: Bool { free && !list.busy && listReady && !connections.locked }
-
-    var summary: SplitSummary {
-        if removal.locked { return .removal(finished: removal.phase == .finished) }
-        if resuming != nil, free { return .resuming(managed: managed) }
-        let counts = SplitCounts(list.editor.draft)
-        guard managed else { return .external(power.state, counts, ready: listReady && !tunnel.locked) }
-        // Whatever the other way left has to be cleaned up first.
-        if power.state != .off { return .external(power.state, counts) }
-        return .managed(tunnel.phase, mode, counts, answered: tunnel.answered, unanswered: tunnel.unanswered,
-                          ready: connections.canReview)
-    }
-    func press() {
-        switch summary.press {
-        case .none: return
-        case .turnOn: if next != nil { return } else if managed { tunnel.connect(connections) } else { power.turnOn() }
-        case .turnOff:
-            resuming?.cancel()
-            if power.state != .off { power.turnOff() } else { tunnel.stop() }
+    /// The first start after a version before 3.0 goes on with the connection used there.
+    private func adoptEarlierChoice() {
+        guard memory.source == nil, case .connection(let id, let use) = memory.earlier else { return }
+        Task {
+            while connections.busy { try? await Task.sleep(for: .milliseconds(20)) }
+            guard memory.source == nil, let draft = connections.saved.first(where: { $0.id == id }),
+                  let kind = ManagedConnectionMetadata(draft)?.kind, sources.contains(.init(kind)) else { return }
+            connections.choose(draft)
+            memory.remember(use == .bypass ? .except : .only, .init(kind))
+            look(at: .init(kind))
         }
     }
 
-    // MARK: Another VPN, or another use of it
+    // MARK: Which VPN
 
-    /// While something is on, a change turns it off first, once the user has agreed.
-    var changeable: Bool { next == nil && (switchable || summary.press == .turnOff) }
-    /// True when it was done, or the user is asked about it.
-    @discardableResult func change(_ change: Change) -> Bool {
-        guard changeable, !isCurrent(change) else { return false }
-        if switchable { apply(change) } else { question = change }
-        return true
+    func look(at source: SplitSource) {
+        guard sources.contains(source), !removal.locked else { return }
+        hint = nil; memory.source = source; self.source = source
     }
-    func turnOffAndChange(_ change: Change) {
-        question = nil
-        guard changeable else { return }
-        if summary.press == .turnOff { press() }
-        next = Task {
-            defer { next = nil }
-            while !switchable {
-                // Without a confirmed cleanup, or with a list that could not be saved, nothing
-                // changes. The window already says what to do.
-                guard !quitting, power.state != .recovery, active || list.busy || connections.busy else { return }
+    /// What is on, or on its way there. One at a time.
+    var current: Use? {
+        if let wish { return wish }
+        if ![.off, .closing, .recovery].contains(power.state) { return .init(source: .app, way: .except) }
+        if tunnel.locked, tunnel.phase != .stopping, let run = tunnel.run { return .init(source: run.source, way: run.way) }
+        return nil
+    }
+    /// The one from a file that the screen is about.
+    var connection: ProfileDraft? {
+        guard let kind = source.kind else { return nil }
+        if wish == nil, let run = tunnel.run, tunnel.locked, run.source == source { return run.draft }
+        return connections.current(kind)
+    }
+    /// The screen can only offer to add a file.
+    var needsFile: Bool { source != .app && connections.loaded && connection == nil }
+    /// Another file for the same VPN. When it is on, it goes on with the new one.
+    func use(_ draft: ProfileDraft) {
+        guard let kind = ManagedConnectionMetadata(draft)?.kind, !removal.locked else { return }
+        let on = current.flatMap { $0.source.kind == kind ? $0 : nil }
+        guard draft.id != connection?.id || on == nil else { return }
+        connections.choose(draft)
+        look(at: .init(kind))
+        if let on { turn(.init(on.way), again: true) }
+    }
+
+    // MARK: Which way
+
+    /// Of the list on the screen. Usually the one that is on, or was on last.
+    var way: SplitWay { memory.way(source) }
+    func show(_ way: SplitWay) {
+        objectWillChange.send()
+        hint = nil; memory.remember(way, source)
+    }
+    var position: SplitPosition { current.flatMap { $0.source == source ? .init($0.way) : nil } ?? .off }
+    private var takesEverything: Bool {
+        source.kind.flatMap(connections.current).flatMap(ManagedConnectionMetadata.init)?.takesEverything ?? true
+    }
+    /// Nil when a press on it means something else than an explanation.
+    func obstacle(_ position: SplitPosition) -> String? {
+        if source == .app, position == .only {
+            return "原来的 VPN 应用已经接管了全部流量。想只让选中的走 VPN，请在上面换成 OpenVPN 或 WireGuard。"
+        }
+        if position == .except, !takesEverything { return "这份配置文件只允许一部分地址走 VPN，不能用全局。请用「局部 VPN」。" }
+        return nil
+    }
+    var switchable: Bool {
+        works && !removal.locked && !quitting && power.state != .recovery && lists.lists != nil && (source == .app || connection != nil)
+    }
+
+    /// The switch with three places. A press is the user's consent to everything it says there,
+    /// so whatever else is on ends first and nothing is asked. `again` also when nothing moves.
+    func turn(_ position: SplitPosition, again: Bool = false) {
+        hint = nil
+        guard switchable, again || position != self.position else { return }
+        guard let way = position.way else { return turnOff() }
+        if let text = obstacle(position) { hint = .init(text: text, warning: false); return }
+        memory.remember(way, source)
+        let effect = SplitEffect(lists.rules(way), way, source)
+        if way == .only, effect.applications, effect.targets { hint = .init(text: RuleInputError.mixed.message); return }
+        // A connection that everything uses needs no list.
+        guard !effect.rules.isEmpty || source != .app && way == .except else {
+            hint = .init(text: lists.rules(way).isEmpty ? "先在下面添加\(way.entry) 的应用、网站或 IP，再打开。" : "清单里的项目都关着。先打开至少一个。", warning: false)
+            return
+        }
+        // The other application still holds its tunnel, and ours would end it. While the switch
+        // waits for that VPN, it is not there.
+        if source != .app, ![.off, .closing, .paused(.vpn)].contains(power.state) {
+            hint = .init(text: "原来的 VPN 应用还连着。请先在它里面断开，再打开这里。现在的分流没有变。")
+            return
+        }
+        // What cannot work is said before anything else ends for it.
+        do {
+            if let kind = source.kind, let draft = connections.current(kind), let now = lists.lists { _ = try ManagedRun(draft, way, now) }
+            else if effect.targets { _ = try ExternalSites(effect.rules) }
+        } catch { hint = .init(text: RuleListEditor.message(error)); return }
+        start(.init(source: source, way: way))
+    }
+    private func start(_ use: Use) {
+        job?.cancel()
+        resuming = false
+        // The list that was switched on last may still be on its way to the disk.
+        if free, !lists.busy, !connections.busy { wish = nil; return begin(use) }
+        wish = use
+        job = Task {
+            power.turnOff(); tunnel.stop()
+            while !free || lists.busy || connections.busy {
                 await signal.wait(.milliseconds(250))
+                // Without a confirmed cleanup nothing else starts. The window says what to do.
+                guard !Task.isCancelled else { return }
+                guard power.state != .recovery, !removal.locked else { wish = nil; return }
             }
-            apply(change)
+            wish = nil
+            begin(use)
         }
     }
-    private func isCurrent(_ change: Change) -> Bool {
-        switch change {
-        case .use(let draft): draft?.id == connection?.id
-        case .way(let mode, let draft): draft.id == connection?.id && mode == self.mode
-        case .open: false
+    /// Again what the last connection was made for, for instance with a changed list or password.
+    func reconnect() { turn(.init(tunnel.run.flatMap { $0.source == source ? $0.way : nil } ?? way), again: true) }
+    /// The file of a connection that lost its key.
+    func supply(_ file: URL) {
+        guard let draft = connection else { return }
+        tunnel.supply(file, for: draft) { [weak self] in self?.reconnect() }
+    }
+    private var free: Bool { power.state == .off && !tunnel.locked }
+    private func begin(_ use: Use) {
+        power.dismiss(); tunnel.dismiss()
+        guard let kind = use.source.kind else { return power.turnOn(patient: resuming) }
+        guard let draft = connections.current(kind), let now = lists.lists else { return }
+        let run: ManagedRun
+        do { run = try ManagedRun(draft, use.way, now) } catch { hint = .init(text: ManagedConnection.message(error)); return }
+        tunnel.connect(run) { [weak self] in
+            guard let self, let now = try? await lists.confirmed(), connections.current(kind)?.id == draft.id,
+                  SplitEffect(now[use.way].rules, use.way, use.source) == run.effect else { throw ManagedRun.Failure.changed }
         }
     }
-    private func apply(_ change: Change) {
-        switch change {
-        case .use(let draft): connections.select(draft)
-        case .way(let mode, let draft): connections.select(draft, mode: mode)
-        case .open(let request): self.request = request
-        }
+    private func turnOff() {
+        job?.cancel(); wish = nil; resuming = false
+        power.turnOff(); tunnel.stop()
     }
 
     // MARK: After a login (ADR-EX-UI-04)
 
-    /// Which of the two ways is used, for the next start of the app.
-    private var way: String { connection?.id.uuidString ?? "external" }
-
+    private var name: String? {
+        current.map { [$0.source.rawValue, $0.way.rawValue, $0.source.kind.flatMap(connections.current)?.id.uuidString ?? ""].joined(separator: " ") }
+    }
     /// Goes on with what was on when the last session of the user ended. It does what a press
     /// does, with every check. Only the network may take its time: after a login, neither it
     /// nor the VPN of another application has to be there yet.
     func resume() {
-        guard resuming == nil, let before = login.take() else { return }
-        resuming = Task {
-            defer { resuming = nil }
-            while !ready {
-                guard !removal.locked, power.state == .off, tunnel.locked || list.busy || connections.busy,
-                      await rest(.milliseconds(50)) else { return }
+        guard job == nil, let parts = login.take()?.components(separatedBy: " "), parts.count == 3,
+              let source = SplitSource(rawValue: parts[0]), let way = SplitWay(rawValue: parts[1]), sources.contains(source), works else { return }
+        let use = Use(source: source, way: way)
+        look(at: source)
+        resuming = true; wish = use
+        job = Task {
+            defer { if !Task.isCancelled { wish = nil; resuming = false; job = nil } }
+            while lists.lists == nil || lists.busy || connections.busy || !free {
+                guard lists.failure == nil, !removal.locked, power.state != .recovery, await rest(.milliseconds(50)) else { return }
             }
-            guard before == way, !Task.isCancelled, !quitting else { return }
-            if managed { await connectPatiently() } else { power.turnOn(patient: true) }
+            guard source == .app || source.kind.flatMap(connections.current)?.id.uuidString == parts[2] else { return }
+            if source == .app { begin(use) } else { await connectPatiently(use) }
         }
     }
-    private func connectPatiently() async {
+    private func connectPatiently(_ use: Use) async {
         for pause in pace.retries.map(Optional.some) + [nil] {
             while !tunnel.online { guard await rest(pace.settle) else { return } }
-            guard ready else { return }
-            tunnel.connect(connections)
+            guard free else { return }
+            begin(use)
             while tunnel.locked, !tunnel.running { guard await rest(.milliseconds(50)) else { return } }
             // The reason follows a moment after the end.
             for _ in 0..<40 where !tunnel.locked && tunnel.feedback == nil { guard await rest(.milliseconds(50)) else { return } }
@@ -178,14 +256,46 @@ final class SplitProduct: ObservableObject {
     /// False when the user, or the end of the app, stopped it.
     private func rest(_ time: Duration) async -> Bool { (try? await Task.sleep(for: time)) != nil }
 
-    /// Something waits for the user, who may not see a window.
-    var needsUser: Bool {
-        summary.tone == .attention || power.problem != nil || power.state == .asking ||
-            managed && (tunnel.failed || tunnel.phase == .authorizing)
+    // MARK: What is selected
+
+    var rules: [ExternalSavedRule] { lists.rules(way) }
+    /// What of the shown list the VPN can carry out.
+    var effect: SplitEffect { .init(rules, way, source) }
+    var editable: Bool { lists.lists != nil && !removal.locked }
+    var editor: RuleListEditor { .init(lists: lists, way: way, source: source, metadata: connection.flatMap(ManagedConnectionMetadata.init)) }
+    /// The shown list is the one that is on.
+    var shownIsOn: Bool { current == Use(source: source, way: way) }
+    /// The way that counts now: the one that is on, or that a press would most likely start.
+    var shownWay: SplitWay { current.flatMap { $0.source == source ? $0.way : nil } ?? way }
+    /// It is on and does what it says.
+    var runs: Bool { current?.source == source && (source == .app ? power.state == .on : tunnel.running) }
+    /// How many of these a list has already.
+    func known(_ new: [ExternalSavedRule], _ way: SplitWay) -> Int {
+        let have = Set(lists.rules(way).map { [$0.kind.rawValue, $0.applicationIdentifier ?? $0.target] })
+        return new.count { have.contains([$0.kind.rawValue, $0.applicationIdentifier ?? $0.target]) }
+    }
+    /// From a file. Entries that cannot be on together with the list as it is arrive switched off.
+    func bring(_ new: [ExternalSavedRule], to way: SplitWay) throws {
+        let editor = RuleListEditor(lists: lists, way: way, source: source, metadata: editor.metadata)
+        var kind = (lists.rules(way) + new).first(where: \.enabled)?.kind
+        try editor.add(new.map { rule in
+            var rule = rule
+            guard way == .only, rule.enabled else { return rule }
+            if let first = kind, (first == .application) != (rule.kind == .application) { rule.enabled = false } else { kind = rule.kind }
+            return rule
+        })
+    }
+    /// The list has changed since this connection was made.
+    var needsReconnection: Bool {
+        guard source != .app, wish == nil, tunnel.running, let run = tunnel.run, run.source == source else { return false }
+        return SplitEffect(lists.rules(run.way), run.way, run.source).key != run.effect.key
     }
 
     func status(_ rule: ExternalSavedRule) -> RuleRowStatus {
-        guard !managed else { return .managed(rule, mode, connected: tunnel.phase == .connected, site: tunnel.sites[rule.target]) }
+        guard source == .app else {
+            let run = shownIsOn && tunnel.running ? tunnel.run?.effect : nil
+            return .managed(rule, way, source, run: run, connected: tunnel.phase == .connected && !tunnel.unanswered, site: tunnel.sites[rule.target])
+        }
         var live = RuleRowStatus.Live(state: power.state)
         if rule.kind == .application {
             let rows = split.components[rule.id] ?? []
@@ -200,54 +310,97 @@ final class SplitProduct: ObservableObject {
         return .external(rule, live)
     }
 
+    // MARK: What the screens say
+
+    var summary: SplitSummary {
+        if removal.locked { return .removal(finished: removal.phase == .finished) }
+        if power.state == .recovery { return .recovery }
+        let other = current.flatMap { $0.source == source ? nil : $0.source }
+        if let wish, other == nil { return resuming ? .resuming(managed: wish.source != .app) : .changing(wish.way) }
+        if needsFile { return .file(source, other: other) }
+        if let other { return .other(other, source) }
+        let count = SplitEffect(lists.rules(current?.way ?? way), current?.way ?? way, source).rules.count
+        guard source != .app else { return .external(power.state, effect) }
+        return .managed(tunnel.phase, tunnel.run?.way ?? way, tunnel.run?.effect.rules.count ?? count,
+                        answered: tunnel.answered, unanswered: tunnel.unanswered)
+    }
+
     struct Notice: Equatable {
-        enum Action { case permissions, advanced, file, account }
+        enum Action { case permissions, advanced, file, account, reconnect, lists, connections }
         let text: String
         var warning = true
         var action: Action?
+        /// The others describe something that is still so.
+        var closes = true
     }
     /// The one thing that needs to be read first.
     var notice: Notice? {
-        if let failure = list.failure { return .init(text: failure) }
-        if !managed, let problem = power.problem {
+        if let failure = lists.failure { return .init(text: failure, action: .lists, closes: lists.lists != nil) }
+        if let hint { return hint }
+        if power.state == .recovery {
+            return (sites.phase == .recovery ? sites.feedback : split.feedback).map { .init(text: $0, closes: false) }
+        }
+        if source == .app, let problem = power.problem {
             let action: Notice.Action? = switch problem.remedy { case .permissions: .permissions; case .advanced: .advanced; case nil: nil }
             return .init(text: problem.text, action: action)
         }
-        if managed, let feedback = tunnel.feedback {
-            return .init(text: feedback, warning: tunnel.failed, action: tunnel.needs.map { $0 == .file ? .file : .account })
+        if source != .app {
+            // Of the last try, whichever of the two it was.
+            if tunnel.run.map({ $0.source == source }) ?? true, let feedback = tunnel.feedback {
+                return .init(text: feedback, warning: tunnel.failed, action: tunnel.needs.map { $0 == .file ? .file : .account })
+            }
+            if let failure = connections.failure { return .init(text: failure, action: .connections, closes: false) }
+            if needsReconnection {
+                return .init(text: "清单有改动，重新连接后生效。", warning: false, action: .reconnect, closes: false)
+            }
+            if way == .except, !needsFile, !effect.left.isEmpty {
+                return .init(text: "用 \(source.name) 时，全局 VPN 还不能单独排除应用，打开的 \(effect.left.count) 个应用仍走 VPN。网站和 IP 可以排除。",
+                             warning: false, closes: false)
+            }
+            if way == .only, effect.applications, effect.targets { return .init(text: RuleInputError.mixed.message, closes: false) }
         }
-        if power.state == .recovery, let feedback = sites.phase == .recovery ? sites.feedback : split.feedback { return .init(text: feedback) }
-        if managed || offersConnections, let notice = connections.notice { return .init(text: notice, warning: connections.warning) }
-        if sites.phase == .running, sites.choice.omitted > 0 {
-            return .init(text: "网站的地址太多，有 \(sites.choice.omitted) 个没有加入，访问到它们时仍走 VPN。")
+        if source == .app, sites.phase == .running, sites.choice.omitted > 0 {
+            return .init(text: "网站的地址太多，有 \(sites.choice.omitted) 个没有加入，访问到它们时仍走 VPN。", closes: false)
         }
-        return nil
+        return works ? nil : .init(text: "这是开发预览，没有系统权限。可以看界面、改清单，不能打开。", warning: false, closes: false)
     }
     func dismissNotice() {
-        list.forgetFailure()
-        power.dismiss(); tunnel.dismiss(); connections.dismissNotice()
+        hint = nil
+        lists.dismiss(); power.dismiss(); tunnel.dismiss()
     }
-
-    /// First use: nothing saved, nothing chosen.
-    var isNew: Bool { external.editor.loaded && external.editor.workspace.profiles.isEmpty && !connections.managed && !active }
+    /// Something waits for the user, who may not see a window.
+    var needsUser: Bool {
+        summary.tone == .attention || power.problem != nil || power.state == .asking || tunnel.failed || tunnel.phase == .authorizing
+    }
 
     /// `go` follows when the app has to clean up first. At the end of the user's session it does
     /// not ask, and does not hold up the logout; what was on can go on after the next login.
     func mayQuit(endsSession: Bool = false, ask: () -> Bool, go: @escaping () -> Void) -> NSApplication.TerminateReply {
         let later = endsSession ? NSApplication.TerminateReply.terminateLater : .terminateCancel
         if quitting { return power.state == .closing ? later : .terminateNow }
-        guard list.confirmDiscard() else { return .terminateCancel }
-        let on = power.state != .off && power.state != .recovery || tunnel.locked || resuming != nil
+        let on = current != nil || power.state == .closing || tunnel.locked
         guard !on || endsSession || ask() else { return .terminateCancel }
-        quitting = true
-        if endsSession { login.remember(power.isOn || tunnel.locked && tunnel.phase != .stopping || resuming != nil ? way : nil) }
-        resuming?.cancel()
-        guard power.turnOff(then: go) || tunnel.stop(beforeQuitting: go) else { return .terminateNow }
+        if lists.busy, lists.lists != nil, !endsSession {
+            // The last change is on its way to the disk.
+            Task {
+                while lists.busy { try? await Task.sleep(for: .milliseconds(20)) }
+                if !leave(go: go) { go() }
+            }
+            return later
+        }
+        if endsSession { login.remember(name) }
+        guard leave(go: go) else { return .terminateNow }
         if endsSession {
             // What is not cleaned up by then is found at the next start.
             Task { try? await Task.sleep(for: pace.leaving); go() }
         }
         return later
+    }
+    /// True when it takes a moment, and `go` follows.
+    private func leave(go: @escaping () -> Void) -> Bool {
+        quitting = true
+        job?.cancel()
+        return power.turnOff(then: go) || tunnel.stop(beforeQuitting: go)
     }
 }
 #endif

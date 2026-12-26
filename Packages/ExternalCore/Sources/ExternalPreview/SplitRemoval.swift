@@ -15,9 +15,18 @@ struct SplitData {
     /// The preferences of this app inside `defaults`.
     var domain: String
 
+    /// A folder for the lists or the open part of the connections. A build that cannot change
+    /// anything has its own: a look at it must not move or change what the installed app saved.
+    static func folder(_ name: String, product: Bool = ApplicationSplit.available) -> URL? {
+        guard getuid() != 0, geteuid() == getuid() else { return nil }
+        return FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
+            .appendingPathComponent(prefix + (product ? "" : "Preview.") + name, isDirectory: true)
+    }
+    static func lists(product: Bool = ApplicationSplit.available) -> URL? { folder("ExternalProfiles", product: product) }
+    static func drafts(product: Bool = ApplicationSplit.available) -> URL? { folder("ConnectionDrafts", product: product) }
+
     static func current() -> Self? {
-        guard let id = Bundle.main.bundleIdentifier, let lists = try? ExternalProfileStore.applicationStore().directory,
-              let drafts = ConnectionDrafts().directory else { return nil }
+        guard let id = Bundle.main.bundleIdentifier, let lists = lists(), let drafts = drafts() else { return nil }
         let base = lists.deletingLastPathComponent()
         return .init(folders: [lists, drafts] + ManagedAppFolder.names(id).map { base.appendingPathComponent($0, isDirectory: true) },
                      defaults: .standard, domain: id)
@@ -112,7 +121,7 @@ final class SplitRemoval: ObservableObject {
 extension SplitRemoval {
     /// The parts of the product. `patience` is counted in tenths of a second.
     convenience init(split: ApplicationSplit, sites: SiteSplit, power: SplitSwitch, tunnel: ManagedConnection,
-                     connections: ConnectionSelection, login: LoginStart, data: SplitData?, patience: Int = 900) {
+                     connections: ConnectionLibrary, login: LoginStart, data: SplitData?, patience: Int = 900) {
         self.init { step in
             switch step {
             case .session:
@@ -158,7 +167,7 @@ struct SplitRemovalSheet: View {
         VStack(alignment: .leading, spacing: 16) {
             SplitHeading(symbol: "trash", title: title)
             if removal.phase == .idle {
-                Text("会先关闭 VPN Splitter 的分流和连接，再从这台 Mac 移除下面这些。原来的 VPN 应用和它的设置不受影响。")
+                Text("会先关闭分流和 VPN 连接，再从这台 Mac 移除下面这些。原来的 VPN 应用和它的设置不受影响。")
                     .foregroundStyle(SplitStyle.muted).lineSpacing(3).fixedSize(horizontal: false, vertical: true)
             }
             SplitPanel {

@@ -8,55 +8,22 @@ import ProviderConfiguration
 import XCTest
 @testable import ExternalPreview
 
-final class ConsumerExperienceTests: XCTestCase {
+final class SplitPreferencesTests: XCTestCase {
     private func app(_ id: String) -> ExternalInstalledApplication {
         .init(displayName: "同名应用", signingIdentifier: "org.example." + id,
               bundleIdentifier: "org.example.bundle." + id, location: URL(fileURLWithPath: "/synthetic/" + id))
     }
 
-    func testMultipleSelectionUsesIdentityAndNeverEnablesApps() throws {
+    func testMultipleSelectionUsesIdentityAndNotNames() {
         let a = app("a"), b = app("b"), c = app("c")
         var selection = ApplicationChoices(saved: [c.id], single: false)
-        selection.toggle(a)
-        selection.toggle(c)
-        selection.toggle(b)
+        for app in [a, c, b] { selection.toggle(app) }
         XCTAssertEqual(selection.values, [a, b])
-        let rules = try ApplicationChoices.additions(selection.values, existing: [])
-        XCTAssertEqual(rules.compactMap(\.applicationIdentifier), [a.id, b.id])
-        XCTAssertTrue(rules.allSatisfy { !$0.enabled && $0.kind == .application })
-        try SplitRuleMode.wireGuard.validate(rules)
-        let profile = ExternalSavedProfile(name: "测试", rules: rules)
-        XCTAssertEqual(try profile.routeExecutionRulesText(), "")
-        XCTAssertThrowsError(try profile.wireGuardReviewTargets())
-        XCTAssertFalse(String(decoding: try JSONEncoder().encode(profile), as: UTF8.self).contains("synthetic"))
         selection.toggle(a)
         XCTAssertEqual(selection.values, [b])
-    }
-
-    func testRebindingIsSingleAndDuplicatesOrCapacityRejectWholeBatch() throws {
-        let a = app("a"), b = app("b")
-        var selection = ApplicationChoices(saved: [], single: true)
-        selection.toggle(a)
-        selection.toggle(b)
-        XCTAssertEqual(selection.values, [b])
-        let existing = try ApplicationChoices.additions([b], existing: [])
-        XCTAssertThrowsError(try ApplicationChoices.additions([a, b], existing: existing))
-        XCTAssertThrowsError(try ApplicationChoices.additions([a, a], existing: []))
-        XCTAssertThrowsError(try ApplicationChoices.additions([], existing: existing))
-        let full = (0..<63).map { ExternalSavedRule(target: "192.0.2.\($0)/32") }
-        XCTAssertThrowsError(try ApplicationChoices.additions([a, b], existing: full))
-        XCTAssertEqual(try ApplicationChoices.additions([a], existing: full).count, 1)
-    }
-
-    func testRecoveryAndRunningTakePrecedenceOverSetup() {
-        for saved in [false, true] {
-            for matched in [false, true] {
-                XCTAssertEqual(TunnelPanelStage.resolve(submitted: true, recovery: true, loaded: saved, matches: matched), .running)
-                XCTAssertEqual(TunnelPanelStage.resolve(submitted: false, recovery: true, loaded: saved, matches: matched), .recovery)
-                XCTAssertEqual(TunnelPanelStage.resolve(submitted: false, recovery: false, loaded: saved, matches: matched),
-                               saved ? (matched ? .ready : .file) : .inspect)
-            }
-        }
+        var one = ApplicationChoices(saved: [], single: true)
+        one.toggle(a); one.toggle(b)
+        XCTAssertEqual(one.values, [b])
     }
 
     func testImportAdmissionMatchesRangeReviewWithoutSavingCredentials() throws {
@@ -85,7 +52,7 @@ final class ConsumerExperienceTests: XCTestCase {
         let suite = UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
-        let prefs = ConsumerPreferences(store: defaults)
+        let prefs = SplitPreferences(store: defaults)
         var changes = 0
         let observer = prefs.objectWillChange.sink { changes += 1 }
         defer { observer.cancel() }
@@ -97,34 +64,29 @@ final class ConsumerExperienceTests: XCTestCase {
         prefs.menuBar = false
         prefs.menuBar = false
         XCTAssertEqual(changes, 1)
-        XCTAssertFalse(ConsumerPreferences(store: defaults).menuBar)
+        XCTAssertFalse(SplitPreferences(store: defaults).menuBar)
         prefs.menuBar = true
         prefs.menuBar = true
         XCTAssertEqual(changes, 2)
-        XCTAssertTrue(ConsumerPreferences(store: defaults).menuBar)
+        XCTAssertTrue(SplitPreferences(store: defaults).menuBar)
     }
 
     @MainActor
-    func testAppearanceWelcomeAndMenuSurviveReopenWithoutRuntimeAuthorization() async throws {
+    func testAppearanceAndMenuSurviveReopen() async throws {
         let suite = UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
-        let prefs = ConsumerPreferences(store: defaults)
-        XCTAssertFalse(prefs.welcomed)
+        let prefs = SplitPreferences(store: defaults)
         XCTAssertTrue(prefs.menuBar)
         XCTAssertTrue(prefs.remind)
         XCTAssertEqual(prefs.appearance, .system)
-        prefs.welcomed = true
         prefs.menuBar = false
         prefs.remind = false
         prefs.appearance = .dark
-        let reopened = ConsumerPreferences(store: defaults)
-        XCTAssertTrue(reopened.welcomed)
+        let reopened = SplitPreferences(store: defaults)
         XCTAssertFalse(reopened.menuBar)
         XCTAssertFalse(reopened.remind)
         XCTAssertEqual(reopened.appearance, .dark)
-        XCTAssertNil(defaults.object(forKey: UnifiedTunnel.key))
-        XCTAssertNil(defaults.object(forKey: "selectedWireGuardDraftID"))
     }
 
     func testLicensesAreReadWholeOrNotAtAll() throws {

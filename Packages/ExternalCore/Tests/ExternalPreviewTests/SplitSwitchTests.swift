@@ -12,7 +12,7 @@ import PolicyCore
     lazy var split = base.make()
     let names = FakeResolver()
     lazy var sites = SiteSplit(routes: base.routes, changes: nil, pace: .milliseconds(5), clock: { 0 }, resolve: { [names] in try names.answer($0) })
-    var list: ExternalProfileWorkspace
+    var list: SavedSplitList
     var watched: (@MainActor () -> Void)?
     var pace = SplitSwitch.Pace(retries: [.milliseconds(20), .milliseconds(20)], proven: .seconds(60), settle: .milliseconds(1),
                                 look: .seconds(60), approval: .milliseconds(5), approvalLimit: .milliseconds(200))
@@ -20,7 +20,7 @@ import PolicyCore
                                  watch: { [unowned self] in watched = $0 })
     static let site = ExternalSavedRule(target: "9.9.9.9/32")
 
-    init(_ rules: [ExternalSavedRule] = [ApplicationFixture.rule, site]) { list = ApplicationFixture.workspace(rules) }
+    init(_ rules: [ExternalSavedRule] = [ApplicationFixture.rule, site]) { list = ApplicationFixture.saved(rules) }
 
     func wait(_ state: SplitSwitch.State, _ line: UInt = #line) async throws {
         for _ in 0..<600 where power.state != state { try await Task.sleep(for: .milliseconds(5)) }
@@ -84,7 +84,7 @@ final class SplitSwitchTests: XCTestCase {
         try await desk.on()
         // The applications go on while websites change, also under another revision.
         func change(_ rules: [ExternalSavedRule]) {
-            desk.list.revision = UUID(); desk.list.profiles[0].rules = rules; desk.power.listSaved()
+            desk.list = .init(way: .except, revision: UUID(), list: .init(id: desk.list.list.id, rules: rules)); desk.power.listSaved()
         }
         change([ApplicationFixture.rule, Desk.site, .init(target: "8.8.4.4/32")])
         for _ in 0..<400 where desk.sites.selection?.rules.count != 2 || desk.power.state != .on { try await Task.sleep(for: .milliseconds(5)) }
@@ -108,7 +108,7 @@ final class SplitSwitchTests: XCTestCase {
         var asked = 0
         desk.base.port.onActivate = { asked += 1 }
         try await desk.on(); XCTAssertEqual(asked, 0)
-        desk.list.revision = UUID(); desk.list.profiles[0].rules.append(ApplicationFixture.rule); desk.power.listSaved()
+        desk.list = ApplicationFixture.saved(desk.list.list.rules + [ApplicationFixture.rule]); desk.power.listSaved()
         for _ in 0..<600 where desk.split.phase != .running || desk.power.state != .on { try await Task.sleep(for: .milliseconds(5)) }
         XCTAssertEqual(asked, 1); XCTAssertEqual(desk.split.phase, .running); XCTAssertEqual(desk.sites.phase, .running)
         XCTAssertNil(desk.power.problem)

@@ -30,8 +30,28 @@ final class SplitSignal {
     }
 }
 
-/// The one switch for everything that should not use an existing VPN: applications,
-/// websites and addresses of one saved list (ADR-EX-UI-02).
+/// Both parts of a session next to an existing VPN: selected applications, and websites with addresses.
+@MainActor
+struct SplitParts {
+    let apps: ApplicationSplit
+    let sites: SiteSplit
+
+    var locked: Bool { apps.locked || sites.locked }
+    var canStop: Bool { apps.canStop || sites.canStop }
+    var stopping: Bool { apps.phase == .stopping || sites.phase == .stopping }
+    var recovery: Bool { apps.phase == .recovery || sites.phase == .recovery }
+    func stop() {
+        if apps.canStop { apps.stop() }
+        if sites.canStop { sites.stop() }
+    }
+    func recover() {
+        if sites.phase == .recovery { sites.recover() }
+        if apps.phase == .recovery || !sites.locked { apps.recover() }
+    }
+}
+
+/// Everything that should not use an existing VPN: applications, websites and addresses of
+/// the list "不走 VPN" (ADR-EX-UI-02).
 ///
 /// Turning it on is the user's consent for that list. While it stays on, sleep, another
 /// network or a reconnected VPN only pause it: each new start repeats every check of the
@@ -69,7 +89,7 @@ final class SplitSwitch: ObservableObject {
 
     let split: ApplicationSplit
     let sites: SiteSplit
-    private let workspace: @MainActor () async throws -> ExternalProfileWorkspace
+    private let workspace: @MainActor () async throws -> SavedSplitList
     private let watch: (_ changed: (@MainActor () -> Void)?) -> Void
     private let pace: Pace
     private let signal = SplitSignal()
@@ -87,10 +107,10 @@ final class SplitSwitch: ObservableObject {
     private var job: Task<Void, Never>?
     private var whenOff: (() -> Void)?
 
-    /// `workspace` is the saved list as it is on disk. `watch` reports network changes
+    /// `workspace` is the list as it is on disk. `watch` reports network changes
     /// until it is called with nil.
     init(split: ApplicationSplit, sites: SiteSplit, pace: Pace = .init(),
-         workspace: @escaping @MainActor () async throws -> ExternalProfileWorkspace,
+         workspace: @escaping @MainActor () async throws -> SavedSplitList,
          watch: @escaping (_ changed: (@MainActor () -> Void)?) -> Void) {
         self.split = split; self.sites = sites; self.pace = pace
         self.workspace = workspace; self.watch = watch
@@ -98,10 +118,10 @@ final class SplitSwitch: ObservableObject {
         sites.onChange = { [weak self] in self?.partChanged() }
     }
 
-    convenience init(split: ApplicationSplit, sites: SiteSplit, profiles: ExternalProfilesModel) {
+    convenience init(split: ApplicationSplit, sites: SiteSplit, lists: SplitListModel) {
         let events = ExternalNetworkEvents()
         var observers: Set<AnyCancellable> = []
-        self.init(split: split, sites: sites, workspace: { try await profiles.confirmedWorkspace() }, watch: { changed in
+        self.init(split: split, sites: sites, workspace: { try await lists.confirmed(.except) }, watch: { changed in
             observers.removeAll()
             guard let changed else { events.stop(); return }
             NotificationCenter.default.publisher(for: .splitNetworkChanged).sink { _ in
@@ -109,7 +129,7 @@ final class SplitSwitch: ObservableObject {
             }.store(in: &observers)
             events.subscribe()
         })
-        profiles.onSaved = { [weak self] in self?.listSaved() }
+        lists.onSaved = { [weak self] in self?.listSaved() }
         guard ApplicationSplit.available else { return }
         let system = NSWorkspace.shared.notificationCenter
         subscriptions = [
@@ -204,7 +224,7 @@ final class SplitSwitch: ObservableObject {
                 continue
             }
             edited = false; renewed = false
-            let list: ExternalProfileWorkspace
+            let list: SavedSplitList
             do { list = try await saved() } catch { return end(.init(text: "清单没有保存成功，请检查后重新开启。")) }
             let apps = !Self.half(list, apps: true).isEmpty, targets = !Self.half(list, apps: false).isEmpty
             guard apps || targets else { return end(.init(text: "清单里没有打开的项目，已关闭。")) }
@@ -251,7 +271,7 @@ final class SplitSwitch: ObservableObject {
     }
 
     /// A save that is under way ends soon.
-    private func saved() async throws -> ExternalProfileWorkspace {
+    private func saved() async throws -> SavedSplitList {
         for _ in 0..<30 {
             if let list = try? await workspace() { return list }
             try await Task.sleep(for: .milliseconds(100))
@@ -282,7 +302,7 @@ final class SplitSwitch: ObservableObject {
     }
 
     /// Nil when the system allows what the list needs. Asks for it only on the first start.
-    private func permit(_ list: ExternalProfileWorkspace, apps: Bool) async -> Problem? {
+    private func permit(_ list: SavedSplitList, apps: Bool) async -> Problem? {
         func allowed() -> Bool { apps ? split.authorized : split.serviceAllowed }
         while split.checkingExtension { try? await Task.sleep(for: .milliseconds(50)) } // The window asks too.
         await split.refreshExtensionStatus()
@@ -310,7 +330,7 @@ final class SplitSwitch: ObservableObject {
     }
 
     /// `patient` after a run that worked: a name that has no answer now had one before.
-    private func hold(_ list: ExternalProfileWorkspace, apps: Bool, targets: Bool, patient: Bool) async -> Outcome {
+    private func hold(_ list: SavedSplitList, apps: Bool, targets: Bool, patient: Bool) async -> Outcome {
         while split.checkingExtension || split.changingService { try? await Task.sleep(for: .milliseconds(50)) }
         problem = nil
         var list = list, apps = apps, targets = targets
@@ -370,12 +390,11 @@ final class SplitSwitch: ObservableObject {
     }
 
     private enum Half { case none, apps, sites }
-    private static func half(_ list: ExternalProfileWorkspace, apps: Bool) -> [ExternalSavedRule] {
-        list.selected?.enabledRules.filter { ($0.kind == .application) == apps } ?? []
+    private static func half(_ list: SavedSplitList, apps: Bool) -> [ExternalSavedRule] {
+        list.enabledRules.filter { ($0.kind == .application) == apps }
     }
     /// Nil when both halves have to start again.
-    private static func changed(from old: ExternalProfileWorkspace, to new: ExternalProfileWorkspace, renewed: Bool) -> Half? {
-        guard old.selectedID == new.selectedID else { return nil }
+    private static func changed(from old: SavedSplitList, to new: SavedSplitList, renewed: Bool) -> Half? {
         let apps = renewed || half(old, apps: true) != half(new, apps: true)
         switch (apps, half(old, apps: false) != half(new, apps: false)) {
         case (false, false): return Half.none
@@ -387,7 +406,7 @@ final class SplitSwitch: ObservableObject {
     /// The saved list as a half checks it while it runs. Another revision with the same
     /// entries for that half is the list it was started with.
     private func following<Selection, Rules: Equatable>(_ first: Selection?, _ rules: KeyPath<Selection, Rules>,
-            _ read: @escaping (ExternalProfileWorkspace) throws -> Selection) -> @MainActor () async throws -> Selection {
+            _ read: @escaping (SavedSplitList) throws -> Selection) -> @MainActor () async throws -> Selection {
         { [weak self] in
             guard let self else { throw CancellationError() }
             let now = try await read(saved())

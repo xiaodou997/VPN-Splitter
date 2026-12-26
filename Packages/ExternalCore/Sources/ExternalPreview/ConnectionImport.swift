@@ -54,13 +54,12 @@ struct ConnectionImport: Identifiable, Sendable {
         }
     }
 
-    /// The ways this connection can be used. Some files give access to a few addresses only.
-    var modes: [SplitRuleMode] {
-        let metadata: ManagedConnectionMetadata? = switch content {
-        case .wireGuard(let value, _): .wireGuard(value)
-        case .openVPN(_, _, let document): document.profile.map { .openVPN($0.metadata) }
+    /// Some files give access to a few addresses only.
+    var takesEverything: Bool {
+        switch content {
+        case .wireGuard(let value, _): ManagedConnectionMetadata.wireGuard(value).takesEverything
+        case .openVPN(_, _, let document): document.profile.map { ManagedConnectionMetadata.openVPN($0.metadata).takesEverything } ?? true
         }
-        return metadata?.modes ?? [.wireGuard]
     }
 
     /// What this app does differently from the file, in the words of the user.
@@ -68,7 +67,7 @@ struct ConnectionImport: Identifiable, Sendable {
         switch content {
         case .wireGuard(let metadata, _):
             guard let part = try? ManagedConfigurationPart(metadata) else { return [] }
-            return (part.ignoresDNS ? ["只让选中的网站和 IP 走 VPN 时，文件里的 DNS 只用来查这些网站的地址。"] : []) +
+            return (part.ignoresDNS ? ["局部 VPN 只选网站和 IP 时，文件里的 DNS 只用来查这些网站的地址。"] : []) +
                 (part.ignoresIPv6 ? ["文件里的 MTU 小于 1280，IPv6 不能走 VPN。网站支持 IPv6 时，可能会直接连接。"] : []) +
                 (part.ignoresPeers ? ["已跳过只提供 IPv6 地址的服务器。"] : [])
         case .openVPN(_, _, let document):
@@ -89,27 +88,14 @@ struct ConnectionImport: Identifiable, Sendable {
     }
 }
 
-extension ManagedConnectionMetadata {
-    var modes: [SplitRuleMode] {
-        let every: [SplitRuleMode] = [.wireGuardApplications, .wireGuardBypass, .wireGuard]
-        return every.filter { $0 == .wireGuard || (try? review(targets: "", scope: $0.scope)) != nil }
-    }
-}
-
 /// From a file to a saved connection, in one sheet: choose, add what is missing, name it.
 struct ConnectionImportSheet: View {
-    @ObservedObject var connections: ConnectionSelection
-    let locked: Bool
+    let product: SplitProduct
     /// A file that was dropped on the window.
     var dropped: URL?
-    /// What the user chose before there was a connection that can do it.
-    var wanted: SplitRuleMode?
-    var takesOpenVPN = ManagedConnection.takesOpenVPN
-    let added: () -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var item: ConnectionImport?
     @State private var name = ""
-    @State private var mode = SplitRuleMode.wireGuardApplications
     @State private var account = ConnectionAccount()
     @State private var busy = false
     @State private var error: String?
@@ -118,9 +104,6 @@ struct ConnectionImportSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             SplitHeading(symbol: "plus.circle", title: "添加 VPN 连接")
-            if let wanted, item == nil {
-                SplitNotice(text: "「\(wanted.choice)」需要由 VPN Splitter 来连接，请先添加配置文件。连接时不能同时开着原来的 VPN 应用。")
-            }
             if let item {
                 if item.missing.isEmpty { details(item) } else { files(item) }
             } else { chooser }
@@ -132,14 +115,11 @@ struct ConnectionImportSheet: View {
                 Button("取消") { dismiss() }.keyboardShortcut(.cancelAction).disabled(busy)
                 if let item, item.missing.isEmpty {
                     Button("保存连接") { save(item) }.buttonStyle(SplitPrimaryStyle()).keyboardShortcut(.defaultAction)
-                        .disabled(busy || locked || title.isEmpty || title.count > 120 || !account.complete(item.openVPN?.profile?.metadata))
+                        .disabled(busy || title.isEmpty || title.count > 120 || !account.complete(item.openVPN?.profile?.metadata))
                 }
             }
         }.padding(24).frame(width: 480)
-            .task {
-                if let wanted, item == nil { mode = wanted }
-                if let dropped, item == nil { read(dropped) }
-            }
+            .task { if let dropped, item == nil { read(dropped) } }
     }
     private var title: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
 
@@ -147,14 +127,14 @@ struct ConnectionImportSheet: View {
         VStack(spacing: 12) {
             SplitIcon(symbol: "arrow.down.doc", size: 52)
             Text("把配置文件拖到这里").font(.headline)
-            Text(takesOpenVPN ? "支持 OpenVPN（.ovpn）和 WireGuard（.conf）" : "支持 WireGuard（.conf）").foregroundStyle(SplitStyle.muted)
-            Button("选择文件…") { choose() }.buttonStyle(SplitPrimaryStyle()).disabled(busy || locked)
+            Text(product.sources.contains(.openVPN) ? "支持 OpenVPN（.ovpn）和 WireGuard（.conf）" : "支持 WireGuard（.conf）").foregroundStyle(SplitStyle.muted)
+            Button("选择文件…") { choose() }.buttonStyle(SplitPrimaryStyle()).disabled(busy)
             Text("文件由公司或 VPN 服务商提供。").font(.callout).foregroundStyle(SplitStyle.muted)
         }.padding(26).frame(maxWidth: .infinity)
             .background(target ? SplitStyle.tint.opacity(0.10) : SplitStyle.wash, in: .rect(cornerRadius: 16))
             .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(target ? SplitStyle.tint : SplitStyle.separator, style: .init(lineWidth: 1.5, dash: [6, 5])))
             .dropDestination(for: URL.self) { urls, _ in
-                guard let url = urls.first, !busy, !locked else { return false }
+                guard let url = urls.first, !busy else { return false }
                 read(url)
                 return true
             } isTargeted: { target = $0 }
@@ -183,15 +163,7 @@ struct ConnectionImportSheet: View {
         } else {
             Text("密钥保存在这台 Mac 的钥匙串里。").font(.callout).foregroundStyle(SplitStyle.muted)
         }
-        if item.modes.count > 1 {
-            VStack(alignment: .leading, spacing: 6) {
-                Text("哪些流量走 VPN").fontWeight(.medium)
-                Picker("哪些流量走 VPN", selection: $mode) {
-                    ForEach(item.modes, id: \.self) { Text($0.choice).tag($0) }
-                }.pickerStyle(.radioGroup).labelsHidden()
-                Text("以后可以随时更换。").font(.callout).foregroundStyle(SplitStyle.muted)
-            }
-        }
+        if !item.takesEverything { SplitNotice(text: "这份配置只允许一部分地址走 VPN，只能用「局部 VPN」。") }
         if !item.notes.isEmpty { SplitNotice(text: item.notes.joined(separator: "\n")) }
     }
 
@@ -220,13 +192,12 @@ struct ConnectionImportSheet: View {
             defer { busy = false }
             do {
                 let new = try await load()
-                guard new.kind == .wireGuard || takesOpenVPN else {
-                    self.error = "这个版本不能连接 OpenVPN。请换用完整的安装包。"
+                guard product.sources.contains(.init(new.kind)) else {
+                    self.error = "这个版本不能连接 \(new.kind.name)。请换用完整的安装包。"
                     return
                 }
                 if item?.name != new.name { name = new.name }
                 item = new
-                if !new.modes.contains(mode) { mode = .wireGuard }
                 if let document = new.openVPN {
                     if account.username.isEmpty { account.username = document.username ?? "" }
                     if account.password.isEmpty { account.password = document.password ?? "" }
@@ -240,8 +211,9 @@ struct ConnectionImportSheet: View {
             defer { busy = false }
             do {
                 let (draft, file) = try item.connection(named: title, username: account.username, password: account.password, keyPassword: account.keyPassword)
-                _ = try await connections.add(draft, file: file, mode: mode)
-                added()
+                try await product.connections.add(draft, file: file)
+                product.look(at: .init(item.kind))
+                if !item.takesEverything { product.show(.only) }
                 dismiss()
             } catch { self.error = ConnectionImport.message(error) }
         }
@@ -295,7 +267,7 @@ struct ConnectionAccountFields: View {
 
 /// Changes the account of a saved OpenVPN connection.
 struct ConnectionAccountSheet: View {
-    @ObservedObject var connections: ConnectionSelection
+    @ObservedObject var connections: ConnectionLibrary
     let draft: ProfileDraft
     /// Set after a refused password: saving goes on with the connection.
     let connect: (() -> Void)?
@@ -344,68 +316,59 @@ struct ConnectionAccountSheet: View {
 
 /// All saved connections, for renaming none and removing some.
 struct ConnectionManager: View {
-    @ObservedObject var connections: ConnectionSelection
-    let locked: Bool
+    @ObservedObject var product: SplitProduct
     @Environment(\.dismiss) private var dismiss
-    @State private var saved: [ProfileDraft] = []
-    @State private var rules = 0
     @State private var removal: ProfileDraft?
     @State private var editing: ProfileDraft?
-    @State private var busy = false
     @State private var error: String?
+    private var connections: ConnectionLibrary { product.connections }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             SplitHeading(symbol: "shield", title: "管理 VPN 连接")
-            if locked { SplitNotice(text: "关闭后才能更改连接。") }
             ScrollView {
                 SplitPanel {
-                    ForEach(saved) { draft in
-                        if draft.id != saved.first?.id { Divider().padding(.leading, 62) }
+                    ForEach(connections.saved) { draft in
+                        if draft.id != connections.saved.first?.id { Divider().padding(.leading, 62) }
                         row(draft)
                     }
+                    if connections.saved.isEmpty { Text("还没有保存的连接。").foregroundStyle(SplitStyle.muted).padding(20) }
                 }.padding(1)
-            }.frame(height: min(CGFloat(max(saved.count, 1)) * 62 + 4, 260))
+            }.frame(height: min(CGFloat(max(connections.saved.count, 1)) * 62 + 4, 260))
             if let error { SplitNotice(text: error, warning: true) }
             HStack { Spacer(); Button("完成") { dismiss() }.keyboardShortcut(.defaultAction) }
-        }.padding(24).frame(width: 500).task { await load() }
+        }.padding(24).frame(width: 500)
             .sheet(item: $editing) { ConnectionAccountSheet(connections: connections, draft: $0, connect: nil) }
             .alert("移除「\(removal?.name ?? "")」？", isPresented: Binding(get: { removal != nil }, set: { if !$0 { removal = nil } }), presenting: removal) { draft in
                 Button("取消", role: .cancel) {}
                 Button("移除", role: .destructive) { remove(draft) }
             } message: { draft in
-                Text((rules > 0 ? "它的清单里有 \(rules) 项，会一起删除。" : "") + (draft.openVPN == nil ? "" : "保存的账号和密码会一起删除。") + "原来的配置文件不受影响。")
+                Text((draft.openVPN == nil ? "保存的密钥会一起删除。" : "保存的账号和密码会一起删除。") + "清单和原来的配置文件不受影响。")
             }
     }
     private func row(_ draft: ProfileDraft) -> some View {
-        HStack(spacing: 12) {
+        let used = product.tunnel.locked && product.tunnel.run?.draft.id == draft.id
+        return HStack(spacing: 12) {
             SplitIcon(symbol: "shield", size: 34)
             VStack(alignment: .leading, spacing: 3) {
                 Text(draft.name).fontWeight(.medium).lineLimit(1).truncationMode(.middle)
                 Text(detail(draft)).font(.system(size: 12.5)).foregroundStyle(SplitStyle.muted).lineLimit(1).truncationMode(.middle)
             }
             Spacer(minLength: 8)
-            if draft.openVPN.map({ $0.needsAccount || $0.lockedKey }) == true { Button("账号密码…") { editing = draft } }
-            Button("移除…") {
-                Task {
-                    do { rules = try await connections.ruleCount(draft.id); removal = draft }
-                    catch { self.error = "暂时读不到它的清单。请重试。" }
-                }
+            if used { Text("正在使用").foregroundStyle(SplitStyle.mint) } else {
+                if draft.openVPN.map({ $0.needsAccount || $0.lockedKey }) == true { Button("账号密码…") { editing = draft } }
+                Button("移除…") { removal = draft }
             }
-        }.padding(.horizontal, 15).frame(minHeight: 58).disabled(locked || busy)
+        }.padding(.horizontal, 15).frame(minHeight: 58).disabled(connections.busy)
     }
     private func detail(_ draft: ProfileDraft) -> String {
         let server = draft.openVPN?.servers.first?.host ?? draft.wireGuard?.peers.first?.endpoint?.host
         return [draft.openVPN == nil ? "WireGuard" : "OpenVPN", server].compactMap(\.self).joined(separator: " · ")
     }
-    private func load() async {
-        do { saved = try await connections.drafts.update() } catch { self.error = "读不到保存的连接。请重新打开 VPN Splitter 再试。" }
-    }
     private func remove(_ draft: ProfileDraft) {
-        busy = true; error = nil
+        error = nil
         Task {
-            defer { busy = false }
-            do { saved = try await connections.remove(draft.id) } catch { self.error = "没有移除完。请再试一次。" }
+            do { try await connections.remove(draft.id) } catch { self.error = "没有移除完。请再试一次。" }
         }
     }
 }

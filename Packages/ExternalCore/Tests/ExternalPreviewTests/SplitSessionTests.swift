@@ -59,16 +59,16 @@ import PolicyCore
     }
 
     var environment: RouteEnvironment {
-        .init(capture: { [unowned self] in captures += 1; if absent { throw ApplicationSplitFailure.network }; return try observation() }, now: { 7.1 },
-              connect: { [unowned self] _ in FakeRoutePort(self) },
-              prepare: { [unowned self] in messages.append("prepare") },
-              audit: { [unowned self] in
+        .init(capture: { [self] in captures += 1; if absent { throw ApplicationSplitFailure.network }; return try observation() }, now: { 7.1 },
+              connect: { [self] _ in FakeRoutePort(self) },
+              prepare: { [self] in messages.append("prepare") },
+              audit: { [self] in
                   messages.append("audit")
                   if auditFails { throw RouteServiceError.cleanup }
                   end()
               },
-              markerAbsent: { [unowned self] in !marker },
-              needsScopedHosts: { [unowned self] _, _ in needsService }, silence: silence)
+              markerAbsent: { [self] in !marker },
+              needsScopedHosts: { [self] _, _ in needsService }, silence: silence)
     }
 
     fileprivate func open() throws {
@@ -247,9 +247,8 @@ final class RouteSessionTests: XCTestCase {
     lazy var sites = SiteSplit(routes: routes, changes: changes, pace: .milliseconds(5),
                                clock: { [unowned self] in time }, resolve: { [names] in try names.answer($0) })
 
-    static func workspace(_ rules: [ExternalSavedRule]) -> ExternalProfileWorkspace { ApplicationFixture.workspace(rules) }
     func start(_ rules: [ExternalSavedRule]) {
-        let document = Self.workspace(rules)
+        let document = ApplicationFixture.saved(rules)
         sites.start(document) { try SiteSelection(document) }
     }
     func wait(_ phase: SiteSplit.Phase) async throws {
@@ -263,8 +262,8 @@ final class RouteSessionTests: XCTestCase {
 }
 
 @MainActor private final class Saved {
-    var workspace: ExternalProfileWorkspace
-    init(_ workspace: ExternalProfileWorkspace) { self.workspace = workspace }
+    var list: SavedSplitList
+    init(_ list: SavedSplitList) { self.list = list }
 }
 
 final class FakeResolver: @unchecked Sendable {
@@ -304,7 +303,6 @@ final class SiteSplitTests: XCTestCase {
 
     @MainActor func testRulesThatCannotRunAreNamedBeforeAnythingOpens() async throws {
         for (rules, message) in [([], ExternalSites.Problem.none.message),
-                                 ([site, .init(kind: .domainKeyword, target: "word")], ExternalSites.Problem.unsupported("word").message),
                                  ([.init(target: "8.0.0.0/8")], ExternalSites.Problem.tooWide("8.0.0.0/8").message),
                                  ([site], ExternalSites.Problem.unanswered("a.example").message)] as [([ExternalSavedRule], String)] {
             let f = SiteFixture()
@@ -315,7 +313,7 @@ final class SiteSplitTests: XCTestCase {
             XCTAssertTrue(f.network.messages.isEmpty)
         }
         let f = SiteFixture()
-        f.start([.init(target: "192.168.50.77")]) // The user's own network is judged with an open session.
+        f.start([.init(target: "192.168.50.77/32")]) // The user's own network is judged with an open session.
         try await f.wait(.idle)
         XCTAssertEqual(f.sites.feedback, ExternalSites.Problem.refused("192.168.50.77", .protectedRange).message)
         XCTAssertFalse(f.network.marker)
@@ -361,11 +359,11 @@ final class SiteSplitTests: XCTestCase {
         XCTAssertEqual(f.sites.feedback, ApplicationSplitFailure.network.message)
         XCTAssertFalse(f.network.marker)
 
-        let g = SiteFixture(), document = SiteFixture.workspace([block]), edited = SiteFixture.workspace([block])
+        let g = SiteFixture(), document = ApplicationFixture.saved([block]), edited = ApplicationFixture.saved([block])
         let saved = Saved(document)
-        g.sites.start(document) { try SiteSelection(saved.workspace) }
+        g.sites.start(document) { try SiteSelection(saved.list) }
         try await g.wait(.running)
-        saved.workspace = edited
+        saved.list = edited
         g.changes.note()
         try await g.wait(.idle)
         XCTAssertEqual(g.sites.feedback, ApplicationSplitFailure.changed.message)
@@ -451,7 +449,7 @@ final class SiteSplitTests: XCTestCase {
             try await f.wait { f.network.hosts == [RouteSession.anchor, host] && app.port.granted == [[host]] }
             XCTAssertEqual(f.network.messages.filter { $0 == "open" }.count, 1)
             let parts = SplitParts(apps: split, sites: f.sites)
-            XCTAssertTrue(parts.running)
+            XCTAssertTrue(split.phase == .running && f.sites.phase == .running)
             if applicationsFirst {
                 split.stop()
                 try await app.wait(split, .idle)

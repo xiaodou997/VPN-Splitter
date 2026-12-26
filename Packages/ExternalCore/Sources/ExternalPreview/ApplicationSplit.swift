@@ -48,32 +48,28 @@ enum ApplicationSplitFailure: Error {
     }
 }
 
+/// The switched-on applications of one list, as they were saved.
 struct ApplicationSelection: Equatable, Sendable {
     let revision: UUID
-    let profile: UUID
+    /// Of the list. The chosen components are remembered under it.
+    let list: UUID
     let rules: [ExternalSavedRule]
-    let inspectionOnly: Bool
 
-    init(_ workspace: ExternalProfileWorkspace, inspectionOnly: Bool = false) throws {
-        guard let revision = workspace.revision,
-              let profile = try workspace.validated(persisted: true).selected else {
-            throw ApplicationSplitFailure.unsupported
-        }
-        // A control build can inspect its saved, disabled applications without
-        // toggling the user's rules. This selection cannot authorize a session.
+    init(_ saved: SavedSplitList) throws {
         // Websites and addresses are the other part of the session, see SiteSplit.
-        let selected = (inspectionOnly ? profile.rules : profile.enabledRules).filter { $0.kind == .application }
+        let selected = try saved.list.validated().enabledRules.filter { $0.kind == .application }
         guard !selected.isEmpty else { throw ApplicationSplitFailure.unsupported }
+        guard selected.count <= Self.maximumCount else { throw ApplicationSplitFailure.capacity }
         let ids = selected.compactMap(\.applicationIdentifier)
         guard Set(ids).count == selected.count,
               !ids.contains(where: { $0.lowercased().hasPrefix("io.github.xiaodou997.vpnsplitter") }) else {
             throw ApplicationSplitFailure.missing
         }
-        self.revision = revision
-        self.profile = profile.id
+        revision = saved.revision
+        list = saved.list.id
         rules = selected
-        self.inspectionOnly = inspectionOnly
     }
+    static let maximumCount = 64
 
     func inventory() async throws -> ApplicationReview {
         let apps = try await ExternalApplicationCatalog.shared.scan(verifying: Set(rules.compactMap(\.applicationIdentifier)))
@@ -362,10 +358,10 @@ final class ApplicationSplit: ObservableObject {
         extensionStatus = .enabled
     }
 
-    func activate(_ workspace: ExternalProfileWorkspace, consent: Bool) {
+    func activate(_ list: SavedSplitList, consent: Bool) {
         guard let port, consent, !changingService, !checkingExtension, phase == .idle, pending == nil else { return }
         let selection: ApplicationSelection
-        do { selection = try ApplicationSelection(workspace) }
+        do { selection = try ApplicationSelection(list) }
         catch { failed = true; reason = error; feedback = Self.message(error); return }
         reason = nil
         phase = .authorizing
@@ -417,11 +413,11 @@ final class ApplicationSplit: ObservableObject {
     /// late preferences write with removal, or start a second generation.
     /// Without a `review` the saved or suggested components are used, on the same
     /// inventory whose signatures this start has just checked.
-    func start(_ workspace: ExternalProfileWorkspace, review: ApplicationReview? = nil,
+    func start(_ list: SavedSplitList, review: ApplicationReview? = nil,
                current: @escaping @MainActor () async throws -> ApplicationSelection) {
         guard let port, authorized, !changingService, !checkingExtension, phase == .idle, pending == nil else { return }
         let selection: ApplicationSelection
-        do { selection = try ApplicationSelection(workspace) }
+        do { selection = try ApplicationSelection(list) }
         catch { failed = true; reason = error; feedback = Self.message(error); return }
         if let review {
             guard selection == review.selection, review.ready, review.groups.map(\.id) == selection.rules.map(\.id) else {

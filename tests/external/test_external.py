@@ -3,6 +3,7 @@
 import ast
 import importlib.util
 import json
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -70,57 +71,30 @@ class ExternalContracts(unittest.TestCase):
             self.assertIn('ExternalReviewSchedule(interval:', text)
             self.assertIn('reviews.due(at: now, count:', text)
 
-    def test_manual_preview_event_driven_control_and_stale_ui_is_cleared(self):
-        app = (PACKAGE / 'Sources/ExternalPreview/ExternalPreviewApp.swift').read_text()
-        navigation = (PACKAGE / 'Sources/ExternalPreview/ExternalNavigationView.swift').read_text()
-        # Only the signed app can read extension approval at startup. No
-        # watchdog, preview, registration or network change is implied.
-        approval = '.task { if ApplicationSplit.available { await split.refreshExtensionStatus() } }'
-        self.assertEqual(navigation.count(approval), 1)
-        source = app + navigation.replace(approval, '')
-        split = (PACKAGE / 'Sources/ExternalPreview/ApplicationSplit.swift').read_text()
-        status = split.split('func refreshExtensionStatus() async {')[1].split('var status: String')[0]
-        self.assertIn('port.extensionStatus()', status)
-        for token in ['register()', 'activate(', 'start(', 'handshake(', 'path()', 'scope.send(']:
-            self.assertNotIn(token, status)
-        for token in ['.onAppear', '.task {', 'UserDefaults', '@AppStorage', 'write(to:', 'NSPasteboard']:
-            self.assertNotIn(token, source)
-        for token in ['guard token == id, !Task.isCancelled', 'preview = nil; observation = nil',
-                      'guard token == id, observation != nil', 'self.preview = nil; self.observation = nil', 'didSet']:
-            self.assertIn(token, app)
-        self.assertIn('model.detect(previewRules: true)', navigation)
-        self.assertIn('model.detect(previewRules: false)', navigation)
-        self.assertIn('ExternalProfilesPanel(profiles: profiles, locked: helper.locksRules || parts.locked, applications: ApplicationSplit.available)', navigation)
-        self.assertIn('ExternalDetection(model: model, helper: helper, externalSelected: connections.externalSelected)', navigation)
-        detector = (PACKAGE / 'Sources/ExternalPreview/ExternalDetection.swift').read_text()
-        for token in ['ExternalControl" && hasEmbeddedHelper', 'automaticVPNDetection', 'SCDynamicStoreSetNotificationKeys',
-                      'guard automatic && !asleep', 'pending?.cancel()', 'model?.detect(previewRules: false)']:
-            self.assertIn(token, detector)
-        for token in ['Timer(', 'while ', 'helper.prepare(', 'helper.apply(', 'helper.register(', 'URLSession']:
-            self.assertNotIn(token, detector)
-        app_target = next(t for t in json.loads(subprocess.check_output(['swift', 'package', '--package-path', str(PACKAGE), 'dump-package'], text=True))['targets'] if t['name']=='ExternalPreview')
-        self.assertIn({'byName':['AppCore', None]}, app_target['dependencies'])
-        self.assertIn({'byName':['ProviderConfiguration', None]}, app_target['dependencies'])
-        connections = (PACKAGE / 'Sources/ExternalPreview/ExternalConnections.swift').read_text()
-        self.assertIn('metadata.review(', connections)
-        for token in ['ManagedAppWorkflow', 'readCredentials(', 'startVPNTunnel', 'SecItem', 'saveToPreferences']:
-            self.assertNotIn(token, connections)
-        self.assertIn('Settings {', app)
-        self.assertIn('ExternalFlowBridgeModel', app)
-        self.assertIn('flowBridge.reload()', navigation)
-
-    def test_shortcuts_target_only_the_current_document(self):
+    def test_opening_the_window_changes_nothing(self):
+        # ADR-EX-UI-05. Views only show and pass on; what a press does is decided in SplitProduct.
         ui = PACKAGE / 'Sources/ExternalPreview'
-        app = (ui / 'ExternalPreviewApp.swift').read_text()
-        for token in ['connections.selected?.rules ?? profiles', 'current.newProfile()', 'current.save()',
-                      'current.reload()', 'connections.review()', 'connections.canReview']:
-            self.assertIn(token, app)
-        navigation = (ui / 'ExternalNavigationView.swift').read_text()
-        primary = navigation.split('private func primary()')[1].split('private func preview()')[0]
-        self.assertLess(primary.index('connections.review()'), primary.index('helper.prepare(profiles)'))
-        self.assertIn('ExternalProfilesPanel(profiles: chosen.rules', navigation)
-        detector = (ui / 'ExternalDetection.swift').read_text()
-        self.assertIn('guard automatic && !asleep && externalSelected else', detector)
+        status = (ui / 'ApplicationSplit.swift').read_text().split('func refreshExtensionStatus() async {')[1].split('var status: String')[0]
+        self.assertIn('port.extensionStatus()', status)
+        for token in ['register()', 'activate(', 'start(', 'path()', 'scope.send(']:
+            self.assertNotIn(token, status)
+        home = (ui / 'SplitHome.swift').read_text()
+        self.assertEqual(re.findall(r'\.task \{([^}]*)\}', home), [' await product.split.refreshExtensionStatus() '])
+        for name in ['SplitHome.swift', 'SplitHero.swift', 'SplitProductApp.swift', 'SplitLandscape.swift', 'SplitSummary.swift']:
+            text = (ui / name).read_text()
+            for token in ['turnOn(', '.connect(run', 'startVPNTunnel', 'saveToPreferences', 'SecItem', 'URLSession', 'Process()', 'register()']:
+                self.assertNotIn(token, text, name)
+        # Nothing starts with the app but what the user left on for the next login.
+        app = (ui / 'SplitProductApp.swift').read_text()
+        self.assertEqual(app.count('product.resume()'), 1)
+        self.assertEqual(app.count('product.turn('), 2) # Both in the menu of the app.
+        self.assertEqual(len(re.findall(r'^@main$', '\n'.join(p.read_text() for p in ui.glob('*.swift')), re.M)), 2) # One for each platform.
+
+    def test_a_preview_keeps_away_from_the_data_of_the_product(self):
+        ui = PACKAGE / 'Sources/ExternalPreview'
+        places = [p.name for p in ui.glob('*.swift') if 'applicationSupportDirectory' in p.read_text()]
+        self.assertEqual(places, ['SplitRemoval.swift'])
+        self.assertIn('(product ? "" : "Preview.")', (ui / 'SplitRemoval.swift').read_text())
 
     def test_all_native_sources_parse_for_mac(self):
         sources = sorted((PACKAGE / 'Sources/ExternalPreview').glob('*.swift'))

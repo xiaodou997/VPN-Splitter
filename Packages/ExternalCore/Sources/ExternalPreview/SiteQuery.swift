@@ -53,7 +53,8 @@ struct SiteAnswer: Equatable {
 
     /// The state of the product that decides about one question.
     struct Situation {
-        var mode: SplitRuleMode
+        var source: SplitSource
+        var way: SplitWay
         var rules: [ExternalSavedRule]
         /// The switch is on and works.
         var on: Bool
@@ -65,10 +66,10 @@ struct SiteAnswer: Equatable {
     private enum Listed { case yes, off, related(String), no }
 
     init(_ target: ExternalSavedRule, _ ways: [(address: IPv4Address, way: Way)], _ now: Situation) {
-        let external = now.mode == .external
+        let external = now.source == .app
         let listed = Self.listed(target, now.rules)
         // The two effects of a list: on its entries, and on everything else.
-        let entry: Path = now.mode == .wireGuard ? .vpn : .direct, other: Path = now.mode == .wireGuard ? .direct : .vpn
+        let entry: Path = now.way == .only ? .vpn : .direct, other: Path = now.way == .only ? .direct : .vpn
         var isListed = false
         if case .yes = listed { isListed = true }
         rows = ways.map { .init(address: $0.address.description, way: Self.words($0.way)) }
@@ -82,17 +83,17 @@ struct SiteAnswer: Equatable {
         }
         title = path == .vpn && external ? "走原来的 VPN" : does
         reason = ""
-        if case .related(let name) = listed { notes.append("清单里有「\(name)」，但每个域名要单独添加。") }
+        if case .related(let name) = listed { notes.append("清单里有「\(name)」，但每个域名要单独添加，子域名也一样。") }
         if now.systemProxy { notes.append("这台 Mac 设置了系统代理。浏览器等应用会先连到代理，之后走哪条路由代理决定。") }
 
-        if now.mode.listsApplications {
-            list = "这种方式只看应用，不看网站"
+        if now.way == .only, now.rules.contains(where: { $0.enabled && $0.kind == .application }) {
+            list = "局部 VPN 现在选的是应用"
             if now.on {
                 path = .unclear; title = "看由哪个应用打开"
                 reason = "选中的应用打开它时走 VPN，其他应用按下面的方式连接。"
             } else {
                 reason = Self.off(path, external)
-                later = "连接后，选中的应用打开它时走 VPN，其他应用直接连接。"
+                later = "打开后，选中的应用打开它时走 VPN，其他应用直接连接。"
             }
             notes.removeAll { $0.hasPrefix("清单里有") }
             return
@@ -114,7 +115,7 @@ struct SiteAnswer: Equatable {
         }
         guard now.on else {
             reason = Self.off(path, external)
-            let start = external ? "开启后" : "连接后", after = isListed ? entry : other
+            let start = "打开\(now.way.name) 后", after = isListed ? entry : other
             var disabled = false
             if case .off = listed { disabled = true }
             later = (disabled ? "它在清单里，但开关关着。" : "") + (after != path ? "\(start)，它会\(Self.words(after))。"
@@ -136,8 +137,8 @@ struct SiteAnswer: Equatable {
             if external, ways.contains(where: { ExternalPlanner.isUnroutableForDirect($0.address) }) {
                 reason += "原来的 VPN 给它的是虚拟地址，不能按网站直接连接。请改填 IP，或在原来的 VPN 里关闭虚拟 DNS（fake-ip）。"
             } else if target.kind == .domain {
-                reason += "它的地址可能刚换过，请过一分钟再查。仍然这样时，关掉开关再打开。"
-            } else { reason += "请关掉开关再打开。" }
+                reason += "它的地址可能刚换过，请过一分钟再查。仍然这样时，关闭后再打开。"
+            } else { reason += "请关闭后再打开。" }
         case (false, true): reason = external ? "\(absent)，跟随原来的 VPN。之后怎样转发由那个应用决定。" : "\(absent)，所以\(does)。"
         case (false, false):
             if let block = covered(blocks) { reason = "它的地址在清单的 \(block.shortText) 里，所以也\(does)。" }
@@ -166,8 +167,8 @@ struct SiteAnswer: Equatable {
     }
     private static func off(_ path: Path, _ external: Bool) -> String {
         switch (path, external) {
-        case (.vpn, true): "分流没有开启，原来的 VPN 接管了它。"
-        case (.direct, true): "分流没有开启。现在没有连接 VPN，或原来的 VPN 没有接管它。"
+        case (.vpn, true): "现在没有分流，原来的 VPN 接管了它。"
+        case (.direct, true): "现在没有分流。原来的 VPN 没有连接，或没有接管它。"
         case (.vpn, false): "这个连接没有打开，是这台 Mac 上的其他 VPN 接管了它。"
         case (.direct, false): "VPN 还没有连接。"
         case (.unclear, _): "没有开启。"
@@ -224,8 +225,8 @@ final class SiteQuery: ObservableObject {
                 let found = await Task.detached { ways(asked) }.value
                 try Task.checkCancellation()
                 state = .answered(target, SiteAnswer(target, Array(zip(addresses, found)).map { (address: $0, way: $1) }, .init(
-                    mode: product.mode, rules: product.rules, on: product.managed ? product.tunnel.running : product.power.state == .on,
-                    routes: product.managed ? [] : product.sites.choice.routes, editable: product.editable, systemProxy: systemProxy())))
+                    source: product.source, way: product.shownWay, rules: product.lists.rules(product.shownWay), on: product.runs,
+                    routes: product.source == .app ? product.sites.choice.routes : [], editable: product.editable, systemProxy: systemProxy())))
             } catch is CancellationError {} catch { fail(error) }
         }
     }
