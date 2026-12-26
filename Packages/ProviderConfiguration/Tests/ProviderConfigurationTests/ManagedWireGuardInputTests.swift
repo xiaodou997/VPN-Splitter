@@ -367,10 +367,11 @@ final class ManagedWireGuardInputTests: XCTestCase {
         let policy = NSMutableData(data: try plist())
         let expectedSource = Data(referencing: configuration), expectedPolicy = Data(referencing: policy)
         let checked = try ManagedWireGuardInput.prepare(configuration: expectedSource, policyArchive: expectedPolicy)
-        let sourceCopy = source(), policyCopy = try plist()
+        // Own bytes. A second archive of the same dictionary may order its keys differently.
+        let sourceCopy = [UInt8](expectedSource), policyCopy = [UInt8](expectedPolicy)
         configuration.setData(Data([0])); policy.setData(Data([0]))
         checked.withValidatedSource { source, archive in
-            XCTAssertEqual(source, sourceCopy); XCTAssertEqual(archive, policyCopy)
+            XCTAssertEqual([UInt8](source), sourceCopy); XCTAssertEqual([UInt8](archive), policyCopy)
         }
     }
     func testSameMetadataDifferentKeysKeepsExactNewSource() throws {

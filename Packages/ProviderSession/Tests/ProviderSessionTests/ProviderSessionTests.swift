@@ -83,7 +83,8 @@ private final class Rig {
         let backend = await prepare(); backend.onStart?(.success(())); await settle(); return backend
     }
 }
-@MainActor private func settle() async { for _ in 0..<30 { await Task.yield() } }
+/// Yielding alone is no promise that a callback's own task has run by then.
+@MainActor private func settle() async { for _ in 0..<30 { await Task.yield() }; try? await Task.sleep(for: .milliseconds(20)) }
 private func failure(_ result: Result<Void, ProviderSessionFailure>?) -> ProviderSessionFailure? {
     if case .failure(let error) = result { return error }; return nil
 }

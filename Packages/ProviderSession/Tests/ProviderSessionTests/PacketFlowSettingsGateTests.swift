@@ -35,7 +35,8 @@ private final class Settings {
 }
 @MainActor
 final class PacketFlowSettingsGateTests: XCTestCase {
-    private func settle() async { for _ in 0..<12 { await Task.yield() } }
+    /// Yielding alone is no promise that a callback's own task has run by then.
+    private func settle() async { for _ in 0..<12 { await Task.yield() }; try? await Task.sleep(for: .milliseconds(20)) }
     func testApplyThenClearAcknowledgement() async {
         let s = Settings(); var result: Result<Void, ProviderSessionFailure>?
         s.gate.apply { result = $0 }; XCTAssertNil(result)
