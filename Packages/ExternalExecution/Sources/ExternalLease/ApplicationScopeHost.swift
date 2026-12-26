@@ -11,7 +11,7 @@ enum ApplicationScopeHost {
     static func run() -> Int32 {
         guard getuid() == 0, geteuid() == 0, isatty(STDIN_FILENO) == 1, isatty(STDOUT_FILENO) == 1 else { return 77 }
         er_install_stop_handlers()
-        print("仅限隔离环境。授权同团队应用验证版申请最多 48 个公网 IPv4 单地址网卡路由，最长 120 秒。")
+        print("仅限隔离环境。授权同团队应用验证版申请最多 \(ExternalLeaseTransaction.hostLimit) 个公网 IPv4 单地址网卡路由，最长 120 秒。")
         print("其他显式绑定该网卡的连接也可能使用这些路径。不会修改 DNS 或原 VPN。")
         print("请准备独立恢复方式。30 秒内输入 APPLY 确认，Ctrl-C 请求撤销。强制退出可能残留。")
         fflush(nil)

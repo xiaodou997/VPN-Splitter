@@ -86,7 +86,7 @@ import PolicyCore
     private var waiting = 0
     private var sent = ContinuousClock.Instant.now
 
-    nonisolated static let hostLimit = 48
+    nonisolated static let hostLimit = 192
     nonisolated static let anchor = ExternalIPv4PathProbe.Sample.upper.address.rawValue
 
     init(_ environment: RouteEnvironment) { self.environment = environment }

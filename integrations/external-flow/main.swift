@@ -6,6 +6,13 @@ import ExternalFlowProvider
 import ProviderConfiguration
 #endif
 
+// The system starts this process with room for 256 open files, fewer than the
+// connections it may relay (ADR-EX-FLOW-17).
+var files = rlimit()
+if getrlimit(RLIMIT_NOFILE, &files) == 0, files.rlim_cur < 4_096 {
+    files.rlim_cur = min(4_096, files.rlim_max)
+    _ = setrlimit(RLIMIT_NOFILE, &files)
+}
 autoreleasepool {
     _ = ExternalTransparentProbeProvider.self // Keep provider metadata linked for Info.plist lookup.
     NEProvider.startSystemExtensionMode()

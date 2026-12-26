@@ -24,7 +24,9 @@ public struct ExternalFlowRelayLimits: Sendable, Equatable {
     /// connection, and the minimum quiet time before an open one may be
     /// reclaimed under pressure (ADR-EX-FLOW-12).
     public var idleTimeout: TimeInterval
-    public static let `default` = Self(maxConcurrent: 64, chunkBytes: 65_536, idleTimeout: 75)
+    /// A browser alone may keep 256 TCP connections open, and UDP flows beside them
+    /// (ADR-EX-FLOW-17).
+    public static let `default` = Self(maxConcurrent: 512, chunkBytes: 65_536, idleTimeout: 75)
     public init(maxConcurrent: Int, chunkBytes: Int, idleTimeout: TimeInterval) {
         self.maxConcurrent = maxConcurrent
         self.chunkBytes = chunkBytes

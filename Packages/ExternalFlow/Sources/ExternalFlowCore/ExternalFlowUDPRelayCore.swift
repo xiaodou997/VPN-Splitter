@@ -52,7 +52,7 @@ public protocol ExternalFlowUDPLinkFactory: Sendable {
 
 public struct ExternalFlowUDPRelayLimits: Sendable, Equatable {
     /// Every public endpoint may need an address of its own, and the session
-    /// has 48 in total. One flow must not take most of them.
+    /// has a limited number. One flow must not take many of them.
     public var maxEndpointsPerFlow: Int
     /// With all places taken, an endpoint that is quiet for this long gives its
     /// place to a new one.

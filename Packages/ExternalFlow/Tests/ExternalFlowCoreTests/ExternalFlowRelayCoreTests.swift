@@ -287,6 +287,15 @@ final class ExternalFlowRelayCoreTests: XCTestCase {
         XCTAssertTrue(local.closed && remote.closed)
     }
 
+    /// ADR-EX-FLOW-17: Chrome keeps up to 256 TCP connections, and relays that are
+    /// quiet but in use must not be reclaimed before a browser reaches that.
+    func testDefaultLimitLeavesRoomForABrowser() async throws {
+        let registry = ExternalFlowRelayRegistry()
+        for _ in 0..<256 { try await registry.admit() }
+        let pressure = await registry.underPressure
+        XCTAssertFalse(pressure)
+    }
+
     func testRegistryReportsPressureBeforeItIsFull() async throws {
         let registry = ExternalFlowRelayRegistry(limits: .init(maxConcurrent: 4, chunkBytes: 1024, idleTimeout: 1))
         try await registry.admit(); try await registry.admit()

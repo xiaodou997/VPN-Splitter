@@ -179,32 +179,40 @@ final class ApplicationFlowTests: XCTestCase {
         queue.stop()
         XCTAssertThrowsError(try queue.submit(3))
         let overflow = ApplicationRouteQueue()
-        for i in 1...64 { XCTAssertFalse(try overflow.submit(UInt32(i))) }
+        let waiting = UInt32(ApplicationRouteQueue.waitingLimit)
+        for i in 1...waiting { XCTAssertFalse(try overflow.submit(i)) }
         let refused = UUID()
-        XCTAssertThrowsError(try overflow.submit(65, flow: refused)) { XCTAssertTrue($0 is ApplicationRouteQueue.Busy) }
+        XCTAssertThrowsError(try overflow.submit(waiting + 1, flow: refused)) { XCTAssertTrue($0 is ApplicationRouteQueue.Busy) }
         // One refused flow leaves the session and every waiting flow intact.
-        XCTAssertFalse(try overflow.submit(64))
+        XCTAssertFalse(try overflow.submit(waiting))
         XCTAssertEqual(try overflow.advance(granted: []).requested, Array(1...8))
         overflow.finished(refused)
         XCTAssertEqual(try overflow.advance(granted: Array(1...8)).requested, Array(9...16))
     }
 
-    /// Fill the 47 addresses beside the pinned handshake, all in use.
+    private let capacity = UInt32(ApplicationRouteQueue.capacity)
+    private var extra: UInt32 { capacity + 1 }
+
+    /// Fill every address beside the pinned handshake, all in use. More of them than
+    /// may wait at once, so they are requested in turn.
     private func fullQueue(_ flows: [UInt32: UUID]) throws -> ApplicationRouteQueue {
         let queue = ApplicationRouteQueue()
-        for (address, flow) in flows { XCTAssertFalse(try queue.submit(address, flow: flow)) }
         var granted: [UInt32] = []
-        for _ in 0..<8 { granted = try queue.advance(granted: granted).requested }
+        for (address, flow) in flows {
+            XCTAssertFalse(try queue.submit(address, flow: flow))
+            granted = try queue.advance(granted: granted).requested
+        }
+        granted = try queue.advance(granted: granted).requested
         XCTAssertTrue(granted.isEmpty)
         XCTAssertTrue(try flows.keys.allSatisfy { try queue.submit($0) })
         return queue
     }
 
     func testFullTableMakesOnlyTheNewFlowWait() throws {
-        let flows = Dictionary(uniqueKeysWithValues: (1...47).map { (UInt32($0), UUID()) })
+        let flows = Dictionary(uniqueKeysWithValues: (1...capacity).map { ($0, UUID()) })
         let queue = try fullQueue(flows)
         let late = UUID()
-        XCTAssertFalse(try queue.submit(48, flow: late))
+        XCTAssertFalse(try queue.submit(extra, flow: late))
         for _ in 0..<3 {
             let update = try queue.advance(granted: [])
             XCTAssertTrue(update.requested.isEmpty && update.released.isEmpty)
@@ -216,20 +224,25 @@ final class ApplicationFlowTests: XCTestCase {
         queue.finished(try XCTUnwrap(flows[7]))
         let update = try queue.advance(granted: [])
         XCTAssertEqual(update.released, [7])
-        XCTAssertEqual(update.requested, [48])
-        XCTAssertTrue(try queue.advance(granted: [48]).requested.isEmpty)
-        XCTAssertTrue(try queue.submit(48, flow: late))
+        XCTAssertEqual(update.requested, [extra])
+        XCTAssertTrue(try queue.advance(granted: [extra]).requested.isEmpty)
+        XCTAssertTrue(try queue.submit(extra, flow: late))
     }
 
     func testAddressPressureStartsBeforeTheTableIsFull() throws {
         let queue = ApplicationRouteQueue()
         let last = UUID()
-        for i in 1...39 { XCTAssertFalse(try queue.submit(UInt32(i), flow: UUID())) }
-        XCTAssertFalse(queue.underPressure)
-        XCTAssertFalse(try queue.submit(40, flow: last))
-        XCTAssertTrue(queue.underPressure)
+        let pressure = UInt32(ApplicationRouteQueue.pressure)
+        XCTAssertLessThan(pressure, capacity)
         var granted: [UInt32] = []
-        for _ in 0..<6 { granted = try queue.advance(granted: granted).requested }
+        for address in 1..<pressure {
+            XCTAssertFalse(try queue.submit(address, flow: UUID()))
+            granted = try queue.advance(granted: granted).requested
+        }
+        XCTAssertFalse(queue.underPressure)
+        XCTAssertFalse(try queue.submit(pressure, flow: last))
+        XCTAssertTrue(queue.underPressure)
+        for _ in 0..<2 { granted = try queue.advance(granted: granted).requested }
         XCTAssertTrue(queue.underPressure)
         // An address without users is free to withdraw and is no pressure.
         queue.finished(last)
@@ -296,15 +309,15 @@ final class ApplicationFlowTests: XCTestCase {
     }
 
     func testQuietAddressIsHandedOverWhileAMessageIsHeld() throws {
-        let flows = Dictionary(uniqueKeysWithValues: (1...47).map { (UInt32($0), UUID()) })
+        let flows = Dictionary(uniqueKeysWithValues: (1...capacity).map { ($0, UUID()) })
         let queue = try fullQueue(flows), answers = Answers()
-        XCTAssertFalse(try queue.submit(48, flow: UUID()))
+        XCTAssertFalse(try queue.submit(extra, flow: UUID()))
         XCTAssertTrue(try queue.advance(granted: []).isEmpty)
         queue.hold(for: .seconds(60), answers.add)
         XCTAssertTrue(answers.all.isEmpty)
         queue.finished(try XCTUnwrap(flows[5]))
         XCTAssertEqual(answers.all.map { $0?.released }, [[5]])
-        XCTAssertEqual(answers.all.map { $0?.requested }, [[48]])
+        XCTAssertEqual(answers.all.map { $0?.requested }, [[extra]])
     }
 
     func testEveryWaiterOfAGrantedAddressContinuesAndOthersStay() async throws {
@@ -379,9 +392,9 @@ final class ApplicationFlowTests: XCTestCase {
     }
 
     func testTimedOutAddressIsWithdrawnAndRefusedOnlyForItsFlow() async throws {
-        let queue = try fullQueue(Dictionary(uniqueKeysWithValues: (1...47).map { (UInt32($0), UUID()) }))
+        let queue = try fullQueue(Dictionary(uniqueKeysWithValues: (1...capacity).map { ($0, UUID()) }))
         do {
-            try await queue.acquire(48, flow: UUID(), within: .milliseconds(100))
+            try await queue.acquire(extra, flow: UUID(), within: .milliseconds(100))
             XCTFail("No address was free")
         } catch { XCTAssertTrue(error is ApplicationRouteQueue.Busy) }
         // Nothing may be requested later for a flow that has given up.

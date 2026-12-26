@@ -383,10 +383,10 @@ static int mixed_session(void) {
     for (uint32_t i = 0; i < 64; ++i) assert(er_add(c, wanted(0x08080000u + i, 32, 0)).status == 0);
     assert(er_add(c, wanted(0x08090000u, 32, 0)).status == 1);
     er_result last = {0, 0};
-    for (uint32_t i = 0; i < 48; ++i) { last = er_add(c, wanted(0x09090000u + i, 32, 1)); assert(last.status == 0); }
-    assert(er_add(c, wanted(0x090a0000u, 32, 1)).status == 1 && table_count == 112 && add_calls == 112);
+    for (uint32_t i = 0; i < ER_SCOPED_LIMIT; ++i) { last = er_add(c, wanted(0x09090000u + i, 32, 1)); assert(last.status == 0); }
+    assert(er_add(c, wanted(0x090a0000u, 32, 1)).status == 1 && table_count == ER_SESSION_LIMIT && add_calls == ER_SESSION_LIMIT);
     assert(er_remove(c, last.token).status == 0 && er_add(c, wanted(0x08090000u, 32, 0)).status == 1);
-    assert(er_add(c, wanted(0x090a0000u, 32, 1)).status == 0 && table_count == 112);
+    assert(er_add(c, wanted(0x090a0000u, 32, 1)).status == 0 && table_count == ER_SESSION_LIMIT);
     er_close(c); scenarios++;
     return scenarios;
 }

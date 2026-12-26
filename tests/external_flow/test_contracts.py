@@ -59,7 +59,10 @@ class ExternalFlowContracts(unittest.TestCase):
         for token in ['FileHandle', 'print(', 'NSLog', 'os_log', 'write(to:']:
             self.assertNotIn(token, udp_core)
         # Bounds: concurrency limit, chunk size, idle timeout.
-        for token in ['maxConcurrent: 64', '65_536', 'idleTimeout: 75']:
+        # ADR-EX-FLOW-17: room for that many open files, set before the provider starts.
+        main = (ROOT / 'integrations/external-flow/main.swift').read_text()
+        self.assertLess(main.index('setrlimit(RLIMIT_NOFILE'), main.index('startSystemExtensionMode()'))
+        for token in ['maxConcurrent: 512', '65_536', 'idleTimeout: 75']:
             self.assertIn(token, core)
         for token in ['maxConcurrent', 'limitReached', 'cancel()']:
             self.assertIn(token, core)
@@ -348,12 +351,12 @@ class ExternalFlowContracts(unittest.TestCase):
             self.assertNotIn(token, service)
         self.assertEqual(re.findall(r'public let sites: (.*)', wire), ['[RouteBlock]?'])
         # Both kinds keep the same limit in every layer.
-        self.assertIn('public static let hostLimit = 48', lease)
+        self.assertIn('public static let hostLimit = 192', lease)
         self.assertIn('public static let siteLimit = 64', lease)
         self.assertIn('public static let maximumSites = 64', wire)
-        self.assertRegex(kernel, r'ER_SCOPED_LIMIT 48\b')
-        self.assertRegex(kernel, r'ER_SESSION_LIMIT 112\b')
-        self.assertIn('static let hostLimit = 48', (ui / 'RouteSession.swift').read_text())
+        self.assertRegex(kernel, r'ER_SCOPED_LIMIT 192\b')
+        self.assertRegex(kernel, r'ER_SESSION_LIMIT 256\b')
+        self.assertIn('static let hostLimit = 192', (ui / 'RouteSession.swift').read_text())
         sites = (ROOT / 'Packages/ExternalCore/Sources/ExternalCore/ExternalSites.swift').read_text()
         self.assertIn('public static let maximumRoutes = 64', sites)
         # Only one place in the app opens a session, and names stay out of logs and storage.

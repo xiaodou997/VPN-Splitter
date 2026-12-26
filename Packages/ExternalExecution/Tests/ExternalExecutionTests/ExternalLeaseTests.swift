@@ -184,10 +184,11 @@ final class ExternalLeaseTests: XCTestCase {
         let t = session(p, d, j)
         t.start(consent: true)
         let base: UInt32 = 0x08080800
-        for i in 0..<47 { try t.requireHosts([base + UInt32(i)]) }
-        XCTAssertThrowsError(try t.requireHosts([base + 47]))
-        XCTAssertEqual(d.adds.count, 48)
-        XCTAssertEqual(d.removes.count, 48)
+        let limit = ExternalLeaseTransaction.hostLimit
+        for i in 1..<limit { try t.requireHosts([base + UInt32(i)]) }
+        XCTAssertThrowsError(try t.requireHosts([base]))
+        XCTAssertEqual(d.adds.count, limit)
+        XCTAssertEqual(d.removes.count, limit)
         XCTAssertEqual(t.state, .closed)
     }
 
@@ -916,12 +917,12 @@ final class ExternalLeaseSessionTests: XCTestCase {
 
     func testEachKindHasItsOwnRoom() throws {
         let d = try Driver(), j = Journal(), t = try open(d, j)
-        let hosts = Set((0..<47).map { 0x08080800 + UInt32($0) }).union([anchor])
+        let hosts = Set((1..<ExternalLeaseTransaction.hostLimit).map { 0x08080800 + UInt32($0) }).union([anchor])
         let sites = try Set((UInt32(0)..<64).map { try IPv4CIDR(address: IPv4Address(rawValue: 0x09090900 + $0), prefixLength: 32) })
         try t.hold(hosts: [anchor], sites: sites)
         try t.hold(hosts: hosts, sites: sites)
-        XCTAssertEqual(t.ownedCount, 112)
-        XCTAssertEqual(j.amends.last?.count, 112)
+        XCTAssertEqual(t.ownedCount, 256)
+        XCTAssertEqual(j.amends.last?.count, 256)
         XCTAssertThrowsError(try t.hold(hosts: hosts, sites: sites.union(list("9.9.10.1/32")))) {
             XCTAssertEqual($0 as? ExternalLeaseFailure, .siteRejected)
         }
@@ -1403,11 +1404,14 @@ final class ExternalLeaseJournalTests: XCTestCase {
             try next.clearAuditedAbsence(routes: second, observation: snapshot(), uptime: 101)
         }
     }
-    /// ADR-EX-RULE-03: 48 hosts and 64 sites, with the longest texts they can have.
+    /// ADR-EX-RULE-03, ADR-EX-FLOW-17: 192 hosts and 64 sites, with the longest texts they can have.
     func testFullSessionMarkerFitsAndRecoveryKeepsTheScope() throws {
-        let routes = try (0..<112).map {
-            ExternalLeaseRoute(destination: try IPv4CIDR(address: IPv4Address(rawValue: 0xcbcbcb80 + UInt32($0)), prefixLength: 32),
-                               gateway: try IPv4Address("203.203.203.203"), interface: "interface-15ch", scoped: $0 < 48)
+        let gateway = try IPv4Address("203.203.203.203")
+        let routes = try (UInt32(0)..<256).map { number -> ExternalLeaseRoute in
+            // 203.203.200.128 to .255, then 203.203.201.128 to .255
+            let address = IPv4Address(rawValue: 0xcbcbc880 + number / 128 * 256 + number % 128)
+            return ExternalLeaseRoute(destination: try IPv4CIDR(address: address, prefixLength: 32),
+                                      gateway: gateway, interface: "interface-15ch", scoped: number < 192)
         }
         try temporary { dir in
             do {
@@ -1426,9 +1430,9 @@ final class ExternalLeaseJournalTests: XCTestCase {
             try next.clearAuditedAbsence(routes: routes, observation: snapshot(), uptime: 101)
         }
         // Ordinary rows read the same as before this field existed.
-        let old = try JSONEncoder().encode(routes[100])
+        let old = try JSONEncoder().encode(routes[200])
         XCTAssertFalse(String(decoding: old, as: UTF8.self).contains("scoped"))
-        XCTAssertEqual(try JSONDecoder().decode(ExternalLeaseRoute.self, from: old), routes[100])
+        XCTAssertEqual(try JSONDecoder().decode(ExternalLeaseRoute.self, from: old), routes[200])
     }
     func testAmendWithoutSessionIsRejected() throws {
         try temporary { dir in

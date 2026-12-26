@@ -24,9 +24,9 @@ public final class ExternalLeaseFileJournal: ExternalLeaseJournaling {
     private var count = 0
     private var sessionID: UUID?
     private var auditedRoutes: [ExternalLeaseRoute]?
-    /// Room for a full session of 112 rows, and for its records after the last amend.
-    private static let headerLimit = 16_384
-    private static let fileLimit = 32_768
+    /// Room for a full session of 256 rows, and for its records after the last amend.
+    private static let headerLimit = 49_152
+    private static let fileLimit = 98_304
     private static let schema = "external-lease-intent-v1"
     private static let events: Set<String> = ["willAdd", "addAcknowledged", "addReadback", "willRemove", "removeReadback", "alreadyAbsent"]
     // Separate metadata-only trial namespace. The GUI can stat the known

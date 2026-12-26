@@ -174,8 +174,9 @@ public final class ExternalLeaseTransaction {
     private let refreshableDestinations: Set<IPv4CIDR>
 
     // One session (ADR-EX-RULE-03)
-    /// Addresses of selected applications, the fixed preflight address included.
-    public static let hostLimit = 48
+    /// Addresses of selected applications, the fixed preflight address included
+    /// (ADR-EX-FLOW-17).
+    public static let hostLimit = 192
     /// Rows for websites and addresses. Neither kind can take the other's room.
     public static let siteLimit = 64
     /// 223.5.5.5: the first host of an application session and its last to go.

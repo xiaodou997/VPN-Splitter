@@ -27,10 +27,14 @@ final class ApplicationRouteQueue: @unchecked Sendable {
     private var owners: [UInt32: Set<UUID>] = [:]
     private var idle: [UInt32: ContinuousClock.Instant] = [:]
     private var refusals: [UInt32: ContinuousClock.Instant] = [:]
-    /// Always held by the session, so it counts toward the service limit of 48
+    /// Always held by the session, so it counts toward the service limit of 192
     /// addresses even when no flow uses it.
     private static let handshake: UInt32 = 0xdf050505
-    private static let capacity = 47
+    static let capacity = 191
+    /// Addresses that wait for the service. It gives out 8 at a time.
+    static let waitingLimit = 128
+    /// From here on quiet connections give their address back.
+    static let pressure = 160
 
     /// No address became free in time. Not evidence about the direct path.
     struct Busy: Error {}
@@ -42,7 +46,7 @@ final class ApplicationRouteQueue: @unchecked Sendable {
 
     /// Counts addresses that live flows use or wait for, not idle ones. Starts
     /// early enough to reclaim quiet connections before a new flow gives up.
-    var underPressure: Bool { lock.withLock { owners.count >= 40 } }
+    var underPressure: Bool { lock.withLock { owners.count >= Self.pressure } }
 
     struct Update {
         var requested: [UInt32] = []
@@ -160,7 +164,7 @@ final class ApplicationRouteQueue: @unchecked Sendable {
             guard !closed else { throw ApplicationFlowError.expired }
             if let last = refusals[address], now - last < Self.memory { throw Refused() }
             let known = approved.contains(address) || issued.contains(address) || pending.contains(address)
-            guard known || pending.count + issued.count < 64 else { throw Busy() }
+            guard known || pending.count + issued.count < Self.waitingLimit else { throw Busy() }
             if let flow {
                 owners[address, default: []].insert(flow)
                 idle[address] = nil

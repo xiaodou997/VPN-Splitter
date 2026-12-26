@@ -26,8 +26,8 @@
 #include <mach/mach_time.h>
 
 #define ER_LIMIT 8
-#define ER_SCOPED_LIMIT 48
-#define ER_SESSION_LIMIT 112 /* ER_SCOPED_LIMIT plus 64 ordinary routes */
+#define ER_SCOPED_LIMIT 192
+#define ER_SESSION_LIMIT 256 /* ER_SCOPED_LIMIT plus 64 ordinary routes */
 #define ER_BYTES 65536
 #define ER_EVENTS 1024
 struct er_owned { er_spec spec; int receipt; };
