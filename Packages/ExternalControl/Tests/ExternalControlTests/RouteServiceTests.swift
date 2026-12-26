@@ -32,8 +32,8 @@ final class RouteServiceTests: XCTestCase {
         XCTAssertThrowsError(try validate(.stop, 7, [1]))
         XCTAssertThrowsError(try validate(.audit, 0, [], [2]))
         // The largest list with the largest host batch still fits one message.
-        let base = UInt32.max - 255
-        let full = (0..<64).map { RouteBlock(address: base + $0, prefix: 32) }
+        let base = UInt32.max - 511
+        let full = (0..<UInt32(RouteRequest.maximumSites)).map { RouteBlock(address: base + $0, prefix: 32) }
         try validate(.update, 7, (1...8).map { UInt32.max - $0 }, (9...16).map { UInt32.max - $0 }, full)
         try validate(.update, 7, [], [], [])
         try validate(.update, 7, [], [], [.init(address: 0x08080800, prefix: 24)])
@@ -49,12 +49,36 @@ final class RouteServiceTests: XCTestCase {
         XCTAssertThrowsError(try RouteRequest(.open, session: id, sequence: .max, index: 1).validate())
     }
 
+    // ADR-RULE-WILD-01: names with a port, or nothing to end it. Never a top-level or empty domain.
+    func testNamesAreBoundedAndNeverWide() throws {
+        func validate(_ names: [String]?, _ port: UInt16?, _ action: RouteRequest.Action = .names, sites: [RouteBlock]? = nil) throws {
+            let request = RouteRequest(action, session: UUID(), sequence: 3, index: 7, sites: sites, names: names, port: port)
+            let copy = try JSONDecoder().decode(RouteRequest.self, from: JSONEncoder().encode(request))
+            XCTAssertEqual(copy.names, names); XCTAssertEqual(copy.port, port)
+            try copy.validate()
+        }
+        try validate(["example.com", "a-b.example.org"], 49_152); try validate([], nil)
+        let many = (0..<16).map { "n\($0).example.com" }
+        try validate(many, 1024)
+        for bad in [["com"], [""], ["*.example.com"], ["Example.com"], ["example.com."], [".example.com"], ["a..b"], ["-a.b"], ["a_b.example.com"], ["bücher.example"],
+                    [String(repeating: "a", count: 64) + ".com"], ["example.com", "example.com"], many + ["x.example.com"]] {
+            XCTAssertThrowsError(try validate(bad, 49_152), bad.first ?? "")
+        }
+        XCTAssertThrowsError(try validate(["example.com"], 53)); XCTAssertThrowsError(try validate(["example.com"], nil))
+        XCTAssertThrowsError(try validate([], 49_152)); XCTAssertThrowsError(try validate(nil, nil)); XCTAssertThrowsError(try validate(nil, 49_152))
+        for action in [RouteRequest.Action.hello, .open, .update, .leave, .stop] { XCTAssertThrowsError(try validate(["example.com"], 49_152, action)) }
+        XCTAssertThrowsError(try validate(["example.com"], 49_152, sites: []))
+        let largest = RouteRequest(.names, session: UUID(), sequence: 3, index: 7, names: (0..<16).map { n in String(repeating: "a.", count: 125) + "b\(n % 10)\(n / 10)" }, port: 65_535)
+        try largest.validate(); XCTAssertLessThan(try JSONEncoder().encode(largest).count, RouteRequest.maximumBytes)
+    }
+
     // An older service must refuse this app, not run a session without its sites.
     func testOlderServiceCannotReadTheOpeningRequest() throws {
         enum Older: String, Codable { case hello, begin, update, stop, audit, quiesce }
         struct OldRequest: Codable { let action: Older }
-        let bytes = try JSONEncoder().encode(RouteRequest(.open, session: UUID(), sequence: 1, index: 7))
-        XCTAssertThrowsError(try JSONDecoder().decode(OldRequest.self, from: bytes))
+        for request in [RouteRequest(.open, session: UUID(), sequence: 1, index: 7), .init(.names, session: UUID(), sequence: 2, index: 7, names: ["example.com"], port: 5000)] {
+            XCTAssertThrowsError(try JSONDecoder().decode(OldRequest.self, from: JSONEncoder().encode(request)))
+        }
     }
 
     #if os(macOS)

@@ -64,11 +64,15 @@ public struct ExternalSystemSnapshotReader: Sendable {
         catch let error as ExternalError { throw error }
         catch { throw ExternalError.readFailed }
     }
+    /// Where the route service sends the names below wildcards to this app (ADR-RULE-WILD-01).
+    /// It is no part of the network that a session is compared with.
+    public static let ownNamesKey = "State:/Network/Service/io.github.xiaodou997.VPNSplitter.Names/DNS"
     private func values(_ store: SCDynamicStore) throws -> [String: Any] {
         let patterns = ["State:/Network/Service/[^/]+/IPv4", "State:/Network/Service/[^/]+/DNS"]
         let keys = ["State:/Network/Global/IPv4", "State:/Network/Global/DNS"]
-        guard let result = SCDynamicStoreCopyMultiple(store, keys as CFArray, patterns as CFArray) as? [String: Any],
+        guard var result = SCDynamicStoreCopyMultiple(store, keys as CFArray, patterns as CFArray) as? [String: Any],
               result.count <= 512 else { throw ExternalError.readFailed }
+        result[Self.ownNamesKey] = nil
         return result
     }
     private func physicalPaths(_ state: [String: Any], interfaces: [String: NIC]) throws -> [ExternalPhysicalPath] {

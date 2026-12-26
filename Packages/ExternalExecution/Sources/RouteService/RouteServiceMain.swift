@@ -16,6 +16,33 @@ private func consoleUser(_ uid: uid_t) -> Bool {
     return uid != 0 && SCDynamicStoreCopyConsoleUser(nil, &current, &group) != nil && current == uid
 }
 
+/// Sends the system's questions for some domains to a port on this Mac. A temporary value: the
+/// system drops it by itself as soon as this process or this object is gone (ADR-RULE-WILD-01).
+/// Nothing here reads a question or an answer.
+private final class NameClaim {
+    private var key: CFString { ExternalSystemSnapshotReader.ownNamesKey as CFString }
+    private var store: SCDynamicStore?
+
+    func hold(_ names: [String], port: UInt16) throws {
+        release()
+        let value: [String: Any] = [
+            kSCPropNetDNSServerAddresses as String: ["127.0.0.1"], kSCPropNetDNSServerPort as String: Int(port),
+            kSCPropNetDNSSupplementalMatchDomains as String: names, "SupplementalMatchDomainsNoSearch": 1,
+            // Before another entry for exactly the same domain.
+            kSCPropNetDNSSupplementalMatchOrders as String: names.map { _ in 1 }
+        ]
+        guard let store = SCDynamicStoreCreate(nil, "VPN-Splitter names" as CFString, nil, nil),
+              SCDynamicStoreAddTemporaryValue(store, key, value as CFDictionary) else { throw RouteServiceError.changed }
+        self.store = store
+    }
+    func release() {
+        if let store { SCDynamicStoreRemoveValue(store, key) }
+        store = nil
+    }
+    /// Another program with administrator rights may have taken it away.
+    var held: Bool { store.map { SCDynamicStoreCopyValue($0, key) != nil } ?? true }
+}
+
 /// One connection and one lease. Keep every routing socket call on this actor.
 private actor RouteOwner {
     private var lease: ExternalLeaseTransaction?
@@ -24,6 +51,7 @@ private actor RouteOwner {
     private var expected: UInt64 = 0
     private var deadline: ContinuousClock.Instant = .now + .seconds(10)
     private var stopped = false
+    private let names = NameClaim()
     private let changes = ExternalNetworkChanges()
     private var reviews = ExternalReviewSchedule(interval: .milliseconds(400))
 
@@ -82,6 +110,9 @@ private actor RouteOwner {
                         deadline = .now + .seconds(10)
                         return .init(message.id, refused: message.add.filter(refused.contains))
                     }
+                case .names:
+                    guard let lease, lease.state == .active else { throw RouteServiceError.changed }
+                    if let list = message.names, let port = message.port { try names.hold(list, port: port) } else { names.release() }
                 case .leave:
                     guard let lease, lease.state == .active else { throw RouteServiceError.changed }
                     try hold(lease, hosts: [], sites: lease.sites)
@@ -135,6 +166,11 @@ private actor RouteOwner {
         if reviews.due(at: now, count: count) {
             lease?.poll()
             reviews.reviewed(at: now, count: count)
+            if !names.held {
+                report("names", nil)
+                stop()
+                return false
+            }
         } else { lease?.watch() }
         if let lease, lease.state != .active {
             report("review", lease.failure)
@@ -157,6 +193,7 @@ private actor RouteOwner {
     @discardableResult func stop() -> Bool {
         stopped = true
         changes.stop()
+        names.release() // First: until the routes are gone, answers still fit them.
         guard let lease else { return true }
         lease.stop()
         self.lease = nil

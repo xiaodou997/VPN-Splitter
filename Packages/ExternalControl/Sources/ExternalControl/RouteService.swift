@@ -20,13 +20,17 @@ public struct RouteBlock: Codable, Hashable, Sendable {
 /// One session per connection (ADR-EX-RULE-03). `open` prepares it without writing a
 /// route. `update` changes what it holds: single hosts of selected applications, and
 /// the complete list of websites and addresses. `leave` gives all hosts back while
-/// the sites stay; `stop` ends everything.
+/// the sites stay; `stop` ends everything. `names` sends the system's questions for these
+/// domains to a port of the app on this Mac, for as long as the session lasts
+/// (ADR-RULE-WILD-01); an empty list ends that.
 public struct RouteRequest: Codable, Sendable {
     // `open` is new on purpose: a service that is still an older version refuses it
     // instead of accepting a session whose site list it would ignore.
-    public enum Action: String, Codable, Sendable { case hello, open, update, leave, stop, audit, quiesce }
-    public static let maximumBytes = 4096
-    public static let maximumSites = 64
+    // The same goes for `names`.
+    public enum Action: String, Codable, Sendable { case hello, open, update, names, leave, stop, audit, quiesce }
+    public static let maximumBytes = 16_384
+    public static let maximumSites = 192
+    public static let maximumNames = 16
     public let id: UUID
     public let session: UUID
     public let sequence: UInt64
@@ -36,9 +40,14 @@ public struct RouteRequest: Codable, Sendable {
     public let release: [UInt32]
     /// The complete list. Nil keeps the current one.
     public let sites: [RouteBlock]?
+    /// Domains, each with everything below it, and the port on 127.0.0.1 that answers for them.
+    public let names: [String]?
+    public let port: UInt16?
     public init(_ action: Action, session: UUID, sequence: UInt64, index: UInt32,
-                add: [UInt32] = [], release: [UInt32] = [], sites: [RouteBlock]? = nil) {
+                add: [UInt32] = [], release: [UInt32] = [], sites: [RouteBlock]? = nil, names: [String]? = nil, port: UInt16? = nil) {
         self.sites = sites
+        self.names = names
+        self.port = port
         self.id = UUID()
         self.action = action
         self.session = session
@@ -52,7 +61,17 @@ public struct RouteRequest: Codable, Sendable {
               Set(add).count == add.count, Set(release).count == release.count, Set(add).isDisjoint(with: release),
               action == .update || (add.isEmpty && release.isEmpty && sites == nil),
               sites.map({ $0.count <= Self.maximumSites && Set($0).count == $0.count && $0.allSatisfy(\.valid) }) ?? true,
+              (action == .names) == (names != nil), (names?.isEmpty == false) == (port != nil), port ?? 1024 >= 1024,
+              names.map({ $0.count <= Self.maximumNames && Set($0).count == $0.count && $0.allSatisfy(Self.isDomain) }) ?? true,
               index > 0 || [.hello, .audit, .quiesce].contains(action) else { throw RouteServiceError.rejected }
+    }
+    /// Never a whole top-level domain, and never the empty one, which would mean every name.
+    static func isDomain(_ text: String) -> Bool {
+        let labels = text.utf8.split(separator: 46, omittingEmptySubsequences: false)
+        return text.utf8.count <= 253 && labels.count > 1 && labels.allSatisfy { label in
+            (1...63).contains(label.count) && label.first != 45 && label.last != 45 &&
+                label.allSatisfy { (48...57).contains($0) || (97...122).contains($0) || $0 == 45 }
+        }
     }
 }
 
@@ -257,7 +276,7 @@ public enum RouteServiceIdentity {
     /// Returns the added hosts that the service refused.
     @discardableResult
     public func send(_ action: RouteRequest.Action, add: [UInt32] = [], release: [UInt32] = [],
-                     sites: [RouteBlock]? = nil) async throws -> [UInt32] {
+                     sites: [RouteBlock]? = nil, names: [String]? = nil, port: UInt16? = nil) async throws -> [UInt32] {
         guard !closed else { throw RouteServiceError.unavailable }
         if connection == nil {
             guard Self.status == .enabled else { throw RouteServiceError.permission }
@@ -274,7 +293,7 @@ public enum RouteServiceIdentity {
             guard channel.effectiveUserIdentifier == 0 else { close(); throw RouteServiceError.identity }
         }
         return try await exchange(.init(action, session: session, sequence: sequence, index: index,
-                                        add: add, release: release, sites: sites))
+                                        add: add, release: release, sites: sites, names: names, port: port))
     }
 
     @discardableResult
@@ -302,7 +321,7 @@ public enum RouteServiceIdentity {
               reply.id == request.id else {
             close()
             // A service that cannot read the request answers with nothing.
-            throw data.isEmpty && request.action == .open ? RouteServiceError.outdated : .rejected
+            throw data.isEmpty && [.open, .names].contains(request.action) ? RouteServiceError.outdated : .rejected
         }
         if let error = reply.error {
             guard error == .sites else { close(); throw error }

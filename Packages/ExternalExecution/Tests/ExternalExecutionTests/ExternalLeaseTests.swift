@@ -844,7 +844,7 @@ final class ExternalLeaseSessionTests: XCTestCase {
         try t.hold(hosts: [anchor], sites: [])
         try t.hold(hosts: [anchor], sites: list("9.9.9.9/32"))
         let before = (rows: d.rows, adds: d.adds.count, amends: j.amends.count, sites: t.sites)
-        let many = try Set((UInt32(0)..<65).map { try IPv4CIDR(address: IPv4Address(rawValue: 0x05050500 + $0), prefixLength: 32) })
+        let many = try Set((0...UInt32(ExternalLeaseTransaction.siteLimit)).map { try IPv4CIDR(address: IPv4Address(rawValue: 0x05050500 + $0), prefixLength: 32) })
         let refused = try [
             many, list("5.5.4.0/23"), list("5.5.5.0/24", "5.5.5.5/32"), // too many, too wide, nested
             list("192.0.2.77/32"), list("10.8.0.53/32"), list("198.18.0.9/32"), list("127.0.0.1/32"), // protected
@@ -921,11 +921,11 @@ final class ExternalLeaseSessionTests: XCTestCase {
     func testEachKindHasItsOwnRoom() throws {
         let d = try Driver(), j = Journal(), t = try open(d, j)
         let hosts = Set((1..<ExternalLeaseTransaction.hostLimit).map { 0x08080800 + UInt32($0) }).union([anchor])
-        let sites = try Set((UInt32(0)..<64).map { try IPv4CIDR(address: IPv4Address(rawValue: 0x09090900 + $0), prefixLength: 32) })
+        let sites = try Set((0..<UInt32(ExternalLeaseTransaction.siteLimit)).map { try IPv4CIDR(address: IPv4Address(rawValue: 0x09090900 + $0), prefixLength: 32) })
         try t.hold(hosts: [anchor], sites: sites)
         try t.hold(hosts: hosts, sites: sites)
-        XCTAssertEqual(t.ownedCount, 256)
-        XCTAssertEqual(j.amends.last?.count, 256)
+        XCTAssertEqual(t.ownedCount, 384)
+        XCTAssertEqual(j.amends.last?.count, 384)
         XCTAssertThrowsError(try t.hold(hosts: hosts, sites: sites.union(list("9.9.10.1/32")))) {
             XCTAssertEqual($0 as? ExternalLeaseFailure, .siteRejected)
         }
@@ -1407,11 +1407,11 @@ final class ExternalLeaseJournalTests: XCTestCase {
             try next.clearAuditedAbsence(routes: second, observation: snapshot(), uptime: 101)
         }
     }
-    /// ADR-EX-RULE-03, ADR-EX-FLOW-17: 192 hosts and 64 sites, with the longest texts they can have.
+    /// ADR-EX-FLOW-17, ADR-RULE-WILD-01: 192 hosts and 192 sites, with the longest texts they can have.
     func testFullSessionMarkerFitsAndRecoveryKeepsTheScope() throws {
         let gateway = try IPv4Address("203.203.203.203")
-        let routes = try (UInt32(0)..<256).map { number -> ExternalLeaseRoute in
-            // 203.203.200.128 to .255, then 203.203.201.128 to .255
+        let routes = try (UInt32(0)..<384).map { number -> ExternalLeaseRoute in
+            // 203.203.200.128 to .255, then the same in 203.203.201 and 203.203.202
             let address = IPv4Address(rawValue: 0xcbcbc880 + number / 128 * 256 + number % 128)
             return ExternalLeaseRoute(destination: try IPv4CIDR(address: address, prefixLength: 32),
                                       gateway: gateway, interface: "interface-15ch", scoped: number < 192)

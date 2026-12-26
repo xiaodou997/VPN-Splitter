@@ -380,7 +380,7 @@ static int mixed_session(void) {
 
     // Each kind has its own limit. Neither can take the other's room.
     reset(); scope_mode = 2; c = er_open_application();
-    for (uint32_t i = 0; i < 64; ++i) assert(er_add(c, wanted(0x08080000u + i, 32, 0)).status == 0);
+    for (uint32_t i = 0; i < ER_SESSION_LIMIT - ER_SCOPED_LIMIT; ++i) assert(er_add(c, wanted(0x08080000u + i, 32, 0)).status == 0);
     assert(er_add(c, wanted(0x08090000u, 32, 0)).status == 1);
     er_result last = {0, 0};
     for (uint32_t i = 0; i < ER_SCOPED_LIMIT; ++i) { last = er_add(c, wanted(0x09090000u + i, 32, 1)); assert(last.status == 0); }
