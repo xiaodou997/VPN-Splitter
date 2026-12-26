@@ -2,6 +2,8 @@
 
 ## 当前交付与下一步
 
+2026-12-26 · S2/S3 [MG-IP6-01 用配置文件连接时处理 IPv6](evidence/mg-ip6-01-ipv6-in-a-connection.md)，决策见 [ADR-MG-IP6-01](adr/ADR-MG-IP6-01-ipv6-in-a-connection.md)。该走 VPN 的 IPv6 都进隧道，不再直接出去。VPN 支持 IPv6 就用，不支持就当场拒绝，程序改用 IPv4。WireGuard 和 OpenVPN、三种走法都一样。离线测试和苹果 SDK 编译通过，真机未执行，测试项已加进 [VPN 配置文件测试单](mac-test-vpn-file.md)。
+
 2026-12-25 · S2/S3 [MG-RULE-01 用配置文件连接时按网站分流](evidence/mg-rule-01-sites-in-a-connection.md)，决策见 [ADR-MG-RULE-01](adr/ADR-MG-RULE-01-sites-in-a-connection.md)。用 .conf 或 .ovpn 连接时，清单里可以加网站，两种协议相同。扩展每分钟更新网站的地址，配置文件或服务器给的 DNS 只用来查清单里的网站。离线测试和苹果 SDK 编译通过，真机未执行，测试项已加进 [VPN 配置文件测试单](mac-test-vpn-file.md)。
 
 2026-12-25 · S3 [OV-INT-01 正式版直接连接 OpenVPN](evidence/ov-int-01-openvpn-product.md)，决策见 [ADR-OV-INT-01](adr/ADR-OV-INT-01-openvpn-in-the-product.md)。.ovpn 和 .conf 用同一个入口添加，三种走法、重连和停止与 WireGuard 相同。账号和密码由应用自己的文件保存，不用钥匙串。真实协议已在本机回环地址上跑通，苹果 SDK 编译链接通过。签名、安装和真实服务器未执行。用户决定功能做完后统一真机测试，测试单是 [VPN 配置文件](mac-test-vpn-file.md)、[应用分流](mac-test-stage-2.md)和[网站与 IP](mac-test-sites.md)。

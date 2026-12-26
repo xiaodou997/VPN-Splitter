@@ -74,7 +74,7 @@ swift test --package-path Packages/PolicyCore -c release -Xswiftc -warnings-as-e
 | OpenVPN .ovpn | VPN-Splitter | 证书或账号密码登录、服务器配置审核和本地分流；不支持一次性验证码 |
 | 现有官方/定制客户端 | 原客户端 | 经验证的全局 VPN + DIRECT 例外 |
 
-不提供按 App/进程、多 VPN 叠加、完整 IPv6、REJECT 执行或系统级 Kill Switch。域名能力是受限 DNS-derived，不保证共享 IP 严格隔离；External Route Helper 对 DOMAIN-SUFFIX 仅解析规则写明的域名本身。External 不承诺 Include，默认不改第三方 DNS。不支持的策略拒绝启用。
+用配置文件连接时，IPv6 跟随同一份清单（[ADR-MG-IP6-01](docs/adr/ADR-MG-IP6-01-ipv6-in-a-connection.md)，待真机验证）；保持已有 VPN 时只处理 IPv4。不提供按 App/进程、多 VPN 叠加、完整 IPv6、REJECT 执行或系统级 Kill Switch。域名能力是受限 DNS-derived，不保证共享 IP 严格隔离；External Route Helper 对 DOMAIN-SUFFIX 仅解析规则写明的域名本身。External 不承诺 Include，默认不改第三方 DNS。不支持的策略拒绝启用。
 
 ## 设计、实现与证据
 
