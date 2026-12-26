@@ -6,11 +6,15 @@
 
 1. **用哪个 VPN**，在最上面选一个：`VPN 应用`（你原来的 VPN 应用，在它里面保持连接）、`OpenVPN` 或 `WireGuard`（把 .ovpn / .conf 文件拖进来，由 VPN Splitter 连接；尚未真机验证，见 [OpenVPN](docs/evidence/ov-int-01-openvpn-product.md)、[WireGuard](docs/evidence/wg-int-12-wireguard-product.md)）。同一时间只用一个。
 2. **怎么走**，用三段开关：`关闭`；`全局 VPN`，除选中的以外都走 VPN；`局部 VPN`，只有选中的走 VPN。用 `VPN 应用`时没有局部，因为原来的应用已经接管全部流量。首次按系统提示允许，允许后自动继续。
-3. **选中什么**，在下面添加应用、网站或 IP。全局和局部各有一份清单，三种 VPN 共用。网站和 IP 对所有应用生效；`example.com` 只代表它自己，`*.example.com` 包括它和所有子域名；IP 可以填单个地址或网段，用 `VPN 应用`时每条最大 `/24`。同一 IP 上的其他网站也会一起受影响。
+3. **选中什么**，在下面添加应用、网站、IP 或地区。全局和局部各有一份清单，三种 VPN 共用。网站、IP 和地区对所有应用生效；`example.com` 只代表它自己，`*.example.com` 包括它和所有子域名；IP 可以填单个地址或网段，用 `VPN 应用`时每条最大 `/24`。同一 IP 上的其他网站也会一起受影响。
 4. 开着时遇到睡眠、换网络或原 VPN 重连，会自动重新核对并继续，不用再点。也可以直接改清单；用配置文件连接时，改完网站或 IP 点「重新连接」生效。想在重启电脑后也自动继续，在「设置 → 通用 → 启动」打开“登录时自动打开并恢复”（默认关闭，尚未真机验证，见 [ADR-EX-UI-04](docs/adr/ADR-EX-UI-04-open-at-login.md)）。
 5. 需要 VPN 才能打开的网站可能无法直接连接。遇到问题先拨到「关闭」，再看右上角的帮助。想知道某个网站现在走 VPN 还是直接连接，点首页下方的「查网站走哪条路」。系统权限在「设置 → 权限」，组件、诊断和检查残留在「设置 → 高级」。
 
-用 OpenVPN 或 WireGuard 时，应用、网站和 IP 可以任意一起选：全局时排除其中任何一个，局部时只让它们走 VPN。改应用马上换用，改网站和 IP 后点「重新连接」。第一次选应用时，macOS 会问一次是否添加代理配置，请点「允许」。这一项尚未真机验证，见 [ADR-MG-APP-01](docs/adr/ADR-MG-APP-01-applications-in-a-connection.md)。
+**按国家或地区：** 最常见的用法是在「全局 VPN」的「地区」里添加中国大陆，这样国内的服务器直接连接，其他的走 VPN。看的是服务器的 IP 归属地，不是网站属于哪家公司，可能有误差；走法不对时，把那个网站也加进清单。数据随应用打包，来自 [DB-IP](https://db-ip.com)，应用不联网更新。尚未真机验证，见 [ADR-RULE-GEO-01](docs/adr/ADR-RULE-GEO-01-regions.md)。
+
+**IPv6：** 用 OpenVPN 或 WireGuard 时，同时有 IPv4 和 IPv6 的配置可以用，IPv6 也按清单走。只有 IPv6 的不支持：服务器地址只有 IPv6、VPN 只分配 IPv6 地址，或这台 Mac 所在的网络只有 IPv6。用 `VPN 应用`时只处理 IPv4。
+
+用 OpenVPN 或 WireGuard 时，应用、网站、IP 和地区可以任意一起选：全局时排除其中任何一个，局部时只让它们走 VPN。改应用和地区马上换用，改网站和 IP 后点「重新连接」。第一次选应用或地区时，macOS 会问一次是否添加代理配置，请点「允许」。这一项尚未真机验证，见 [ADR-MG-APP-01](docs/adr/ADR-MG-APP-01-applications-in-a-connection.md)。
 
 **卸载：** 先在「设置 → 高级 → 卸载」里点「卸载…」，再把「应用程序」里的 VPN Splitter 拖到废纸篓。只拖到废纸篓，可能会留下 VPN 配置、后台服务和登录项。清单和连接默认保留，重新安装后可以接着用；不需要时打开“同时删除清单、连接和密码”。macOS 会要求输入密码，有时要重启后才移除完。原来的 VPN 应用不受影响。这项功能尚未真机验证，见 [ADR-DIST-UNINST-01](docs/adr/ADR-DIST-UNINST-01-uninstall.md)。
 
