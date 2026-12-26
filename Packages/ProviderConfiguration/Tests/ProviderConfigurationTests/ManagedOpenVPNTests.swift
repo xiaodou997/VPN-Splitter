@@ -101,6 +101,25 @@ final class ManagedOpenVPNTests: XCTestCase {
         }
     }
 
+    func testAnUninstallTakesOnlyItsOwnFiles() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let files = ManagedPrivateFiles(directory: folder, ownerUID: getuid()), id = UUID()
+        try files.removeRecords(); try files.removeConnections() // Nothing was ever saved here.
+        XCTAssertFalse(FileManager.default.fileExists(atPath: folder.path))
+        try files.store(account: id.uuidString, value: Data("connection".utf8))
+        let account = "v1-openvpn:501:\(id.uuidString):\(UUID().uuidString):\(UUID().uuidString):1"
+        let reference = try files.add(account: account, value: Data("record".utf8))
+        func write(_ name: String) throws { try Data("x".utf8).write(to: folder.appendingPathComponent(name)) }
+        try write(".\(UUID().uuidString).tmp"); try write("notes.txt")
+        try files.removeRecords()
+        XCTAssertFalse(try files.exists(reference: reference))
+        XCTAssertEqual(try files.value(account: id.uuidString), Data("connection".utf8))
+        _ = try files.add(account: account, value: Data("record".utf8))
+        try files.removeConnections()
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.path), ["notes.txt"])
+    }
+
     func testOnlyOpenVPNRecordsGoToTheFolder() async throws {
         final class Refusing: ManagedCredentialBackend, @unchecked Sendable {
             var used = 0
@@ -108,6 +127,7 @@ final class ManagedOpenVPNTests: XCTestCase {
             func read(reference: Data) throws -> ManagedCredentialStoredItem { used += 1; throw ManagedCredentialBackendError.denied }
             func delete(reference: Data, account: String) throws { used += 1 }
             func exists(reference: Data) throws -> Bool { used += 1; return true }
+            func removeRecords() throws { used += 1 }
         }
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: folder) }

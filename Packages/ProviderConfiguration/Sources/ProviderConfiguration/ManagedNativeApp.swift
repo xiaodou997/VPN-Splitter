@@ -24,6 +24,12 @@ private final class ManagedSystemPreferences: ManagedPreferenceStore {
     init(providerID: String, ownerUID: UInt32) { self.providerID = providerID; self.ownerUID = ownerUID }
 
     private func manager() async throws -> NETunnelProviderManager? {
+        let own = try await managers()
+        guard own.count <= 1 else { throw ManagedTransferError.selectionChanged }
+        return own.first
+    }
+    /// The system lists the configurations of this app only.
+    private func managers() async throws -> [NETunnelProviderManager] {
         guard pendingWrite == nil else { throw ManagedTransferError.publicationUnconfirmed }
         let result: ManagedManagerResult = try await withCheckedThrowingContinuation { continuation in
             let reply = ManagedReply<ManagedManagerResult>(continuation)
@@ -36,13 +42,11 @@ private final class ManagedSystemPreferences: ManagedPreferenceStore {
             }
         }
         guard pendingWrite == nil else { throw ManagedTransferError.publicationUnconfirmed }
-        let candidates = result.values.filter {
+        return result.values.filter {
             // The application split has a configuration of its own for the same extension.
             guard let p = $0.protocolConfiguration as? NETunnelProviderProtocol else { return false }
             return p.providerBundleIdentifier == providerID && !ManagedLaunchContract.isApplicationSplit(p.providerConfiguration)
         }
-        guard candidates.count <= 1 else { throw ManagedTransferError.selectionChanged }
-        return candidates.first
     }
     func observe() async throws -> ManagedTunnelState {
         guard let current = try await manager() else { return .idle }
@@ -98,6 +102,15 @@ private final class ManagedSystemPreferences: ManagedPreferenceStore {
         manager.isEnabled = true; manager.isOnDemandEnabled = false; manager.onDemandRules = []
         if !applications.isEmpty { manager.appRules = applications.map(\.native) }
         try await write(manager)
+    }
+    /// Every configuration for this extension except the one of the application split, also
+    /// one of an older version or another user: the extension goes away for the whole Mac.
+    func remove() async throws {
+        let own = try await managers()
+        guard own.allSatisfy(terminal) else { throw ManagedTransferError.busy }
+        cached = nil; cachedHandle = nil; submitted = nil
+        for manager in own { try await write { manager.removeFromPreferences(completionHandler: $0) } }
+        guard try await managers().isEmpty else { throw ManagedTransferError.publicationUnconfirmed }
     }
     /// Nothing is written while the configuration is still switched on.
     func enable(_ handle: ManagedCredentialHandle) async throws {
@@ -206,7 +219,7 @@ public final class ManagedAppWorkflow {
     public static func open() throws -> ManagedAppWorkflow {
         let identity = try ManagedNativeIdentity.current(provider: false)
         let base = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
-        let lease = try ManagedAppLease(directory: base.appendingPathComponent(identity.peers.appID + ".managed", isDirectory: true), ownerUID: getuid())
+        let lease = try ManagedAppLease(directory: base.appendingPathComponent(identity.peers.appID + ManagedAppFolder.lease, isDirectory: true), ownerUID: getuid())
         let vault = try ManagedCredentialVault.forContainingApp(expectedBundleIdentifier: identity.peers.appID)
         return ManagedAppWorkflow(identity: identity, lease: lease, vault: vault)
     }
@@ -337,5 +350,7 @@ public final class ManagedAppWorkflow {
     /// After a run for programs, and after one that this app did not see the end of.
     public func releaseApplications() async throws { try await store.releaseApplications() }
     public func cancel() { transaction.cancel(); store.stopSubmitted() }
+    /// For an uninstall, after the connection has ended. The saved connections stay.
+    public func remove() async throws { try await transaction.remove() }
 }
 #endif

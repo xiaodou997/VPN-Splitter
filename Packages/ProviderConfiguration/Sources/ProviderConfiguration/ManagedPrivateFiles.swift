@@ -51,8 +51,20 @@ struct ManagedPrivateFiles: ManagedCredentialBackend, ManagedConfigurationFileBa
     }
     func exists(reference: Data) throws -> Bool { try read(name(reference)) != nil }
 
+    // MARK: uninstall
+    func removeRecords() throws { try removeFiles([Self.recordSuffix, Self.temporarySuffix]) }
+    func removeConnections() throws { try removeFiles([Self.connectionSuffix, Self.recordSuffix, Self.temporarySuffix]) }
+    /// Only names that this type gives. A file of someone else stays.
+    private func removeFiles(_ suffixes: [String]) throws {
+        guard let folder = try open(create: false) else { return }
+        defer { close(folder) }
+        for item in try FileManager.default.contentsOfDirectory(atPath: directory.path) where suffixes.contains(where: item.hasSuffix) {
+            try unlink(item, folder)
+        }
+    }
+
     // MARK: names
-    private static let connectionSuffix = ".connection"
+    private static let connectionSuffix = ".connection", recordSuffix = ".record", temporarySuffix = ".tmp"
     private func connection(_ account: String) throws -> String {
         guard let id = ManagedWire.uuid(account) else { throw ManagedCredentialBackendError.invalidResult }
         return id.uuidString + Self.connectionSuffix
@@ -63,7 +75,7 @@ struct ManagedPrivateFiles: ManagedCredentialBackend, ManagedConfigurationFileBa
         guard parts.count == 6, let profile = ManagedWire.uuid(parts[2]), let credential = ManagedWire.uuid(parts[3]) else {
             throw ManagedCredentialBackendError.invalidResult
         }
-        return "\(profile.uuidString).\(credential.uuidString).record"
+        return "\(profile.uuidString).\(credential.uuidString)" + Self.recordSuffix
     }
     private func name(_ reference: Data) throws -> String {
         guard let name = ManagedPrivateRecord.name(reference) else { throw ManagedCredentialBackendError.invalidResult }
@@ -110,7 +122,7 @@ struct ManagedPrivateFiles: ManagedCredentialBackend, ManagedConfigurationFileBa
     private func write(_ data: Data, _ name: String, replacing: Bool) throws {
         guard data.count <= Self.maximumBytes, let folder = try open(create: true) else { throw ManagedCredentialBackendError.invalidResult }
         defer { close(folder) }
-        let temporary = ".\(UUID().uuidString).tmp"
+        let temporary = ".\(UUID().uuidString)" + Self.temporarySuffix
         let file = openat(folder, temporary, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0o600)
         guard file >= 0 else { throw ManagedCredentialBackendError.unavailable }
         defer { unlinkat(folder, temporary, 0) }
@@ -146,4 +158,5 @@ struct ManagedRecordStorage: ManagedCredentialBackend {
     func read(reference: Data) throws -> ManagedCredentialStoredItem { try holder(reference).read(reference: reference) }
     func delete(reference: Data, account: String) throws { try holder(reference).delete(reference: reference, account: account) }
     func exists(reference: Data) throws -> Bool { try holder(reference).exists(reference: reference) }
+    func removeRecords() throws { try files.removeRecords(); try keychain.removeRecords() }
 }

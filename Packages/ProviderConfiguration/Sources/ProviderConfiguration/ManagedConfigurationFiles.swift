@@ -6,6 +6,8 @@ protocol ManagedConfigurationFileBackend: Sendable {
     func store(account: String, value: Data) throws
     func replace(account: String, value: Data) throws
     func remove(account: String) throws
+    /// Every connection of this app, with the records made from them.
+    func removeConnections() throws
 }
 extension ManagedConfigurationFileBackend {
     func replace(account: String, value: Data) throws {
@@ -44,5 +46,9 @@ public actor ManagedConfigurationFiles {
     }
     public func remove(_ connection: UUID, _ kind: ManagedProtocol = .wireGuard) throws {
         do { try holder(kind).remove(account: connection.uuidString) } catch { throw ManagedTransferError.unavailable }
+    }
+    /// For an uninstall that does not keep the connections. It cannot be undone.
+    public func removeAll() throws {
+        do { try own.removeConnections(); try backend.removeConnections() } catch { throw ManagedTransferError.unavailable }
     }
 }

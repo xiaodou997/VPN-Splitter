@@ -27,11 +27,17 @@ extension ManagedConfigurationFiles {
     }
 }
 
+/// What this module keeps in Application Support, named after the app.
+public enum ManagedAppFolder {
+    static let connections = ".openvpn", lease = ".managed"
+    public static func names(_ bundleIdentifier: String) -> [String] { [connections, lease].map { bundleIdentifier + $0 } }
+}
+
 extension ManagedPrivateFiles {
     /// Nothing is created before the first OpenVPN connection is saved.
     static func forContainingApp(_ bundleIdentifier: String) throws -> ManagedPrivateFiles {
         let base = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
-        return .init(directory: base.appendingPathComponent(bundleIdentifier + ".openvpn", isDirectory: true), ownerUID: getuid())
+        return .init(directory: base.appendingPathComponent(bundleIdentifier + ManagedAppFolder.connections, isDirectory: true), ownerUID: getuid())
     }
 }
 
@@ -142,6 +148,17 @@ struct ManagedAppKeychain: ManagedCredentialBackend {
         guard result != nil else { throw ManagedCredentialBackendError.invalidResult }
         return true
     }
+    func removeRecords() throws { try removeItems() }
+    /// Everything under the one service and access group of this value. One call may remove
+    /// a single match or all of them, so it is repeated until nothing is found.
+    private func removeItems() throws {
+        for _ in 0..<10_000 {
+            let status = SecItemDelete(query() as CFDictionary)
+            if status == errSecItemNotFound { return }
+            try check(status)
+        }
+        throw ManagedCredentialBackendError.writeUnconfirmed
+    }
     fileprivate func check(_ status: OSStatus) throws {
         switch status {
         case errSecSuccess: return
@@ -174,5 +191,6 @@ extension ManagedAppKeychain: ManagedConfigurationFileBackend {
         let status = SecItemDelete(query(account: account) as CFDictionary)
         if status != errSecItemNotFound { try check(status) }
     }
+    func removeConnections() throws { try removeRecords() } // Another service than the records.
 }
 #endif

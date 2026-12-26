@@ -26,6 +26,7 @@ private final class TransactionKeychain: ManagedCredentialBackend, @unchecked Se
         records.removeValue(forKey: reference)
     }
     func exists(reference: Data) throws -> Bool { lock.lock(); defer { lock.unlock() }; return records[reference] != nil }
+    func removeRecords() throws { lock.lock(); defer { lock.unlock() }; records = [:] }
 }
 
 @MainActor
@@ -47,6 +48,11 @@ private final class TransactionPreferences: ManagedPreferenceStore {
         current = new
         try await onPublish?()
         if rejectAfterSave { throw ManagedTransferError.publicationUnconfirmed }
+    }
+    var removeError: ManagedTransferError?
+    func remove() async throws {
+        if let removeError { throw removeError }
+        current = nil
     }
 }
 
@@ -110,6 +116,20 @@ final class ManagedSelectionDeliveryTests: XCTestCase {
         let grant = try await tx.authorizeDelivery()
         let loaded = try await tx.material(for: grant)
         XCTAssertEqual(loaded, try material("NEW"))
+    }
+    func testAnUninstallKeepsTheRecordsUntilTheConfigurationIsGone() async throws {
+        let (tx, store, backend) = try await saved(), old = try XCTUnwrap(store.current)
+        _ = try backend.add(account: "left by a crash", value: Data([1]))
+        store.removeError = .publicationUnconfirmed
+        await expect(.publicationUnconfirmed) { try await tx.remove() }
+        XCTAssertEqual(store.current, old); XCTAssertEqual(backend.count, 2)
+        store.removeError = nil
+        try await tx.remove(); try await tx.remove()
+        XCTAssertNil(store.current); XCTAssertNil(tx.selected); XCTAssertEqual(backend.count, 0)
+        // Nothing starts from what was removed; a new selection has to be read first.
+        await expect(.selectionMissing) { _ = try await tx.authorizeDelivery() }
+        try await tx.refresh(); _ = try await tx.save(material("AGAIN"))
+        XCTAssertEqual(backend.count, 1)
     }
     func testFreshSelectionMismatchRejectsBeforeKeychainWrite() async throws {
         let (tx, store, backend) = try await saved(); store.current = nil

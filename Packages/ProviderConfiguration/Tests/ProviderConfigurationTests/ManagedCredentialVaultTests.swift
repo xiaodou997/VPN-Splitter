@@ -68,6 +68,12 @@ private final class CredentialMemoryBackend: ManagedCredentialBackend, @unchecke
             return s.items[reference] != nil
         }
     }
+    func removeRecords() throws {
+        try access { s in
+            if let error = s.deleteError { throw error }
+            s.items = [:]
+        }
+    }
 }
 
 @MainActor
@@ -81,6 +87,16 @@ final class ManagedCredentialVaultTests: XCTestCase {
     }
     private func vault(_ backend: CredentialMemoryBackend, owner: UInt32 = 501) throws -> ManagedCredentialVault {
         try .init(backend: backend, ownerUID: owner)
+    }
+    func testAnUninstallRemovesEveryRecordOrReportsWhy() async throws {
+        let backend = CredentialMemoryBackend(), vault = try vault(backend)
+        for generation in 1...3 { _ = try await vault.prepare(profile: profile(generation: UInt64(generation)), material: material()) }
+        backend.access { $0.deleteError = .denied }
+        let failure = await error { try await vault.removeAll() }
+        XCTAssertEqual(failure?.reason, .denied); XCTAssertEqual(backend.access { $0.items.count }, 3)
+        backend.access { $0.deleteError = nil }
+        try await vault.removeAll()
+        XCTAssertEqual(backend.access { $0.items.count }, 0)
     }
     private func error(from body: () async throws -> Void) async -> ManagedCredentialError? {
         do { try await body(); XCTFail("Expected a typed failure"); return nil }

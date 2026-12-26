@@ -14,6 +14,7 @@ private final class FileItems: ManagedConfigurationFileBackend, @unchecked Senda
         items[account] = value
     }
     func remove(account: String) throws { try open(); items[account] = nil }
+    func removeConnections() throws { try open(); items = [:] }
 }
 
 final class ManagedConfigurationFilesTests: XCTestCase {
@@ -28,6 +29,17 @@ final class ManagedConfigurationFilesTests: XCTestCase {
         XCTAssertEqual(read, Data("new".utf8)); XCTAssertEqual(items.items.count, 2)
         try await files.remove(first); try await files.remove(first)
         XCTAssertEqual(items.items, [second.uuidString: Data("two".utf8)])
+    }
+    func testAnUninstallRemovesBothKindsOrSaysThatItDidNot() async throws {
+        let items = FileItems(), own = FileItems(), files = ManagedConfigurationFiles(backend: items, own: own)
+        try await files.save(Data("one".utf8), for: UUID())
+        try await files.save(Data("two".utf8), for: UUID(), .openVPN)
+        items.locked = true
+        do { try await files.removeAll(); XCTFail() } catch { XCTAssertEqual(error as? ManagedTransferError, .unavailable) }
+        XCTAssertEqual(items.items.count, 1); XCTAssertTrue(own.items.isEmpty)
+        items.locked = false
+        try await files.removeAll(); try await files.removeAll()
+        XCTAssertTrue(items.items.isEmpty)
     }
     func testLimitsAndALockedKeychainAreErrorsAndNotAMissingFile() async throws {
         let items = FileItems(), files = ManagedConfigurationFiles(backend: items, own: FileItems()), id = UUID()

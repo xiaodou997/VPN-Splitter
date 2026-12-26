@@ -100,6 +100,8 @@ protocol ManagedCredentialBackend: Sendable {
     func read(reference: Data) throws -> ManagedCredentialStoredItem
     func delete(reference: Data, account: String) throws
     func exists(reference: Data) throws -> Bool
+    /// Every record of this app, also one that a crash left without a configuration.
+    func removeRecords() throws
 }
 
 struct ManagedCredentialRecord: Equatable {
@@ -203,6 +205,11 @@ public actor ManagedCredentialVault: CustomStringConvertible, CustomDebugStringC
             throw ManagedCredentialError(reason: .invalidHandle)
         }
         return try load(handle)
+    }
+
+    /// For an uninstall. The saved connections are not records and stay.
+    public func removeAll() throws {
+        do { try backend.removeRecords() } catch { throw mapped(error) }
     }
 
     public func revoke(_ handle: ManagedCredentialHandle) throws {

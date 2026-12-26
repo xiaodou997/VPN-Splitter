@@ -14,6 +14,8 @@ public enum ManagedTransferError: String, Error, Sendable {
 protocol ManagedPreferenceStore: AnyObject {
     func read() async throws -> ManagedCredentialHandle?
     func publish(_ new: ManagedCredentialHandle, replacing old: ManagedCredentialHandle?) async throws
+    /// Returns when the system lists no configuration of this app for a VPN any more.
+    func remove() async throws
 }
 
 /// Issued by the coordinator, never constructed from an IPC-supplied reference.
@@ -114,6 +116,19 @@ final class ManagedSelectionTransaction {
             }
             throw sanitized(error)
         }
+    }
+
+    /// For an uninstall. The configuration goes first: without it no record is ever used.
+    func remove() async throws {
+        guard !busy else { throw ManagedTransferError.busy }
+        busy = true; defer { busy = false }
+        cancel()
+        selected = nil; loaded = false
+        do {
+            try await store.remove()
+            publicationUnconfirmed = false
+            try await vault.removeAll()
+        } catch { throw sanitized(error) }
     }
 
     /// Whether the selected record was made from exactly these bytes.

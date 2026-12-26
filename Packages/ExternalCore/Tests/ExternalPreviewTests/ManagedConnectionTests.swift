@@ -12,6 +12,7 @@ final class SavedItems: ManagedConfigurationFileBackend, @unchecked Sendable {
     func value(account: String) throws -> Data? { items[account] }
     func store(account: String, value: Data) throws { items[account] = value }
     func remove(account: String) throws { items[account] = nil }
+    func removeConnections() throws { items = [:] }
 }
 
 @MainActor
@@ -63,6 +64,13 @@ final class ConnectionPort: ManagedConnectionPort {
     func lastFailure() async -> ManagedRunFailure? { reason }
     func cancel() { cancels += 1; if state != .idle { become(.stopping) } }
     func become(_ next: ManagedTunnelState) { state = next; changed?() }
+    var removals = 0
+    var removeError: ManagedTransferError?
+    func remove() async throws {
+        if let removeError { throw removeError }
+        XCTAssertEqual(state, .idle)
+        removals += 1; selectedProfile = nil; saved = nil
+    }
 }
 
 @MainActor
