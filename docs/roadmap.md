@@ -6,7 +6,9 @@
 
 2026-12-26 · RULE/DNS [RULE-WILD-01 `*.example.com` 通配符](evidence/rule-wild-01-wildcard-sites.md)，决策见 [ADR-RULE-WILD-01](adr/ADR-RULE-WILD-01-wildcard-sites.md)。清单里可以写 `*.example.com`，包括它自己和所有子域名，三种 VPN 都支持。只接管这些域名的 DNS 查询，先更新路由再回答，关闭后系统恢复原来的查询方式。离线测试和 unsigned 编译通过，没有打包安装，真机未执行，测试项已加进[网站与 IP 测试单](mac-test-sites.md)和 [VPN 配置文件测试单](mac-test-vpn-file.md)。
 
-下一步候选，都需要新的决定和真机验证：用配置文件连接的全局排除单个应用；局部时应用和网站、IP 一起选；路由会话里旧的域名刷新入口已没有界面使用，单独清理。
+2026-12-26 · RULE/EX-02 [MG-APP-01 用配置文件连接时，应用和网站、IP 一起选](evidence/mg-app-01-applications-in-a-connection.md)，决策见 [ADR-MG-APP-01](adr/ADR-MG-APP-01-applications-in-a-connection.md)。用 OpenVPN 或 WireGuard 时，全局可以单独排除某个应用，局部可以同时选应用、网站和 IP。改应用不用重新连接。不需要后台服务，不写路由。离线测试和 unsigned 编译通过，真机未执行，测试项已加进 [VPN 配置文件测试单](mac-test-vpn-file.md)；局部混选若真机不通过就撤回。
+
+下一步：先看用户的真机结果。路由会话里旧的域名刷新入口已没有界面使用，单独清理。
 
 2026-12-26 · S4-04/S5-04 [EX-UI-04 登录时自动打开并恢复](evidence/ex-ui-04-open-at-login.md)，决策见 [ADR-EX-UI-04](adr/ADR-EX-UI-04-open-at-login.md)。设置里新增一个默认关闭的开关。打开后，重启或重新登录时应用自动打开，并继续之前开着的分流或 VPN。注销、重启和关机不再被本应用的询问或清理挡住。离线测试和苹果 SDK 编译通过，没有打包安装，真机未执行，测试项已加进[网站与 IP 测试单](mac-test-sites.md)和 [VPN 配置文件测试单](mac-test-vpn-file.md)。
 

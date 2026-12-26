@@ -34,7 +34,7 @@ LocalDev 独立工程在 apps/macos/LocalDev/，仅 ad-hoc 签名、无 NE entit
 
 macOS 26.0+、arm64、Swift/SwiftUI、纯 Swift PolicyCore、Developer ID/DMG、自有代码 MIT。主场景 Include；External 首发仅经验证的 Bypass。一次一个会话，不自动叠加隧道。
 
-不提供系统级 Kill Switch、完整 IPv6、REJECT 执行、URL 级或任意进程正则兼容。网站规则由系统解析成地址后按地址选路：`example.com` 只代表它自己；`*.example.com`（保存为 `DOMAIN-SUFFIX`）包括它和所有子域名，只接管这些域名的 DNS 查询，先更新路由再回答，见 docs/adr/ADR-RULE-WILD-01-wildcard-sites.md（代码完成、离线测试通过，未真机验证）。关键字、`www.*.com` 和 `*.com` 不支持，输入时拒绝并说明，不能当成 example.com。后台服务只登记本应用在 127.0.0.1 上的端口，不解析 DNS 报文。网站和 IP 的数量上限在应用、服务、恢复记录和 C 代码四处，改动时一起改。应用规则由透明代理执行，只在用 VPN 应用的全局和用配置文件的局部可用。不支持的策略在应用前拒绝，不能静默略过。DNS resolver 选择不等于数据路由。
+不提供系统级 Kill Switch、完整 IPv6、REJECT 执行、URL 级或任意进程正则兼容。网站规则由系统解析成地址后按地址选路：`example.com` 只代表它自己；`*.example.com`（保存为 `DOMAIN-SUFFIX`）包括它和所有子域名，只接管这些域名的 DNS 查询，先更新路由再回答，见 docs/adr/ADR-RULE-WILD-01-wildcard-sites.md（代码完成、离线测试通过，未真机验证）。关键字、`www.*.com` 和 `*.com` 不支持，输入时拒绝并说明，不能当成 example.com。后台服务只登记本应用在 127.0.0.1 上的端口，不解析 DNS 报文。网站和 IP 的数量上限在应用、服务、恢复记录和 C 代码四处，改动时一起改。用 VPN 应用时，应用规则由透明代理执行，只有全局。用配置文件连接时，应用、网站和 IP 可以一起选：隧道按地址分流，选中的应用由同一扩展里的透明代理送出或送进隧道，只有应用的局部仍由系统按应用分配；代理没有运行时写明没有生效，VPN 照常，见 docs/adr/ADR-MG-APP-01-applications-in-a-connection.md（代码完成、离线测试通过，未真机验证；局部混选若真机不通过就撤回）。不支持的策略在应用前拒绝，不能静默略过。DNS resolver 选择不等于数据路由。
 
 ## 实现与验证
 
