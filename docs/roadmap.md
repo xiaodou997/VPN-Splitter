@@ -2,7 +2,7 @@
 
 ## 当前交付与下一步
 
-2026-12-26 · S4-04 P3 [EX-UI-03 “哪些流量走 VPN”一直看得到，开着时也能换](evidence/ex-ui-03-which-traffic-uses-the-vpn.md)，决策见 [ADR-EX-UI-03](adr/ADR-EX-UI-03-which-traffic-uses-the-vpn.md)。选“只有选中的走 VPN”时，没有配置文件就带用户去添加。分流开着时也能选，询问后先关闭再更换。离线测试通过，按用户要求没有打包安装，真机未执行，测试项 A1～A3 已加进 [VPN 配置文件测试单](mac-test-vpn-file.md)。
+2026-12-26 · S4-04 P3 [EX-UI-03 “哪些流量走 VPN”一直看得到，开着时也能换](evidence/ex-ui-03-which-traffic-uses-the-vpn.md)，决策见 [ADR-EX-UI-03](adr/ADR-EX-UI-03-which-traffic-uses-the-vpn.md)。选“只有选中的走 VPN”时，没有配置文件就带用户去添加。分流开着时也能选，询问后先关闭再更换。离线测试通过，20261226.1050 已安装，两行在真机上一直可以操作。更换流程的真机测试未执行，测试项 A1～A3 已加进 [VPN 配置文件测试单](mac-test-vpn-file.md)。
 
 2026-12-26 · S4-04 P3 [签名版真机测试](evidence/real-test-2026-12-26.md)：应用、网站和 IP 分流通过，当前安装版是 20261226.0839。Chrome 直连、其他程序走原 VPN、网站规则对所有程序生效、分别开关、关闭后恢复、更新后自动换用新的扩展和服务，都在真机上确认过。测试发现 7 个缺陷，都已修改，见 [ADR-EX-FLOW-16](adr/ADR-EX-FLOW-16-addresses-without-a-direct-route.md)、[17](adr/ADR-EX-FLOW-17-capacity-for-a-browser.md)、[18](adr/ADR-EX-FLOW-18-one-proxy-configuration.md) 和 [ADR-EX-INT-19](adr/ADR-EX-INT-19-broadcast-and-multicast-rows.md)。断开原 VPN、睡眠、换网络、用配置文件连接和卸载仍待真机；空闲时约占一个核的 5%，高于 1% 的目标，留作后续。
 
