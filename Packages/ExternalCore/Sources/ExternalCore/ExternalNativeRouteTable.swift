@@ -95,7 +95,7 @@ public struct ExternalNativeRouteTable: Sendable {
                 }
                 let flags = try displayFlags(h.rtm_flags)
                 if gateway.utf8.count(where: { $0 == 46 }) == 5,
-                   flags != "UHLWI" && flags != "UHLWIi" && flags != "UHLWbI" {
+                   !ExternalRouteEpoch.cloned.contains(flags) {
                     throw Failure.gateway
                 }
                 guard let name = names[h.rtm_index] ?? interfaceName(h.rtm_index),

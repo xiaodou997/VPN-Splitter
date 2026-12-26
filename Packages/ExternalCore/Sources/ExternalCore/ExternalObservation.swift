@@ -225,7 +225,7 @@ public enum ExternalRouteTable {
         // A bridge can display a six-byte link address with dots. Restrict
         // this spelling to observed scoped LLINFO clones. Preserve the raw key.
         if text.contains(".") {
-            guard flags == "UHLWI" || flags == "UHLWIi" || flags == "UHLWbI",
+            guard ExternalRouteEpoch.cloned.contains(flags),
                   (11...17).contains(text.utf8.count) else { return false }
             let parts = text.utf8.split(separator: 46, omittingEmptySubsequences: false)
             return parts.count == 6 && parts.allSatisfy {

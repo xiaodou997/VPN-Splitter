@@ -714,16 +714,6 @@ public final class ExternalLeaseTransaction {
             let removed = plan.baseline.routes.subtracting(rows)
             snapshotChangeSummary = "interfaces_changed=\(interfacesChanged) physical_paths_changed=\(physicalPathsChanged) " +
                 "dns_changed=\(dnsChanged) routes_added=\(added.count) routes_removed=\(removed.count)"
-            func shapes(_ values: Set<ExternalRoute>, limit: Int = 2) -> String {
-                let rendered = values.map { row in
-                    let kind = row.interface.hasPrefix("utun") ? "utun" : (row.interface.hasPrefix("en") ? "en" : "other")
-                    let flags = row.flags.filter { "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789".contains($0) }.prefix(24)
-                    let gateway = (try? IPv4Address(row.gateway)) != nil ? "ipv4" : (row.gateway.hasPrefix("link#") ? "link" : "other")
-                    return "p\(row.destination.prefixLength)/f=\(flags)/if=\(kind)/gw=\(gateway)/expired=\(row.isExpired)"
-                }.sorted()
-                let head = rendered.prefix(limit).joined(separator: ",")
-                return rendered.count > limit ? head + ",+\(rendered.count - limit)" : head
-            }
             func ignoringInterfaceReference(_ values: Set<ExternalRoute>) -> Set<ExternalRoute> {
                 Set(values.map { row in
                     ExternalRoute(destination: row.destination, gateway: row.gateway, interface: row.interface,
@@ -731,7 +721,9 @@ public final class ExternalLeaseTransaction {
                 })
             }
             let ifrefOnly = ignoringInterfaceReference(rows) == ignoringInterfaceReference(plan.baseline.routes)
-            snapshotRouteChangeShapes = "ifref_only=\(ifrefOnly);added=[\(shapes(added))];removed=[\(shapes(removed))];epoch_added=[\(shapes(epochRows.subtracting(epochBaseline), limit: 4))];epoch_removed=[\(shapes(epochBaseline.subtracting(epochRows), limit: 4))]"
+            snapshotRouteChangeShapes = "ifref_only=\(ifrefOnly);added=[\(ExternalRouteEpoch.shapes(added))];removed=[\(ExternalRouteEpoch.shapes(removed))];" +
+                "epoch_added=[\(ExternalRouteEpoch.shapes(epochRows.subtracting(epochBaseline), limit: 4))];" +
+                "epoch_removed=[\(ExternalRouteEpoch.shapes(epochBaseline.subtracting(epochRows), limit: 4))]"
             throw ExternalLeaseFailure.networkChanged
         }
     }

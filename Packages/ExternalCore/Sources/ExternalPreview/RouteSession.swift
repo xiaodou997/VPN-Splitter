@@ -85,6 +85,8 @@ import PolicyCore
     private var last: Task<Void, Never>?
     private var waiting = 0
     private var sent = ContinuousClock.Instant.now
+    /// What the last comparison found changed: fixed words and row shapes, for the log.
+    private(set) var mismatch: String?
 
     nonisolated static let hostLimit = 192
     nonisolated static let anchor = ExternalIPv4PathProbe.Sample.upper.address.rawValue
@@ -113,7 +115,7 @@ import PolicyCore
     /// Whether nothing but our own rows has changed since `initial`.
     func matches(_ initial: ApplicationPath) async throws -> Bool {
         try await serially {
-            try await self.current().path.matches(initial, hosts: self.scopedHosts, sites: self.sites)
+            self.compare(try await self.current().path, with: initial)
         }
     }
     /// The capture behind `original`, for judging new targets.
@@ -136,8 +138,14 @@ import PolicyCore
     private func reading() async throws -> (observation: ExternalObservation, path: ApplicationPath) {
         let (observation, path) = try await current()
         guard let baseline else { return (observation, path) }
-        guard path.matches(baseline, hosts: scopedHosts, sites: sites) else { throw ApplicationSplitFailure.network }
+        guard compare(path, with: baseline) else { throw ApplicationSplitFailure.network }
         return (observation.removing(path.routes.subtracting(baseline.routes)), baseline)
+    }
+
+    private func compare(_ path: ApplicationPath, with initial: ApplicationPath) -> Bool {
+        let same = path.matches(initial, hosts: scopedHosts, sites: sites)
+        mismatch = same ? nil : path.difference(from: initial)
+        return same
     }
 
     // MARK: Changing
@@ -314,6 +322,14 @@ extension ApplicationPath {
             row.flags.contains("H") == (row.destination.prefixLength == 32) &&
             Set("UGS2").isSubset(of: Set(row.flags)) && !row.flags.contains { "WLDMBR".contains($0) }
         }
+    }
+    /// No address and no interface name. Rows of the session itself are part of it.
+    func difference(from initial: Self) -> String {
+        let parts = [("gateway", physical != initial.physical), ("link", link != initial.link), ("vpn", vpn != initial.vpn),
+                     ("pattern", pattern != initial.pattern), ("dns", dns != initial.dns)].filter(\.1).map(\.0)
+        return "changed=[\(parts.joined(separator: ","))]" +
+            " added=[\(ExternalRouteEpoch.shapes(routes.subtracting(initial.routes)))]" +
+            " removed=[\(ExternalRouteEpoch.shapes(initial.routes.subtracting(routes)))]"
     }
 }
 #endif

@@ -143,7 +143,7 @@ final class ExternalTests: XCTestCase {
     }
     func testBridgeNeighborKeepsRawAddressAndStillBlocksOverlappingProposal() throws {
         let link = "a.1.2.3.fe.ff"
-        for flags in ["UHLWI", "UHLWIi", "UHLWbI"] {
+        for flags in ["UHLWI", "UHLWIi", "UHLWbI", "UHmLWI"] {
             let record = "203.0.113.7 \(link) \(flags) bridge7 42"
             let parsed = try XCTUnwrap(routes(record).first)
             XCTAssertEqual(parsed.gateway, link)

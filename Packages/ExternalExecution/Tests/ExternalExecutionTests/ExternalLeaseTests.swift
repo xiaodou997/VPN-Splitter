@@ -303,7 +303,10 @@ final class ExternalLeaseTests: XCTestCase {
             ExternalRoute(destination: old.destination, gateway: old.gateway, interface: old.interface, flags: "UHLWIi", isExpired: true),
             ExternalRoute(destination: old.destination, gateway: "0:1:2:3:4:6", interface: old.interface, flags: "UHLWIi", isExpired: true),
             ExternalRoute(destination: old.destination, gateway: old.gateway, interface: "en8", flags: "UHLWIi", isExpired: true),
-            ExternalRoute(destination: old.destination, gateway: old.gateway, interface: old.interface, flags: "UHLWIi", isExpired: false)
+            ExternalRoute(destination: old.destination, gateway: old.gateway, interface: old.interface, flags: "UHLWIi", isExpired: false),
+            // ADR-EX-INT-19
+            ExternalRoute(destination: try IPv4CIDR("192.0.2.255/32"), gateway: "ff:ff:ff:ff:ff:ff", interface: old.interface, flags: "UHLWbI"),
+            ExternalRoute(destination: try IPv4CIDR("239.255.255.250/32"), gateway: "1:0:5e:7f:ff:fa", interface: old.interface, flags: "UHmLWI")
         ]
         for changed in churn {
             let driver = try Driver(baseline); driver.rows.remove(old); driver.rows.insert(changed)

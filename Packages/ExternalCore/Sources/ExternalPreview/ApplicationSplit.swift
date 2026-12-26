@@ -2,6 +2,7 @@
 #if os(macOS)
 import AppKit
 import Combine
+import OSLog
 import ServiceManagement
 import SwiftUI
 import ExternalCore
@@ -620,8 +621,24 @@ final class ApplicationSplit: ObservableObject {
         try await routes.removeService()
     }
 
+    /// The window only says what to do about it. The log also says which check failed, in
+    /// fixed words and row shapes. No address, name or interface.
+    private func log(_ failure: any Error) {
+        let word = switch failure {
+        case let failure as ApplicationSplitFailure: "\(failure)"
+        case let failure as RouteServiceError: failure.rawValue
+        case is ApplicationFlowError: "flow"
+        case is ExternalError, is ExternalProfileError: "observation"
+        default: "other"
+        }
+        let network = if case ApplicationSplitFailure.network = failure { routes.mismatch ?? "" } else { "" }
+        Logger(subsystem: "io.github.xiaodou997.VPNSplitter", category: "applications")
+            .notice("applications_ended phase=\(self.phase == .running ? "running" : "starting", privacy: .public) reason=\(word, privacy: .public) \(network, privacy: .public)")
+    }
+
     private func finish(failure: (any Error)?, audit: Bool = false) {
         guard let port else { return }
+        if let failure { log(failure) }
         reason = failure
         phase = .stopping
         changes?.stop()

@@ -41,6 +41,31 @@ final class ExternalRouteEpochTests: XCTestCase {
                            ExternalRouteEpoch.rows(statics.union([changed])))
         }
     }
+    // ADR-EX-INT-19: the 2026-12-26 start that ended by itself. Any program that picks a path
+    // to a broadcast or multicast address leaves such a row for a while.
+    func testBroadcastAndMulticastChurnDoesNotChangeEpoch() throws {
+        let statics = try base()
+        let clones = [try row("UHLWbI", prefix: "192.0.2.255/32", gateway: "ff:ff:ff:ff:ff:ff"),
+                      try row("UHLWbIi", prefix: "192.0.2.255/32", gateway: "ff:ff:ff:ff:ff:ff"),
+                      try row("UHmLWI", prefix: "239.255.255.250/32", gateway: "1:0:5e:7f:ff:fa"),
+                      try row("UHmLWIi", prefix: "239.255.255.250/32", gateway: "1:0:5e:7f:ff:fa")]
+        for clone in clones {
+            XCTAssertEqual(ExternalRouteEpoch.rows(statics.union([clone])), statics, clone.flags)
+        }
+        XCTAssertEqual(ExternalRouteEpoch.rows(statics.union(clones)), statics)
+        // The network that such rows are cloned from still counts, and so does the router's row.
+        for (flags, prefix) in [("UmCS", "224.0.0.0/4"), ("UHLWIir", "192.0.2.1/32"), ("UHmLWIS", "239.255.255.250/32"),
+                                ("UHLWb", "192.0.2.255/32"), ("UHmLWI", "239.255.255.0/24")] {
+            let suspect = try row(flags, prefix: prefix)
+            XCTAssertNotEqual(ExternalRouteEpoch.rows(statics.union([suspect])), statics, flags)
+        }
+    }
+    func testShapesNameNoAddressGatewayOrInterface() throws {
+        let text = ExternalRouteEpoch.shapes(try base().union([row("UHLWbI"), row("UHmLWI", interface: "utun4")]), limit: 3)
+        XCTAssertTrue(text.contains("p32/f=UHLWbI/if=en/gw=other"), text)
+        XCTAssertTrue(text.hasSuffix(",+1"), text)
+        for secret in ["192.0", "0:1:2", "en7", "utun4"] { XCTAssertFalse(text.contains(secret), secret) }
+    }
     // Static and owned-shaped (G/S/PROTO2) rows still move the epoch in both directions.
     func testStaticAndOwnedRouteAddRemoveStillChangeEpoch() throws {
         let statics = try base()
