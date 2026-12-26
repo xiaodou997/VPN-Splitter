@@ -20,6 +20,12 @@ autoreleasepool {
 #if VPNSPLITTER_PACKET_FLOW_RUNTIME
 // The app hands over a WireGuard configuration on this authenticated channel only.
 Task { @MainActor in
+    // Selected applications go around the tunnel or into it (ADR-MG-APP-01).
+    ManagedTunnelPaths.changed = { path, provider in
+        RelayTunnel.shared.paths = path.map {
+            .init(physical: $0.physical, tunnel: provider?.virtualInterface, outside: $0.outside, ranges: $0.ranges)
+        }
+    }
     do {
         try ManagedExtensionRuntime.install()
         PacketTunnelProvider.log.notice("MANAGED_XPC_LISTENER_READY")

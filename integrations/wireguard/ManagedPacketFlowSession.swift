@@ -251,7 +251,7 @@ final class ManagedPacketFlowSession: ManagedTunnelSession {
         }
     }
     func stop(completion: @escaping ProviderSessionController.Completion) {
-        epoch.invalidate(); monitor.stop(); lookup?.cancel(); sites.stop(); names.stop()
+        epoch.invalidate(); monitor.stop(); lookup?.cancel(); sites.stop(); names.stop(); ManagedTunnelPaths.end()
         controller.stop(completion: completion)
     }
     /// Also without a changed network: the sockets and the server's view are old.
@@ -278,6 +278,7 @@ final class ManagedPacketFlowSession: ManagedTunnelSession {
         guard let provider, let native, let old = plan else { return }
         guard case .success(let network) = monitor.state else {
             event("network_waiting"); provider.reasserting = true
+            ManagedTunnelPaths.use(nil, old.filter, provider)
             return
         }
         event("network_changed"); lookup?.cancel(); found = nil
@@ -317,6 +318,7 @@ final class ManagedPacketFlowSession: ManagedTunnelSession {
             guard epoch.current() != nil else { return }
             plan = next
             names.use(next.resolvers, next.filter, mtu: next.mtu)
+            ManagedTunnelPaths.use(next.network, next.filter, provider)
             epoch.authorization.recordSites(next.sites)
             guard refresh else { return }
             backend.worker.refresh(next.configuration)
@@ -325,7 +327,7 @@ final class ManagedPacketFlowSession: ManagedTunnelSession {
     }
     private func end(_ failure: ManagedRunFailure?) {
         if reason == nil { reason = failure }
-        epoch.invalidate(); monitor.stop(); lookup?.cancel(); sites.stop(); names.stop()
+        epoch.invalidate(); monitor.stop(); lookup?.cancel(); sites.stop(); names.stop(); ManagedTunnelPaths.end()
         controller.contextChanged()
     }
     private func handle(_ value: ProviderSessionEvent) {
@@ -338,6 +340,7 @@ final class ManagedPacketFlowSession: ManagedTunnelSession {
                 if monitor.state != .success(plan.network) { changed = true }
                 epoch.authorization.recordSites(plan.sites)
                 sites.ask(plan.resolvers)
+                ManagedTunnelPaths.use(plan.network, plan.filter, provider)
             }
             follow()
         case .failed(let failure):
@@ -348,7 +351,7 @@ final class ManagedPacketFlowSession: ManagedTunnelSession {
             }
             if started || failure == .cleanupUnconfirmed { provider?.cancelTunnelWithError((reason ?? .unavailable).error) }
         case .backendQuiescent:
-            epoch.invalidate(); monitor.stop(); sites.stop(); names.stop()
+            epoch.invalidate(); monitor.stop(); sites.stop(); names.stop(); ManagedTunnelPaths.end()
             ManagedExtensionRuntime.shared?.finishRun(epoch.identity.session)
             event("backend_quiescent_network_restore_NOT_OBSERVED")
             ManagedSessionSlot.release(self)

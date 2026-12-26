@@ -89,7 +89,7 @@ public struct ManagedTrafficRules: Equatable, Sendable {
     /// Which addresses of a website can go the way the list says.
     public struct Filter: Equatable, Sendable {
         fileprivate let listed: Bool
-        fileprivate let direct: [IPv4CIDR], ranges: [IPv4CIDR]?
+        public let direct: [IPv4CIDR], ranges: [IPv4CIDR]?
         fileprivate let resolvers: [IPv4Address]
         public func accepts(_ address: IPv4Address) -> Bool {
             guard !ManagedTrafficRules.neverUsed.contains(where: { $0.contains(address) }) else { return false }

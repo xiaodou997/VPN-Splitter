@@ -267,6 +267,18 @@ private func applied6() -> String { String(Trace.shared.read().last { $0.hasPref
             run.stop(); await finished()
         }
 
+        // The part for selected applications hears where the tunnel runs once it works, about every
+        // other network, and at the end first of all.
+        ToldPaths.listen()
+        run = try Run(rules: "", scope: .unlisted); precondition(ToldPaths.take() == []); await run.connected()
+        precondition(ToldPaths.take() == ["en0 0.0.0.0/0"])
+        ManagedUnderlayMonitor.latest!.become(.failure(.network)); await wait { count("network_waiting") == 1 }
+        precondition(ToldPaths.take() == ["- 0.0.0.0/0"])
+        ManagedUnderlayMonitor.latest!.become(.success(.init(gateway: "10.1.2.1", lan: "10.1.2.0/24", interface: "en7"))); await wait { count("network_followed") == 1 }
+        precondition(ToldPaths.take() == ["en7 0.0.0.0/0"])
+        run.stop(); precondition(ToldPaths.take() == ["end"]); await finished(); precondition(ToldPaths.take() == [])
+        ManagedTunnelPaths.changed = nil
+
         // Reasons found before anything is changed.
         for (first, server, rules, reason) in [
             (.failure(.network), "203.0.113.9:51820", "10.77.0.0/24", .network),

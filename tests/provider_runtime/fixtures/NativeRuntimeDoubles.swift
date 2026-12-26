@@ -11,13 +11,24 @@ final class ManagedExtensionRuntime {
     func finishRun(_ attempt: UUID) { Trace.shared.record("finishRun") }
 }
 struct ManagedUnderlaySnapshot: Equatable, Sendable {
-    var gateway = "192.168.1.1", lan = "192.168.1.0/24", mtu = 1500
+    var gateway = "192.168.1.1", lan = "192.168.1.0/24", mtu = 1500, interface = "en0"
     func constraints(context: PlanContext) throws -> IPv4ConstraintInput {
         .init(context: context, infrastructure: [
             .init(id: "physical-gateway", role: .physicalGateway, cidr: try IPv4CIDR(gateway + "/32")),
             .init(id: "physical-lan-0", role: .physicalLAN, cidr: try IPv4CIDR(lan))])
     }
     func resolvedMTU(_ configured: Int?) throws -> Int { min(configured ?? 1280, mtu - 80) }
+}
+/// What the part for selected applications was told about the tunnel, in order.
+@MainActor
+enum ToldPaths {
+    static private(set) var all: [ManagedTunnelPath?] = []
+    static func listen() { ManagedTunnelPaths.changed = { path, provider in precondition((path == nil) == (provider == nil)); all.append(path) } }
+    /// "en0 -" is a network under a tunnel that takes everything, "- 10.0.0.0/8" none under one that does not.
+    static func take() -> [String] {
+        defer { all = [] }
+        return all.map { path in path.map { ($0.physical ?? "-") + " " + ($0.ranges.isEmpty ? "-" : $0.ranges.map(\.description).joined(separator: ",")) } ?? "end" }
+    }
 }
 @MainActor
 final class ManagedUnderlayMonitor {

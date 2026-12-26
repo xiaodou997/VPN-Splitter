@@ -15,6 +15,13 @@ public struct ApplicationFlowPlan: Codable, Equatable, Sendable {
         (96, 4), (112, 5), (120, 6), (124, 7), (126, 8), (128, 2), (192, 3)
     ]
 
+    /// Next to this app's own tunnel, for which addresses of both families matter (ADR-MG-APP-01).
+    public static let ipv6Networks: [(first: String, prefix: Int)] = [("2000::", 3)]
+    public enum Tunnel: String, Codable, Sendable {
+        /// Out of the VPN that everything else uses, or into the VPN that only selected things use.
+        case around, through
+    }
+
     public struct Source: Codable, Hashable, Sendable {
         public let identifier: String
         public let code: Data
@@ -47,7 +54,7 @@ public struct ApplicationFlowPlan: Codable, Equatable, Sendable {
 
     // V4 decoded every identity as DIRECT. A new required key makes both
     // mixed-version combinations fail even outside preference negotiation.
-    private enum CodingKeys: String, CodingKey { case applications = "assignments", interfaceIndex, scoped, resolvers }
+    private enum CodingKeys: String, CodingKey { case applications = "assignments", interfaceIndex, scoped, resolvers, tunnel }
     public let applications: [Identity]
     public let interfaceIndex: UInt32
     public let scoped: Bool
@@ -55,8 +62,16 @@ public struct ApplicationFlowPlan: Codable, Equatable, Sendable {
     /// port 53 does, because they can have no direct route (ADR-EX-FLOW-16).
     public let resolvers: [UInt32]
     public static let resolverLimit = 16
+    /// Nil next to the VPN of another application. Otherwise the extension knows the networks
+    /// itself, so the plan names none.
+    public let tunnel: Tunnel?
 
+    public init(applications: [Identity], tunnel: Tunnel) {
+        self.applications = applications; self.tunnel = tunnel
+        interfaceIndex = 0; scoped = false; resolvers = []
+    }
     public init(applications: [Identity], interfaceIndex: UInt32, scoped: Bool = false, resolvers: [UInt32] = []) {
+        tunnel = nil
         self.resolvers = resolvers
         self.scoped = scoped
         self.applications = applications
@@ -70,7 +85,7 @@ public struct ApplicationFlowPlan: Codable, Equatable, Sendable {
 
     public func sourceIndex() throws -> SourceIndex {
         let owners = Set(applications.map(\.identifier))
-        guard interfaceIndex > 0, interfaceIndex <= Int32.max,
+        guard tunnel == nil ? interfaceIndex > 0 && interfaceIndex <= Int32.max : interfaceIndex == 0 && !scoped,
               (1...ExternalFlowRulesWire.maxRules).contains(applications.count),
               applications.contains(where: { $0.delivery == .direct }),
               owners.count == applications.count, owners.allSatisfy(Self.allowed),
@@ -136,6 +151,8 @@ public struct ApplicationFlowPlan: Codable, Equatable, Sendable {
 
 public struct ApplicationFlowRequest: Codable, Sendable {
     public static let preference = "VPNSplitterApplicationsV8"
+    /// In its place next to this app's own tunnel: the system has to be told about IPv6 before a plan arrives.
+    public static let tunnelPreference = "VPNSplitterApplicationsTunnelV1"
     public static let maximumBytes = 32_768
     public let session: UUID
     public let sequence: UInt64

@@ -230,7 +230,7 @@ final class ManagedOpenVPNSession: ManagedTunnelSession {
         }, completion: completion)
     }
     func stop(completion: @escaping ProviderSessionController.Completion) {
-        epoch.invalidate(); monitor.stop(); lookup?.cancel(); sites.stop(); below.stop()
+        epoch.invalidate(); monitor.stop(); lookup?.cancel(); sites.stop(); below.stop(); ManagedTunnelPaths.end()
         controller.stop(completion: completion)
     }
     /// Also without a changed network: the server has usually given up on a sleeping Mac.
@@ -314,6 +314,7 @@ final class ManagedOpenVPNSession: ManagedTunnelSession {
         lost(); next = nil
         guard case .success(let network) = monitor.state else {
             event("network_waiting"); backend.engine.pause()
+            if let plan { ManagedTunnelPaths.use(nil, plan.filter, provider) }
             return
         }
         event("network_changed")
@@ -362,13 +363,14 @@ final class ManagedOpenVPNSession: ManagedTunnelSession {
             guard epoch.current() != nil else { return false }
             plan = value
             below.use(value.resolvers, value.filter, mtu: value.mtu)
+            ManagedTunnelPaths.use(network, value.filter, provider)
             epoch.authorization.recordSites(value.sites)
             return true
         } catch { end(error as? ManagedRunFailure ?? .settings); return false }
     }
     private func end(_ failure: ManagedRunFailure?) {
         if reason == nil, epoch.current() != nil || failure == nil { reason = failure }
-        epoch.invalidate(); monitor.stop(); lookup?.cancel(); sites.stop(); below.stop()
+        epoch.invalidate(); monitor.stop(); lookup?.cancel(); sites.stop(); below.stop(); ManagedTunnelPaths.end()
         controller.contextChanged()
     }
     private func handle(_ value: ProviderSessionEvent) {
@@ -385,7 +387,7 @@ final class ManagedOpenVPNSession: ManagedTunnelSession {
             event("failed_" + failure.rawValue + (reason.map { "_\($0)" } ?? ""))
             if started || failure == .cleanupUnconfirmed { provider?.cancelTunnelWithError((reason ?? .unavailable).error) }
         case .backendQuiescent:
-            epoch.invalidate(); monitor.stop(); lookup?.cancel(); sites.stop(); below.stop()
+            epoch.invalidate(); monitor.stop(); lookup?.cancel(); sites.stop(); below.stop(); ManagedTunnelPaths.end()
             ManagedExtensionRuntime.shared?.finishRun(epoch.identity.session)
             event("backend_quiescent_network_restore_NOT_OBSERVED")
             ManagedSessionSlot.release(self)

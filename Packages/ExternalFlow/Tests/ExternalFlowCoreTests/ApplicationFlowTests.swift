@@ -5,6 +5,8 @@ import Foundation
 import XCTest
 #if os(macOS)
 @testable import ExternalFlowProvider
+import Network
+import PolicyCore
 #endif
 
 final class ApplicationFlowTests: XCTestCase {
@@ -44,6 +46,63 @@ final class ApplicationFlowTests: XCTestCase {
         XCTAssertEqual(index.match(identifier: helper, code: bCode), .unverified)
         XCTAssertEqual(index.match(identifier: helper + ".other", code: first), .unselected)
     }
+
+    /// Next to this app's own tunnel (ADR-MG-APP-01) the plan names no network at all.
+    func testAPlanBesideATunnelNamesOnlyTheDirection() throws {
+        for tunnel in [ApplicationFlowPlan.Tunnel.around, .through] {
+            let plan = ApplicationFlowPlan(applications: [a, b], tunnel: tunnel)
+            let request = ApplicationFlowRequest(session: id, sequence: 0, plan: plan)
+            var lease = ApplicationFlowLease(session: id, now: .now)
+            try lease.accept(ApplicationFlowRequest.read(JSONEncoder().encode(request)), now: .now)
+            XCTAssertEqual(lease.plan?.tunnel, tunnel); XCTAssertEqual(lease.plan?.interfaceIndex, 0); XCTAssertEqual(lease.plan?.scoped, false)
+        }
+        XCTAssertNil(plan.tunnel) // Next to the VPN of another application.
+        XCTAssertThrowsError(try ApplicationFlowPlan(applications: [a], interfaceIndex: 0).validated())
+        // Neither a network of its own nor routes on request.
+        func message(_ change: (inout [String: Any]) -> Void) throws -> Data {
+            let good = ApplicationFlowRequest(session: id, sequence: 0, plan: .init(applications: [a], tunnel: .around))
+            var top = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(good)) as? [String: Any])
+            var plan = try XCTUnwrap(top["plan"] as? [String: Any])
+            change(&plan); top["plan"] = plan
+            return try JSONSerialization.data(withJSONObject: top)
+        }
+        func accept(_ data: Data) throws {
+            var lease = ApplicationFlowLease(session: id, now: .now)
+            try lease.accept(ApplicationFlowRequest.read(data), now: .now)
+        }
+        XCTAssertNoThrow(try accept(message { _ in }))
+        for change: (inout [String: Any]) -> Void in [{ $0["interfaceIndex"] = 7 }, { $0["scoped"] = true }, { $0["tunnel"] = "elsewhere" }] {
+            XCTAssertThrowsError(try accept(message(change)))
+        }
+        XCTAssertNotEqual(ApplicationFlowRequest.preference, ApplicationFlowRequest.tunnelPreference)
+    }
+
+    #if os(macOS)
+    func testWhereAConnectionOfASelectedApplicationGoes() throws {
+        typealias Admission = RelayAdmission
+        let physical = RelayTunnel.Paths(physical: "en0", tunnel: nil)
+        let narrow = try RelayTunnel.Paths(physical: "en0", tunnel: nil, outside: [.init("192.168.1.0/24"), .init("198.51.100.9/32")],
+                                           ranges: [.init("10.0.0.0/8"), .init("192.168.0.0/16")])
+        func decide(_ host: String, _ tunnel: ApplicationFlowPlan.Tunnel?, _ paths: RelayTunnel.Paths?, _ port: NWEndpoint.Port = 443) -> Admission {
+            .decide(.hostPort(host: .init(host), port: port), tunnel, paths)
+        }
+        // Next to another VPN: IPv4 alone, as before.
+        XCTAssertEqual(decide("9.9.9.9", nil, nil), .relay); XCTAssertEqual(decide("2001:db8::1", nil, nil), .refuse)
+        // Out of the tunnel: both families, whatever the VPN accepts.
+        XCTAssertEqual(decide("9.9.9.9", .around, physical), .relay); XCTAssertEqual(decide("2001:db8::1", .around, physical), .relay)
+        XCTAssertEqual(decide("9.9.9.9", .around, narrow), .relay)
+        // Into it: only what it accepts and what is not next door. IPv6 is refused, so that the program takes IPv4.
+        XCTAssertEqual(decide("9.9.9.9", .through, physical), .relay); XCTAssertEqual(decide("9.9.9.9", .through, narrow), .leave)
+        XCTAssertEqual(decide("10.1.2.3", .through, narrow), .relay); XCTAssertEqual(decide("192.168.2.1", .through, narrow), .relay)
+        XCTAssertEqual(decide("192.168.1.20", .through, narrow), .leave); XCTAssertEqual(decide("198.51.100.9", .through, narrow), .leave)
+        XCTAssertEqual(decide("2001:db8::1", .through, physical), .refuse); XCTAssertEqual(decide("9.9.9.9", .through, nil), .refuse)
+        // Names are looked up as for everything else, and a socket without a destination is taken.
+        for tunnel in [ApplicationFlowPlan.Tunnel.around, .through, nil] {
+            XCTAssertEqual(decide("9.9.9.9", tunnel, physical, 53), .refuse); XCTAssertEqual(Admission.decide(nil, tunnel, physical), .relay)
+            XCTAssertEqual(decide("9.9.9.9", tunnel, physical, 0), .refuse)
+        }
+    }
+    #endif
 
     func testRejectsAmbiguousOrUnboundedGrantsAndLegacyMessages() throws {
         typealias Source = ApplicationFlowPlan.Source

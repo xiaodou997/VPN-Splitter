@@ -191,6 +191,21 @@ private func profile(_ servers: String...) -> Data {
         precondition(applied().contains("- 192.168.1.0,198.51.100.20,203.0.113.9"), applied())
         run.stop(); await finished()
 
+        // The part for selected applications hears where the tunnel runs. A lost session keeps it.
+        ToldPaths.listen()
+        run = try await running(rules: "", scope: .unlisted)
+        precondition(ToldPaths.take() == ["en0 -"])
+        engine.say(.reconnecting); await wait { run.provider.reasserting }
+        engine.assign(); await wait { !run.provider.reasserting }
+        precondition(ToldPaths.take() == [])
+        ManagedUnderlayMonitor.latest!.become(.failure(.network)); await wait { count("network_waiting") == 1 }
+        precondition(ToldPaths.take() == ["- -"])
+        ManagedUnderlayMonitor.latest!.become(.success(.init(interface: "en7"))); await wait { count("network_changed") == 1 }
+        engine.assign(); await wait { !run.provider.reasserting }
+        precondition(ToldPaths.take() == ["en7 -"])
+        run.stop(); precondition(ToldPaths.take() == ["end"]); await finished()
+        ManagedTunnelPaths.changed = nil
+
         // IPv6 follows the list, whether the server carries it or not.
         ManagedSiteLookup.become(vpn: ["a.invalid": ["198.51.100.20", "2001:db8::1"]])
         run = try await running(rules: "a.invalid", dns: ["10.8.0.1"])

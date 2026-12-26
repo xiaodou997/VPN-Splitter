@@ -179,7 +179,7 @@ private struct ReplyBox: @unchecked Sendable {
 /// endpoint-keyed bounded NAT (FLOW-03); unmatched flows still return false.
 /// While paused via provider message (ADR-EX-INT-08), matched flows are closed
 /// instead of relayed.
-public final class ExternalTransparentProbeProvider: NETransparentProxyProvider, @unchecked Sendable {
+public final class ExternalTransparentProbeProvider: NETransparentProxyProvider, NEAppProxyUDPFlowHandling, @unchecked Sendable {
     private let applicationHost = Bundle.main.object(forInfoDictionaryKey: "VPNApplicationSplit") as? String
     // Late writes from a stopping relay must stay with its own counters.
     private struct Runtime {
@@ -189,6 +189,9 @@ public final class ExternalTransparentProbeProvider: NETransparentProxyProvider,
     private let lock = NSLock()
     private var runtime = Runtime()
     private var current: Runtime { lock.withLock { runtime } }
+    /// This session belongs to our own tunnel, which runs in this process (ADR-MG-APP-01).
+    private var besideTunnel = false
+    private var beside: Bool { lock.withLock { besideTunnel } }
 
     public override func startProxy(options: [String : Any]? = nil,
                                     completionHandler: @escaping @Sendable ((any Error)?) -> Void) {
@@ -196,15 +199,20 @@ public final class ExternalTransparentProbeProvider: NETransparentProxyProvider,
         let previous = lock.withLock { let previous = runtime; runtime = next; return previous }
         previous.engine.stop()
         let (engine, counters) = (next.engine, next.counters)
+        lock.withLock { besideTunnel = false }
         if let marker = applicationHost {
             guard marker == "Product1",
                   let config = (protocolConfiguration as? NETunnelProviderProtocol)?.providerConfiguration,
-                  config.count == 1, let id = config[ApplicationFlowRequest.preference] as? String,
+                  config.count == 1, let entry = config.first, let id = entry.value as? String,
+                  [ApplicationFlowRequest.preference, ApplicationFlowRequest.tunnelPreference].contains(entry.key),
                   let session = UUID(uuidString: id) else {
                 completionHandler(ApplicationFlowError.invalid)
                 return
             }
-            engine.start(policy: nil, session: session) { [weak self, weak engine] in
+            let beside = entry.key == ApplicationFlowRequest.tunnelPreference
+            guard !beside || RelayTunnel.shared.paths != nil else { completionHandler(ApplicationFlowError.unavailable); return }
+            lock.withLock { besideTunnel = beside }
+            engine.start(policy: nil, session: session, beside: beside) { [weak self, weak engine] in
                 guard let self, let engine, self.current.engine === engine else { return }
                 self.cancelProxyWithError(ApplicationFlowError.expired)
             }
@@ -215,11 +223,12 @@ public final class ExternalTransparentProbeProvider: NETransparentProxyProvider,
         // An address wildcard with an any-port wildcard is not a valid
         // transparent proxy endpoint. Use explicit nonzero IPv4 prefixes so
         // IPv6 and loopback UDP never enter the app's per-endpoint relay.
-        let networks: [(NWEndpoint?, Int)]
+        var networks: [(NWEndpoint?, Int)]
         if applicationHost != nil {
             networks = ApplicationFlowPlan.ipv4Networks.map { first, prefix in
                 (.hostPort(host: .init("\(first).0.0.0"), port: .any), prefix)
             }
+            if beside { networks += ApplicationFlowPlan.ipv6Networks.map { (.hostPort(host: .init($0.first), port: .any), $0.prefix) } }
         } else {
             networks = [(nil, 0)]
         }
@@ -265,6 +274,14 @@ public final class ExternalTransparentProbeProvider: NETransparentProxyProvider,
         if let udp = flow as? NEAppProxyUDPFlow { return engine.handle(udp, counters: counters) }
         counters.record(.other, source: flow.metaData.sourceAppSigningIdentifier, hasHostname: flow.remoteHostname != nil)
         return false
+    }
+
+    /// Next to our own tunnel the first endpoint already decides about local and IPv6 addresses.
+    /// Everywhere else the decision stays as it is.
+    public func handleNewUDPFlow(_ flow: NEAppProxyUDPFlow, initialRemoteFlowEndpoint remoteEndpoint: NWEndpoint) -> Bool {
+        guard beside else { return handleNewFlow(flow) }
+        let context = current
+        return context.engine.handle(flow, first: remoteEndpoint, counters: context.counters)
     }
 
     /// The application target accepts only generation-bound submissions and renewals.
