@@ -21,6 +21,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools/external"))
+import licenses
 from flow_project import generate, network_extensions, tunnel_group, APP_ID, EXTENSION_ID as EXT_ID, ROUTE_SERVICE, service_plist
 
 
@@ -236,6 +237,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.applications:
             if not (app / "Contents/Resources/mascot-owl.webp").is_file():
                 raise ValueError("application-assets")
+            licenses.check(app, (project.parent / licenses.FOLDER / licenses.INDEX).read_bytes())
             daemon = app / "Contents/Library/LaunchDaemons" / (ROUTE_SERVICE + ".plist")
             embedded = app / "Contents/Library/LaunchServices/VPNRouteService"
             if (daemon.is_symlink() or plistlib.loads(daemon.read_bytes()) != service_plist() or

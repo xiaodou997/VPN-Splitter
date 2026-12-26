@@ -4,6 +4,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 PACKAGE = ROOT / 'Packages/ExternalFlow'
+sys.path.insert(0, str(ROOT / 'tools/external'))  # The build scripts import each other by name.
 
 class ExternalFlowContracts(unittest.TestCase):
     def provider_sources(self):
@@ -225,7 +226,7 @@ class ExternalFlowContracts(unittest.TestCase):
                 for token in ['ExternalPreviewApp.swift', 'ApplicationSplitPanel.swift', 'NativeApplicationProxy.swift',
                               'ApplicationReview.swift', 'ApplicationReviewPanel.swift',
                               'ApplicationRouteInspection.swift', 'ApplicationInspectionModel.swift',
-                              'mascot-owl.webp', 'VPN_APPLICATION_HOST']:
+                              'mascot-owl.webp', '/Licenses', 'VPN_APPLICATION_HOST']:
                     self.assertEqual(token in graph, applications)
                 self.assertEqual('FlowProbeApp.swift' in graph, not applications)
                 self.assertNotIn('VPNExternalHelper', graph)
@@ -449,6 +450,36 @@ class ExternalFlowContracts(unittest.TestCase):
             self.assertIn(token, store)
         for forbidden in ['startVPNTunnel', 'NETransparentProxyManager', 'payload']:
             self.assertNotIn(forbidden, store)
+
+    def test_the_app_carries_the_licenses_of_what_it_contains(self):
+        # ADR-DIST-LIC-01
+        import licenses, tempfile
+        core = json.loads((ROOT / 'third-party/openvpn/build-lock.json').read_text())['sources']['openvpn3']
+        wireguard = ['VPN Splitter', 'WireGuardKit', 'wireguard-go', 'Go']
+        names = {(False, False): wireguard[:1], (True, False): wireguard,
+                 (True, True): wireguard + ['OpenVPN 3 Core', 'Unicode 转换代码', 'Asio', 'OpenSSL']}
+        for (first, second), expected in names.items():
+            with self.subTest(expected=expected), tempfile.TemporaryDirectory() as directory:
+                app = Path(directory) / 'VPN Splitter.app'
+                resources = app / 'Contents/Resources'; resources.mkdir(parents=True)
+                with self.assertRaises(ValueError): licenses.check(app)
+                index = licenses.write(ROOT, resources, wireguard=first, openvpn=second) / licenses.INDEX
+                data = index.read_bytes(); items = json.loads(data)
+                self.assertEqual([item['name'] for item in items], expected)
+                # The app decodes exactly these fields.
+                self.assertTrue(all(set(item) == {'name', 'version', 'license', 'copyright', 'source', 'note', 'text'} for item in items))
+                licenses.check(app, data)
+                with self.assertRaises(ValueError): licenses.check(app, data + b' ')
+                index.write_text('[]')
+                with self.assertRaises(ValueError): licenses.check(app)
+                if second:
+                    notice = items[4]
+                    self.assertIn('Mozilla Public License', notice['text'])
+                    self.assertIn(core['revision'], notice['note']); self.assertEqual(notice['source'], core['url'])
+        for name in ['flow-build.py', 'product-dmg.py']:
+            self.assertIn('licenses.check(app', (ROOT / 'tools/external' / name).read_text())
+        # The three pinned Go modules share one text; it is the one that is shown.
+        self.assertIn('Copyright 2009 The Go Authors', (ROOT / 'third-party/wireguard-go/go.LICENSE.reference').read_text())
 
     def test_provider_source_parses_for_mac(self):
         directory = PACKAGE / 'Sources/ExternalFlowProvider'

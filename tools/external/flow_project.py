@@ -5,6 +5,7 @@ import copy, hashlib, importlib.util, json, os
 from datetime import datetime, timezone
 from pathlib import Path
 import plistlib
+import licenses
 
 def load_generator(root: Path):
     spec = importlib.util.spec_from_file_location("s1_generator", root / "tools/s1/generate-project.py")
@@ -149,6 +150,10 @@ def generate(root: Path, run: Path, generator=None, *, applications=False, signe
                     path=str(root / "assets/branding/mascot-owl.webp"), sourceTree="<absolute>")
         objects[gen.ident("root")]["children"].append(brand)
         objects[gen.ident("app.resources")]["files"].append(add("owl.build", isa="PBXBuildFile", fileRef=brand))
+        texts = licenses.write(root, folder, wireguard=wireguard, openvpn=openvpn)
+        notices = add("licenses", isa="PBXFileReference", lastKnownFileType="folder", path=str(texts), sourceTree="<absolute>")
+        objects[gen.ident("root")]["children"].append(notices)
+        objects[gen.ident("app.resources")]["files"].append(add("licenses.build", isa="PBXBuildFile", fileRef=notices))
     tunnel_sources = [base / "main.swift"]
     if wireguard: tunnel_sources += [root / name for name in TUNNEL_SOURCES]
     if openvpn: tunnel_sources += [root / name for name in OPENVPN_SOURCES]

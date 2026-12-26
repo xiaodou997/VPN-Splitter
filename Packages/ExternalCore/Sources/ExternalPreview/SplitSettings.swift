@@ -19,7 +19,9 @@ enum SplitSettingsTab: String, CaseIterable {
 struct SplitSettings: View {
     @ObservedObject var product: SplitProduct
     @ObservedObject var preferences: ConsumerPreferences
+    var components = OpenSourceComponent.bundled
     @AppStorage("splitSettingsTab") private var tab = SplitSettingsTab.general.rawValue
+    @State private var licenses = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 20) {
@@ -58,6 +60,12 @@ struct SplitSettings: View {
             SplitSettingsRow(title: "VPN Splitter", detail: "清单和连接信息只保存在这台 Mac，不会自动上传。") {
                 if let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String {
                     Text("构建号 \(build)").foregroundStyle(SplitStyle.muted)
+                }
+            }
+            if !components.isEmpty {
+                Divider()
+                SplitSettingsRow(title: "开源许可", detail: "应用里使用的开源代码和它们的许可。") {
+                    Button("查看…") { licenses = true }.sheet(isPresented: $licenses) { OpenSourceSheet(components: components) }
                 }
             }
         }

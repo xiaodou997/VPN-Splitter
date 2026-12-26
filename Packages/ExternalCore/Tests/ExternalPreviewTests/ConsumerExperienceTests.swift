@@ -126,5 +126,15 @@ final class ConsumerExperienceTests: XCTestCase {
         XCTAssertNil(defaults.object(forKey: UnifiedTunnel.key))
         XCTAssertNil(defaults.object(forKey: "selectedWireGuardDraftID"))
     }
+
+    func testLicensesAreReadWholeOrNotAtAll() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: file) }
+        XCTAssertEqual(OpenSourceComponent.read(nil), []); XCTAssertEqual(OpenSourceComponent.read(file), [])
+        try Data(#"[{"name":"Core","version":"1.2","license":"MPL-2.0","copyright":"C","source":"https://example.org","note":"","text":"Terms"}]"#.utf8).write(to: file)
+        XCTAssertEqual(OpenSourceComponent.read(file).map(\.title), ["Core 1.2"])
+        try Data(#"[{"name":"Core","version":""}]"#.utf8).write(to: file) // No text: the row is not shown at all.
+        XCTAssertEqual(OpenSourceComponent.read(file), [])
+    }
 }
 #endif

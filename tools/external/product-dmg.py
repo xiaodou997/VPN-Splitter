@@ -8,6 +8,7 @@ import plistlib
 import subprocess
 import tempfile
 
+import licenses
 from flow_project import ROUTE_SERVICE, service_plist
 
 
@@ -30,6 +31,10 @@ def main():
             plistlib.loads(daemon.read_bytes()) != service_plist() or
             not (app / 'Contents/Library/LaunchServices/VPNRouteService').is_file()):
         parser.error('Missing application or service identity')
+    try:
+        licenses.check(app)
+    except (ValueError, KeyError, TypeError):
+        parser.error('Missing open source licenses')
     target = app.parent / 'VPN Splitter.dmg'
     if target.exists() or target.is_symlink():
         parser.error('Refusing to replace an existing disk image')

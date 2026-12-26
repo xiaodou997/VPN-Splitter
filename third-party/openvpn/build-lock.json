@@ -35,7 +35,6 @@
   "defines": ["USE_ASIO", "ASIO_STANDALONE", "USE_OPENSSL", "OPENVPN_EXTERNAL_TUN_FACTORY", "OPENVPN_CORE_API_VISIBILITY_HIDDEN"],
   "not_built": ["lz4", "lzo", "snappy", "xxHash", "jsoncpp", "OpenVPN 2.x"],
   "open_gates": [
-    "source availability notice for the MPL files in the shipped app",
     "signed provider activation and a session with a real server",
     "sleep, network change and long sessions on a real Mac"
   ]

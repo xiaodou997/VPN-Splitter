@@ -110,9 +110,15 @@ final class ScreenTests: XCTestCase {
         try await home("8-vpn-list")
         try await draw("9-account", ConnectionAccountSheet(connections: connections, draft: draft, connect: {}), width: 420, height: 400)
         try await draw("10-manage", ConnectionManager(connections: connections, locked: false), width: 500, height: 330)
+        // Written by tools/external/licenses.py; without it the row is not there, as in a development build.
+        let licenses = OpenSourceComponent.read(ProcessInfo.processInfo.environment["VPNSPLITTER_LICENSES"].map { URL(fileURLWithPath: $0) })
+        if let core = licenses.first(where: { $0.license == "MPL-2.0" }) {
+            try await draw("22-licenses", OpenSourceSheet(components: licenses), width: 640, height: 490)
+            try await draw("23-license", OpenSourceSheet(components: licenses, shown: core), width: 640, height: 490)
+        }
         for tab in SplitSettingsTab.allCases {
             UserDefaults.standard.set(tab.rawValue, forKey: "splitSettingsTab")
-            try await draw("11-settings-\(tab)", SplitSettings(product: product, preferences: preferences), width: 580, height: 520)
+            try await draw("11-settings-\(tab)", SplitSettings(product: product, preferences: preferences, components: licenses), width: 580, height: 520)
         }
         UserDefaults.standard.removeObject(forKey: "splitSettingsTab")
         try await draw("12-help", SplitHelp(product: product), width: 500, height: 470)
