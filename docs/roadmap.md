@@ -2,6 +2,8 @@
 
 ## 当前交付与下一步
 
+2026-12-26 · S4-04 P3 [签名版真机测试](evidence/real-test-2026-12-26.md)，进行中。签名、公证和安装通过。Chrome 直连、其他程序走原 VPN、关闭后恢复，在 0717 版上各确认过一次。测试发现 6 个缺陷，都已修改并通过离线测试，见 [ADR-EX-FLOW-16](adr/ADR-EX-FLOW-16-addresses-without-a-direct-route.md)、[17](adr/ADR-EX-FLOW-17-capacity-for-a-browser.md)、[18](adr/ADR-EX-FLOW-18-one-proxy-configuration.md) 和 [ADR-EX-INT-19](adr/ADR-EX-INT-19-broadcast-and-multicast-rows.md)。含全部修正的 0755 版已签名公证，尚未在真机上开启。
+
 2026-12-26 · S4/S5-04 [DIST-UNINST-01 完整卸载、DIAG-SITE-01 查网站走哪条路](evidence/dist-uninst-01-diag-site-01.md)，决策见 [ADR-DIST-UNINST-01](adr/ADR-DIST-UNINST-01-uninstall.md) 和 [ADR-DIAG-SITE-01](adr/ADR-DIAG-SITE-01-which-way-a-site-goes.md)。“设置 → 高级”里可以一次移除 VPN 配置、网络扩展和后台服务，清单和连接默认保留。首页可以查一个网站现在走 VPN 还是直接连接，和清单不一致时直接说明。离线测试和苹果 SDK 编译通过，没有在真实系统上卸载过，测试项已加进 [VPN 配置文件测试单](mac-test-vpn-file.md)和[网站与 IP 测试单](mac-test-sites.md)。
 
 2026-12-26 · S2/S3/S5 [MG-INFO-01 连接信息、DIST-LIC-01 开源许可](evidence/mg-info-01-dist-lic-01.md)，决策见 [ADR-MG-INFO-01](adr/ADR-MG-INFO-01-connection-info.md) 和 [ADR-DIST-LIC-01](adr/ADR-DIST-LIC-01-licenses-in-the-app.md)。用 .conf 或 .ovpn 连上后，首页显示服务器、时长和流量。设置里能看到编进应用的开源组件、许可全文和 OpenVPN 源码的地址。离线测试和苹果 SDK 编译通过，真机未执行，测试项已加进 [VPN 配置文件测试单](mac-test-vpn-file.md)。
