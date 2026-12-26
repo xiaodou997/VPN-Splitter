@@ -13,13 +13,13 @@
 | P-05/06、WG-05 | 独立连接确认发送严格 run-v2；旧 v1 交付检查仍无网络；集成 Provider 调用真实 backend | GUI/权限/真实连接/取消/断开待验；本次 unsigned 只编译 |
 | RULE-05、REL-02 | 原控制器 + 单会话持有、观察快照绑定 epoch、变化即撤销、无自动重连 | 非协作系统偏好变更无原子 CAS；更广网络变化、重连质量和持久化恢复仍待完善 |
 | SEC-01 | 精确 Team/角色 OS XPC gate；App 私有 Keychain；消费后的连接租约随失效撤销 | 原生签名接受/拒绝、锁屏/用户切换/退出验收；不新增共享 Keychain，不改 LocalDev ACL |
-| REL-01、UX-04/05 | 实际 NE 状态显示，设置 ACK/engine ready/握手未验证分开；运行失败静态代码 | 握手/统计采集和真实目标探测未实现；不能由 connected 推出全部规则已验证 |
+| REL-01、UX-04/05 | 实际 NE 状态显示，设置 ACK/engine ready/握手未验证分开；运行失败静态代码 | 流量和时长已由 [MG-INFO-01](evidence/mg-info-01-dist-lic-01.md) 实现，待真机；真实目标探测未实现；不能由 connected 推出全部规则已验证 |
 | FAIL-03、DIAG-02 | 取消/超时等待原 apply，关闭 engine 后 clear；迟到清除不升级成功；不确定资源保留 | 独立路由/DNS 恢复观察仍未实现；崩溃/系统晚回调真实行为未验收，nil ACK 不算系统恢复 |
 | WG-05 运行质量 | 切网或睡眠主动停止，授权断开空闲会话也撤销 | 睡醒/切网自动重连、长时稳定性、性能和异常退出恢复后续实现与验收 |
 | DNS-01～05、S2 | 保留原 DNS/域名目标；首轮含 DNS 字段明确拒绝 | Split DNS、来源/TTL/更新/共享 IP 冲突等未接通 |
 | OV-01～08、S3 | [OV-INT-01](evidence/ov-int-01-openvpn-product.md)：导入、认证、服务器下发内容的处理、三种走法和重连已接通；本机真实协议 PASS，unsigned 编译 PASS | 签名、真实服务器、双出口、DNS、睡眠和切网 NOT RUN；MFA/SSO、.p12、tls-crypt-v2 不支持并明确提示 |
 | EX-01～08、S4 | S0 样本保留；EX-INT-01 当前服务/接口/数字路由只读采集、单一全局隧道形态和规则预览代码；未知/多路径/保护范围/路由冲突拒绝 | 02 新增真实 PF_ROUTE 与有限事务/回滚/root 意图日志；原生构建、路由行为/双路径仍未验，签名认证 Helper 与 GUI 写入仍未实现；预览仍只读，不能声称原子删除权或完整恢复 |
-| DIST-01/02、S5 | 正式可重复集成构建入口已有代码；本次 unsigned 集成构建用户报告通过 | Developer ID、公证、DMG、依赖可达漏洞/许可及原业务最终替代未验收 |
+| DIST-01/02、S5 | 正式可重复集成构建入口已有代码；本次 unsigned 集成构建用户报告通过；应用内许可已由 [DIST-LIC-01](evidence/mg-info-01-dist-lic-01.md) 实现 | Developer ID、公证、DMG、依赖可达漏洞及原业务最终替代未验收 |
 
 ## 证据与边界
 

@@ -74,7 +74,7 @@ swift test --package-path Packages/PolicyCore -c release -Xswiftc -warnings-as-e
 | OpenVPN .ovpn | VPN-Splitter | 证书或账号密码登录、服务器配置审核和本地分流；不支持一次性验证码 |
 | 现有官方/定制客户端 | 原客户端 | 经验证的全局 VPN + DIRECT 例外 |
 
-用配置文件连接时，IPv6 跟随同一份清单（[ADR-MG-IP6-01](docs/adr/ADR-MG-IP6-01-ipv6-in-a-connection.md)，待真机验证）；保持已有 VPN 时只处理 IPv4。不提供按 App/进程、多 VPN 叠加、完整 IPv6、REJECT 执行或系统级 Kill Switch。域名能力是受限 DNS-derived，不保证共享 IP 严格隔离；External Route Helper 对 DOMAIN-SUFFIX 仅解析规则写明的域名本身。External 不承诺 Include，默认不改第三方 DNS。不支持的策略拒绝启用。
+用配置文件连接时，IPv6 跟随同一份清单（[ADR-MG-IP6-01](docs/adr/ADR-MG-IP6-01-ipv6-in-a-connection.md)，待真机验证）；保持已有 VPN 时只处理 IPv4。连上后首页显示服务器、时长和流量（[ADR-MG-INFO-01](docs/adr/ADR-MG-INFO-01-connection-info.md)，待真机验证）。不提供按 App/进程、多 VPN 叠加、完整 IPv6、REJECT 执行或系统级 Kill Switch。域名能力是受限 DNS-derived，不保证共享 IP 严格隔离；External Route Helper 对 DOMAIN-SUFFIX 仅解析规则写明的域名本身。External 不承诺 Include，默认不改第三方 DNS。不支持的策略拒绝启用。
 
 ## 设计、实现与证据
 
@@ -106,4 +106,4 @@ swift test --package-path Packages/PolicyCore -c release -Xswiftc -warnings-as-e
 
 ## 安全与许可证
 
-真实配置、私钥、密码、令牌、签名资料、未脱敏日志不进仓库或公开 Issue。`.local/` 和 `Signing.local.xcconfig` 仅留本机，忽略规则不是隐私安全保证。自有代码为 [MIT](LICENSE)，依赖另审查。开发约定见 [AGENTS.md](AGENTS.md)。
+真实配置、私钥、密码、令牌、签名资料、未脱敏日志不进仓库或公开 Issue。`.local/` 和 `Signing.local.xcconfig` 仅留本机，忽略规则不是隐私安全保证。自有代码为 [MIT](LICENSE)，编进应用的第三方组件和许可在应用的“设置 → 通用 → 开源许可”里列出（[ADR-DIST-LIC-01](docs/adr/ADR-DIST-LIC-01-licenses-in-the-app.md)），新依赖另审查。开发约定见 [AGENTS.md](AGENTS.md)。

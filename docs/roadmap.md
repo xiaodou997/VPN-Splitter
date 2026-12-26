@@ -2,6 +2,8 @@
 
 ## 当前交付与下一步
 
+2026-12-26 · S2/S3/S5 [MG-INFO-01 连接信息、DIST-LIC-01 开源许可](evidence/mg-info-01-dist-lic-01.md)，决策见 [ADR-MG-INFO-01](adr/ADR-MG-INFO-01-connection-info.md) 和 [ADR-DIST-LIC-01](adr/ADR-DIST-LIC-01-licenses-in-the-app.md)。用 .conf 或 .ovpn 连上后，首页显示服务器、时长和流量。设置里能看到编进应用的开源组件、许可全文和 OpenVPN 源码的地址。离线测试和苹果 SDK 编译通过，真机未执行，测试项已加进 [VPN 配置文件测试单](mac-test-vpn-file.md)。
+
 2026-12-26 · S2/S3 [MG-IP6-01 用配置文件连接时处理 IPv6](evidence/mg-ip6-01-ipv6-in-a-connection.md)，决策见 [ADR-MG-IP6-01](adr/ADR-MG-IP6-01-ipv6-in-a-connection.md)。该走 VPN 的 IPv6 都进隧道，不再直接出去。VPN 支持 IPv6 就用，不支持就当场拒绝，程序改用 IPv4。WireGuard 和 OpenVPN、三种走法都一样。离线测试和苹果 SDK 编译通过，真机未执行，测试项已加进 [VPN 配置文件测试单](mac-test-vpn-file.md)。
 
 2026-12-25 · S2/S3 [MG-RULE-01 用配置文件连接时按网站分流](evidence/mg-rule-01-sites-in-a-connection.md)，决策见 [ADR-MG-RULE-01](adr/ADR-MG-RULE-01-sites-in-a-connection.md)。用 .conf 或 .ovpn 连接时，清单里可以加网站，两种协议相同。扩展每分钟更新网站的地址，配置文件或服务器给的 DNS 只用来查清单里的网站。离线测试和苹果 SDK 编译通过，真机未执行，测试项已加进 [VPN 配置文件测试单](mac-test-vpn-file.md)。
