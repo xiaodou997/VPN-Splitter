@@ -383,12 +383,18 @@ class ExternalFlowContracts(unittest.TestCase):
             self.assertNotIn(token, service)
         self.assertEqual(re.findall(r'public let sites: (.*)', wire), ['[RouteBlock]?'])
         # Both kinds keep the same limit in every layer.
+        # ADR-RULE-WILD-01: 64 written ones and 128 of names below a wildcard.
         self.assertIn('public static let hostLimit = 192', lease)
-        self.assertIn('public static let siteLimit = 64', lease)
-        self.assertIn('public static let maximumSites = 64', wire)
+        self.assertIn('public static let siteLimit = 192', lease)
+        self.assertIn('public static let maximumSites = 192', wire)
         self.assertRegex(kernel, r'ER_SCOPED_LIMIT 192\b')
-        self.assertRegex(kernel, r'ER_SESSION_LIMIT 256\b')
+        self.assertRegex(kernel, r'ER_SESSION_LIMIT 384\b')
         self.assertIn('static let hostLimit = 192', (ui / 'RouteSession.swift').read_text())
+        self.assertIn('static let siteLimit = ExternalSites.maximumRoutes + Wildcard.maximumAddresses', (ui / 'RouteSession.swift').read_text())
+        self.assertIn('public static let maximumAddresses = 128', (ROOT / 'Packages/PolicyCore/Sources/PolicyCore/Wildcards.swift').read_text())
+        # The service enters the port of this app in the system's DNS settings, and nothing else.
+        self.assertEqual(re.findall(r'SCDynamicStore(?:Set|Add|Remove|Notify)\w*', service), ['SCDynamicStoreAddTemporaryValue', 'SCDynamicStoreRemoveValue'])
+        self.assertIn('kSCPropNetDNSServerAddresses as String: ["127.0.0.1"]', service)
         sites = (ROOT / 'Packages/ExternalCore/Sources/ExternalCore/ExternalSites.swift').read_text()
         self.assertIn('public static let maximumRoutes = 64', sites)
         # Only one place in the app opens a session, and names stay out of logs and storage.

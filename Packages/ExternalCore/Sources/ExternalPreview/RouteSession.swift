@@ -12,6 +12,8 @@ import PolicyCore
     /// Returns the added hosts that got no row.
     @discardableResult
     func update(add: [UInt32], release: [UInt32], sites: [IPv4CIDR]?) async throws -> [UInt32]
+    /// The system asks this port on 127.0.0.1 for the domains and all below them. Nil ends that.
+    func answer(_ names: [String], port: UInt16?) async throws
     func leave() async throws
     func stop() async throws
     func close()
@@ -26,6 +28,7 @@ import PolicyCore
             RouteBlock(address: $0.networkAddress.rawValue, prefix: UInt8($0.prefixLength))
         })
     }
+    func answer(_ names: [String], port: UInt16?) async throws { try await client.send(.names, names: names, port: port) }
     func leave() async throws { try await client.send(.leave) }
     func stop() async throws {
         defer { client.close() }
@@ -83,6 +86,7 @@ import PolicyCore
     private(set) var parts: Set<Part> = []
     private(set) var hosts: Set<UInt32> = []
     private(set) var sites: [IPv4CIDR] = []
+    private var answering = false
     private var lost: (any Error)?
     private var last: Task<Void, Never>?
     private var waiting = 0
@@ -91,6 +95,7 @@ import PolicyCore
     private(set) var mismatch: String?
 
     nonisolated static let hostLimit = 192
+    nonisolated static let siteLimit = ExternalSites.maximumRoutes + Wildcard.maximumAddresses
     nonisolated static let anchor = ExternalIPv4PathProbe.Sample.upper.address.rawValue
 
     init(_ environment: RouteEnvironment) { self.environment = environment }
@@ -204,6 +209,15 @@ import PolicyCore
         }
     }
 
+    /// Until the part leaves or the session ends, the system asks this app for these names.
+    func answer(_ names: [String], port: UInt16) async throws {
+        try await serially {
+            try self.require(.sites)
+            try await self.send { try await $0.answer(names, port: port) }
+            self.answering = true
+        }
+    }
+
     /// The service ends a session that is silent for 10 seconds.
     func keepAlive() async throws {
         guard isOpen, ContinuousClock.now - sent > environment.silence else { return }
@@ -226,9 +240,9 @@ import PolicyCore
                     case .applications where !self.hosts.isEmpty:
                         try await self.send { try await $0.leave() }
                         self.hosts = []
-                    case .sites where !self.sites.isEmpty:
-                        try await self.send { try await $0.update(add: [], release: [], sites: []) }
-                        self.sites = []
+                    case .sites:
+                        if self.answering { try await self.send { try await $0.answer([], port: nil) }; self.answering = false }
+                        if !self.sites.isEmpty { try await self.send { try await $0.update(add: [], release: [], sites: []) }; self.sites = [] }
                     default: break
                     }
                 } catch { try await self.confirmGone() } // The whole session has ended.
@@ -283,6 +297,7 @@ import PolicyCore
         parts = []
         hosts = []
         sites = []
+        answering = false
         lost = reason
     }
 
@@ -311,7 +326,7 @@ extension ApplicationPath {
     /// session holds. No trust in an arbitrary /32 or network.
     func matches(_ initial: Self, hosts: Set<UInt32>, sites: [IPv4CIDR]) -> Bool {
         guard !hosts.isEmpty || !sites.isEmpty else { return self == initial }
-        guard hosts.count <= RouteSession.hostLimit, sites.count <= ExternalSites.maximumRoutes,
+        guard hosts.count <= RouteSession.hostLimit, sites.count <= RouteSession.siteLimit,
               physical == initial.physical, link == initial.link, vpn == initial.vpn,
               pattern == initial.pattern, dns == initial.dns, routes.isSuperset(of: initial.routes) else { return false }
         let additions = routes.subtracting(initial.routes)

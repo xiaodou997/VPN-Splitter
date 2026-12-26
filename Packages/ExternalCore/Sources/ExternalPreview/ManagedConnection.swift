@@ -69,7 +69,7 @@ struct ManagedRun {
         self.draft = draft; self.way = way; list = lists.saved(way)
         // Without any saved entry, everything uses the VPN; the connection stands for that list.
         binding = try ManagedDraftBinding(draft: draft.id, revision: Self.revision(lists.revision ?? draft.id, scope), metadata: metadata,
-                                          targets: scope == .applications ? "" : effect.rules.map(\.target).joined(separator: "\n"), scope: scope)
+                                          targets: scope == .applications ? "" : effect.rules.map(\.text).joined(separator: "\n"), scope: scope)
     }
     /// Both lists are one document with one revision. What the system keeps for one of them
     /// must not pass for the other.
@@ -253,7 +253,7 @@ final class ManagedConnection: ObservableObject {
                 }
                 saveAgain = true
                 before = applications.isEmpty ? nil : network()
-                names = run.binding.rules.sites
+                names = run.binding.rules.entries
                 resolvers = run.draft.wireGuard?.dnsServers // OpenVPN learns them from the server.
                 _ = try await port.deliver(.run, binding: run.binding) { [self] in
                     // Starting ours would make the system end another VPN.

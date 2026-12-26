@@ -21,12 +21,28 @@ final class RuleTransferTests: XCTestCase {
 
     /// A pattern must not be saved as something else than what it says.
     func testAPatternIsRefusedWithAReason() {
-        for text in ["*.example.org", "*example*", "https://*.example.org/a", "192.0.2.*"] {
+        for text in ["*example*", "*example.org", "www.*.org", "*.*.example.org", "https://a*.example.org/a", "192.0.2.*", "*", "example.*"] {
             XCTAssertThrowsError(try ExternalRuleTransfer.target(text), text) {
-                guard case .wildcard? = $0 as? RuleInputError else { return XCTFail("\($0)") }
-                XCTAssertTrue(($0 as? RuleInputError)?.message.contains("还不支持") == true)
+                guard case .wildcard? = $0 as? RuleInputError else { return XCTFail("\(text) \($0)") }
+                XCTAssertTrue(($0 as? RuleInputError)?.message.contains("*.example.com") == true)
             }
         }
+        for text in ["*.org", "*.cn"] { XCTAssertThrowsError(try ExternalRuleTransfer.target(text)) { XCTAssertEqual($0 as? RuleInputError, .broad(text)) } }
+        for text in ["*.", "*.192.0.2.1", "*.a..b", "*.-a.org"] { XCTAssertThrowsError(try ExternalRuleTransfer.target(text), text) }
+    }
+
+    func testEverythingBelowAName() throws {
+        for text in ["*.example.org", " *.Example.ORG ", "https://*.example.org/a", "*.example.org."] {
+            let rule = try ExternalRuleTransfer.target(text)
+            XCTAssertEqual(rule.kind, .domainSuffix, text); XCTAssertEqual(rule.target, "example.org", text); XCTAssertEqual(rule.text, "*.example.org")
+        }
+        // Next to the name alone, which means something else.
+        let rules = try ExternalRuleTransfer.targets("example.org *.example.org\n*.example.org")
+        XCTAssertEqual(rules.map(\.kind), [.domain, .domainSuffix])
+        let data = try ExternalRuleTransfer.encode(.init(rules: rules), way: .except), back = try ExternalRuleTransfer.decode(data, plainText: false)
+        XCTAssertEqual(back.rules.map(\.text), ["example.org", "*.example.org"])
+        XCTAssertNoThrow(try SplitList(rules: rules).validated())
+        for target in ["org", "*.example.org", "192.0.2.1"] { XCTAssertThrowsError(try SplitList(rules: [.init(kind: .domainSuffix, target: target)]).validated(), target) }
     }
 
     func testSeveralAtOnceOrNone() throws {

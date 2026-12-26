@@ -12,7 +12,7 @@ final class SplitListsTests: XCTestCase {
     func testOnlyWhatCanRunIsAList() throws {
         let app = ExternalSavedRule(kind: .application, target: "Chat", applicationIdentifier: "org.example.chat")
         XCTAssertNoThrow(try SplitList(rules: [app, .init(kind: .domain, target: "example.org"), .init(kind: .ipCIDR, target: "192.0.2.0/24")]).validated())
-        for rule in [ExternalSavedRule(kind: .application, target: "Chat"), .init(kind: .domainKeyword, target: "video"), .init(kind: .domainSuffix, target: "example.org"),
+        for rule in [ExternalSavedRule(kind: .application, target: "Chat"), .init(kind: .domainKeyword, target: "video"), .init(kind: .domainSuffix, target: "org"),
                      .init(kind: .domain, target: "Example.org"), .init(kind: .domain, target: "*.example.org"), .init(kind: .ipCIDR, target: "192.0.2.1"),
                      .init(kind: .ipCIDR, target: "::1", enabled: false), .init(kind: .application, target: "Chat", applicationIdentifier: "bad id")] {
             XCTAssertThrowsError(try SplitList(rules: [rule]).validated(), rule.target)

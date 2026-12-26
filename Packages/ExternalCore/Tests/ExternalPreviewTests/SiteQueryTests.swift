@@ -52,7 +52,10 @@ final class SiteAnswerTests: XCTestCase {
         let disabled = try answer("off.example.org", [("203.0.114.1", vpn)], .app, rules)
         XCTAssertFalse(disabled.addable); XCTAssertTrue(disabled.reason.hasPrefix("它在清单里，但开关关着"))
         let www = try answer("www.example.com", [("203.0.114.1", vpn)], .app, rules)
-        XCTAssertEqual(www.notes, ["清单里有「example.com」，但每个域名要单独添加，子域名也一样。"]); XCTAssertTrue(www.addable)
+        XCTAssertEqual(www.notes, ["清单里有「example.com」，它只代表自己。要包括子域名，请填 *.example.com。"]); XCTAssertTrue(www.addable)
+        XCTAssertEqual(try answer("example.com", [("203.0.114.1", vpn)], .app, [site("www.example.com")]).notes, ["清单里有「www.example.com」，但它不包括「example.com」。"])
+        let below = try answer("www.example.com", [("93.184.216.34", wifi)], .app, [.init(kind: .domainSuffix, target: "example.com")], routes: ["93.184.216.34/32"])
+        XCTAssertEqual(below.path, .direct); XCTAssertFalse(below.differs || below.addable); XCTAssertTrue(below.notes.isEmpty, "\(below.notes)")
         XCTAssertFalse(try answer("example.com.evil.net", [("203.0.114.1", vpn)], .app, rules).notes.contains { $0.contains("清单里有") })
 
         // Direct without being in the list, for three different reasons.

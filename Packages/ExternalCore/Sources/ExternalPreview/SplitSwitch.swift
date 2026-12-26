@@ -423,7 +423,7 @@ final class SplitSwitch: ObservableObject {
         case let reason as ApplicationSplitFailure:
             switch reason {
             case .network, .originalRoute, .noDirectRoute, .vpnMissing, .ambiguous, .interfaceMissing, .handshake,
-                 .changed, .response, .timeout: true
+                 .changed, .response, .timeout, .names: true
             default: false
             }
         case let reason as RouteServiceError: [.changed, .unavailable, .timedOut].contains(reason)

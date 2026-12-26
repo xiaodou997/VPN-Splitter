@@ -127,6 +127,9 @@ struct RuleRowStatus: Equatable {
         var answers = 0
         /// Nil for an entry that is an address itself.
         var addresses: Int?
+        /// For a wildcard: how many names below it are in use, and whether the last one could not be.
+        var names: Int?
+        var blocked = false
     }
 
     static func external(_ rule: ExternalSavedRule, _ live: Live) -> Self {
@@ -141,10 +144,20 @@ struct RuleRowStatus: Equatable {
             if live.answers > 0 { return .init(text: "正在直接连接", tone: .good) }
             return live.connections > 0 ? .init(text: "已直接连接，还没有收到回应") : .init(text: "等它联网")
         }
+        if let names = live.names { return wildcard(names, blocked: live.blocked, way: .except) }
         if let addresses = live.addresses {
             return addresses > 0 ? .init(text: "正在直接连接", tone: .good) : .init(text: "暂时查不到地址", tone: .attention)
         }
         return .init(text: "正在直接连接", tone: .good)
+    }
+
+    /// Nothing is known about `*.example.com` until a program asks for a name below it.
+    private static func wildcard(_ names: Int, blocked: Bool, way: SplitWay) -> Self {
+        let direct = way == .except
+        if blocked, names == 0 {
+            return .init(text: direct ? "它的地址不能直接连接，仍走 VPN" : "它的地址不能走 VPN，仍直接连接", tone: .attention)
+        }
+        return names == 0 ? .init(text: "打开它的网站时生效") : .init(text: "正在\(direct ? "直接连接" : "走 VPN")，\(names) 个域名", tone: .good)
     }
 
     /// `run`: what the connection was made with. `site`: what it found out about a website.
@@ -159,6 +172,13 @@ struct RuleRowStatus: Equatable {
         let direct = way == .except
         guard rule.enabled else { return .init(text: direct ? "没有选中，走 VPN" : "没有选中，直接连接") }
         guard connected else { return .init() }
+        if rule.kind == .domainSuffix {
+            switch site ?? .looking {
+            case .used(let names): return wildcard(names, blocked: false, way: way)
+            case .looking: return wildcard(0, blocked: false, way: way)
+            case .unanswered, .unusable: return wildcard(0, blocked: true, way: way)
+            }
+        }
         if rule.kind == .domain {
             switch site ?? .looking {
             case .looking: return .init(text: "正在查地址")
@@ -214,7 +234,7 @@ struct RuleImportSheet: View {
             List(incoming.rules) { rule in
                 HStack {
                     Image(systemName: SplitKind(rule.kind).symbol).foregroundStyle(SplitStyle.tint).frame(width: 20)
-                    Text(rule.target).lineLimit(1).truncationMode(.middle)
+                    Text(rule.text).lineLimit(1).truncationMode(.middle)
                     Spacer()
                     Text(rule.enabled ? way.entry : "关闭").foregroundStyle(SplitStyle.muted)
                 }

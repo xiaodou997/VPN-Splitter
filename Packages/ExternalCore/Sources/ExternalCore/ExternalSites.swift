@@ -4,7 +4,7 @@ import PolicyCore
 
 /// The websites and addresses of one profile that should not use the original VPN
 /// (ADR-EX-RULE-03). Rules only name targets; a gateway or interface never comes
-/// from here. A name stands for itself, not for its subdomains.
+/// from here. A name stands for itself, one with `*.` for everything below it as well.
 public struct ExternalSites: Equatable, Sendable {
     public static let maximumRoutes = 64
     public static let maximumNames = 32
@@ -12,7 +12,7 @@ public struct ExternalSites: Equatable, Sendable {
     public static let widestPrefix = 24
 
     public enum Problem: Error, Equatable, Sendable {
-        case none, tooWide(String), tooMany
+        case none, tooWide(String), tooMany, tooManyWildcards
         case unanswered(String), virtualAddress(String), privateAddress(String)
         case refused(String, ExternalError)
 
@@ -21,6 +21,7 @@ public struct ExternalSites: Equatable, Sendable {
             case .none: "没有已打开的网站或 IP 规则。"
             case .tooWide(let target): "网段 \(target) 太大。每条最多一个 /24 网段（256 个地址），请拆成更小的网段。"
             case .tooMany: "已打开的网站和 IP 太多。最多同时使用 32 个网站，网站和 IP 合计 64 个。请先关掉一些。"
+            case .tooManyWildcards: "以 *. 开头的项目最多同时打开 \(Wildcard.maximum) 个。请先关掉一些。"
             case .unanswered(let name): "没有查到「\(name)」的 IPv4 地址。请检查域名和网络，或先停用这条规则。"
             case .virtualAddress(let name): "原 VPN 为「\(name)」返回了虚拟地址，无法按网站直连。请改填 IP，或在原 VPN 中关闭虚拟 DNS（fake-ip）。"
             case .privateAddress(let name): "「\(name)」解析到内网地址，不能直连。请先停用这条规则。"
@@ -36,14 +37,19 @@ public struct ExternalSites: Equatable, Sendable {
 
     public let blocks: [IPv4CIDR]
     public let names: [String]
+    /// Without their `*.`. What they stand for is only known once a program asks (ADR-RULE-WILD-01).
+    public let wildcards: [String]
 
     /// Enabled rules only. Applications are a separate part of the session and are skipped here.
     public init(_ rules: [ExternalSavedRule]) throws {
-        var blocks: Set<IPv4CIDR> = [], names: [String] = []
+        var blocks: Set<IPv4CIDR> = [], names: [String] = [], wildcards: [String] = []
         for rule in rules where rule.enabled {
             switch rule.kind {
             case .application: continue
-            case .domainKeyword, .domainSuffix: throw ExternalProfileError.invalidRules
+            case .domainKeyword: throw ExternalProfileError.invalidRules
+            case .domainSuffix:
+                guard SplitList.accepts(rule) else { throw ExternalProfileError.invalidRules }
+                if !wildcards.contains(rule.target) { wildcards.append(rule.target) }
             case .ipCIDR:
                 guard let block = Self.block(rule) else { throw ExternalProfileError.invalidRules }
                 guard block.prefixLength >= Self.widestPrefix else { throw Problem.tooWide(rule.target) }
@@ -57,8 +63,9 @@ public struct ExternalSites: Equatable, Sendable {
         self.blocks = blocks.filter { inner in
             !blocks.contains { $0 != inner && $0.contains(inner.networkAddress) && $0.prefixLength < inner.prefixLength }
         }.sorted()
-        self.names = names
-        guard !self.blocks.isEmpty || !names.isEmpty else { throw Problem.none }
+        self.names = names; self.wildcards = wildcards
+        guard !self.blocks.isEmpty || !names.isEmpty || !wildcards.isEmpty else { throw Problem.none }
+        guard wildcards.count <= Wildcard.maximum else { throw Problem.tooManyWildcards }
         guard names.count <= Self.maximumNames, self.blocks.count + names.count <= Self.maximumRoutes else { throw Problem.tooMany }
     }
 
@@ -84,11 +91,16 @@ public struct ExternalSiteAnswers: Sendable {
         public var addresses: [String: [IPv4Address]] = [:]
         /// Addresses left on the VPN because the session is full.
         public var omitted = 0
+        /// Given for names below wildcards, and leaving directly now.
+        public var wild: Set<IPv4Address> = []
+        /// How many such names each wildcard currently stands for.
+        public var wildNames: [String: Int] = [:]
         public init() {}
     }
 
     public let sites: ExternalSites
     private var seen = NameAnswers<IPv4Address>()
+    private var wild = WildcardAnswers<IPv4Address>()
 
     public init(_ sites: ExternalSites) { self.sites = sites }
 
@@ -102,6 +114,14 @@ public struct ExternalSiteAnswers: Sendable {
         }
         seen.record(name, usable, at: now)
     }
+
+    /// What a program gets for a name below a wildcard, before it is certain that it can be used.
+    /// Empty when nothing of it could ever leave directly.
+    public mutating func give(_ name: String, _ answer: Set<IPv4Address>, at now: TimeInterval) -> [IPv4Address] {
+        wild.record(name, answer.filter(ExternalPlanner.publicApplicationHost), at: now)
+    }
+
+    public func gave(_ name: String) -> Bool { wild.knows(name) }
 
     /// Fill the session: every written address first, then the newest address of each
     /// name, then the next one of each, so that no name takes another's only place.
@@ -147,6 +167,19 @@ public struct ExternalSiteAnswers: Sendable {
                 }
                 choice.addresses[queue.name, default: []].append(address)
             }
+        }
+        // These have places of their own. One that cannot be used is left to the VPN.
+        let given = try wild.addresses.map { try IPv4CIDR(address: $0, prefixLength: 32) }
+        for (host, verdict) in zip(given, try given.isEmpty ? [] : review(given)) {
+            let address = host.networkAddress
+            if !taken.contains(host), !sites.blocks.contains(where: { $0.contains(address) }) {
+                guard case .success(let proposal) = verdict else { continue }
+                if proposal.disposition == .alreadyDirectNoOwnership { choice.direct.insert(host) } else { taken.insert(host) }
+            }
+            choice.wild.insert(address)
+        }
+        for base in sites.wildcards {
+            choice.wildNames[base] = wild.names(of: base, in: sites.wildcards).count { !$0.value.isDisjoint(with: choice.wild) }
         }
         choice.routes = (choice.routes + taken).sorted()
         return choice

@@ -136,7 +136,7 @@ final class SplitProductTests: XCTestCase {
         let house = try House(); defer { house.cleanup() }
         try await house.saved()
         let product = house.product, editor = product.editor
-        for text in ["8.0.0.0/8", "not a name", "*.example.com"] { XCTAssertThrowsError(try editor.add(text), text) }
+        for text in ["8.0.0.0/8", "not a name", "*.com"] { XCTAssertThrowsError(try editor.add(text), text) }
         XCTAssertTrue(product.rules.isEmpty)
         XCTAssertEqual(try editor.add("https://example.com/start\n9.9.9.9\nexample.com"), .site)
         XCTAssertEqual(product.rules.map(\.target), ["example.com", "9.9.9.9/32"])
@@ -387,6 +387,16 @@ final class SplitProductTests: XCTestCase {
         XCTAssertEqual(managed(name, .except, .used(1)), .init(text: "正在直接连接", tone: .good)); XCTAssertEqual(managed(off, .only).text, "重新连接后生效")
         for way in SplitWay.allCases { for state in [ManagedSiteState.unusable, .unanswered] { XCTAssertEqual(managed(name, way, state).tone, .attention) } }
         XCTAssertEqual(managed(name, .only, .unusable, connected: false), .init()) // Of an earlier connection.
+        // Below a wildcard nothing is known until a program asks.
+        let wild = ExternalSavedRule(kind: .domainSuffix, target: "example.com")
+        XCTAssertEqual(RuleRowStatus.external(wild, Live(state: .on, running: true, names: 0)), .init(text: "打开它的网站时生效"))
+        XCTAssertEqual(RuleRowStatus.external(wild, Live(state: .on, running: true, names: 3, blocked: true)), .init(text: "正在直接连接，3 个域名", tone: .good))
+        XCTAssertEqual(RuleRowStatus.external(wild, Live(state: .on, running: true, names: 0, blocked: true)).tone, .attention)
+        XCTAssertEqual(RuleRowStatus.external(wild, Live()), .init())
+        for (state, expected) in [(.looking, .init(text: "打开它的网站时生效")), (.used(2), .init(text: "正在走 VPN，2 个域名", tone: .good)),
+                                  (.unusable, .init(text: "它的地址不能走 VPN，仍直接连接", tone: .attention))] as [(ManagedSiteState, RuleRowStatus)] {
+            XCTAssertEqual(RuleRowStatus.managed(wild, .only, .openVPN, run: .init([wild], .only, .openVPN), connected: true, site: state), expected)
+        }
         XCTAssertEqual(RuleRowStatus.managed(name, .only, .openVPN, run: nil, connected: false), .init())
     }
 }

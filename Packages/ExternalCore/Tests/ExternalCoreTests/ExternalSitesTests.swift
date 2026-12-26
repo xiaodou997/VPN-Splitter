@@ -160,3 +160,37 @@ final class ExternalSitesTests: XCTestCase {
         XCTAssertThrowsError(try ExternalPlanner.baseline(seen, now: 60))
     }
 }
+
+/// ADR-RULE-WILD-01: names below a wildcard, known only once a program asks.
+final class WildcardSitesTests: XCTestCase {
+    private func ip(_ text: String) -> IPv4Address { try! IPv4Address(text) }
+    private func rule(_ target: String, _ kind: ExternalSavedRuleKind = .domainSuffix) -> ExternalSavedRule { .init(kind: kind, target: target) }
+
+    func testAWildcardAloneIsEnoughAndTheirNumberIsLimited() throws {
+        let sites = try ExternalSites([rule("example.com"), rule("example.com"), rule("example.org", .domain)])
+        XCTAssertEqual(sites.wildcards, ["example.com"]); XCTAssertEqual(sites.names, ["example.org"])
+        XCTAssertNoThrow(try ExternalSites((0..<16).map { rule("n\($0).example.com") }))
+        XCTAssertThrowsError(try ExternalSites((0...16).map { rule("n\($0).example.com") })) { XCTAssertEqual($0 as? ExternalSites.Problem, .tooManyWildcards) }
+        XCTAssertThrowsError(try ExternalSites([rule("com")]))
+    }
+
+    func testGivenAddressesHaveTheirOwnRoomAndLeaveOutWhatCannotBeUsed() throws {
+        func verdict(_ block: IPv4CIDR, _ how: ExternalRouteProposal.Disposition = .wouldAdd) -> ExternalRouteProposal {
+            .init(destination: block, gateway: ip("192.168.50.1"), interface: "en7", disposition: how)
+        }
+        let written = (0..<60).map { rule("9.9.\($0).0/24", .ipCIDR) }
+        var answers = ExternalSiteAnswers(try ExternalSites(written + [rule("example.com"), rule("cdn.example.com")]))
+        XCTAssertEqual(answers.give("www.example.com", [ip("8.8.4.4"), ip("192.168.1.9"), ip("198.18.0.3")], at: 1), [ip("8.8.4.4")])
+        XCTAssertEqual(answers.give("lan.example.com", [ip("10.0.0.1")], at: 1), []); XCTAssertFalse(answers.gave("lan.example.com"))
+        XCTAssertEqual(answers.give("a.cdn.example.com", [ip("7.7.7.7"), ip("9.9.3.4")], at: 2), [ip("7.7.7.7"), ip("9.9.3.4")])
+        _ = answers.give("bad.example.com", [ip("6.6.6.6")], at: 3)
+        for n in 0..<100 { _ = answers.give("n\(n).example.com", [IPv4Address(rawValue: 0x05050500 + UInt32(n))], at: 4) }
+        let choice = try answers.choose { blocks in
+            blocks.map { $0.networkAddress == ip("6.6.6.6") ? .failure(.existingRouteConflict) : .success(verdict($0, $0.networkAddress == ip("7.7.7.7") ? .alreadyDirectNoOwnership : .wouldAdd)) }
+        }
+        XCTAssertEqual(choice.routes.count, 60 + 101) // More than the written ones could have.
+        XCTAssertFalse(choice.wild.contains(ip("6.6.6.6"))); XCTAssertTrue(choice.wild.isSuperset(of: [ip("8.8.4.4"), ip("7.7.7.7"), ip("9.9.3.4")]))
+        XCTAssertFalse(choice.routes.contains { $0.prefixLength == 32 && $0.contains(ip("9.9.3.4")) }) // Covered already.
+        XCTAssertEqual(choice.wildNames, ["example.com": 101, "cdn.example.com": 1]); XCTAssertEqual(choice.omitted, 0)
+    }
+}

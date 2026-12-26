@@ -3,14 +3,15 @@ import Foundation
 import PolicyCore
 
 public enum RuleInputError: Error, Equatable, Sendable {
-    case invalid(String), wildcard(String), tooMany, empty, format, file, duplicate, normalized(String)
+    case invalid(String), wildcard(String), broad(String), tooMany, empty, format, file, duplicate, normalized(String)
     /// Applications and targets cannot use a VPN from a file together.
     case mixed
 
     public var message: String {
         switch self {
         case .invalid(let text): "没有看懂「\(text)」。请填一个网站、IPv4 地址或网段，例如 example.com 或 192.0.2.0/24。"
-        case .wildcard(let text): "「\(text)」里的 * 还不支持。请把要用到的域名逐个填完整，例如 www.example.com。"
+        case .wildcard(let text): "「\(text)」里的 * 只能放在最前面，后面跟一个点，例如 *.example.com。"
+        case .broad(let text): "「\(text)」包含的网站太多，不能这样填。请至少写到网站的主域名，例如 *.example.com。"
         case .tooMany: "每份清单最多 \(SplitList.maximumRules) 项。"
         case .empty: "没有找到可以添加的内容。"
         case .format: "无法识别这个文件。请使用导出的 JSON，或每行一个网站或 IP 的 TXT。"
@@ -58,14 +59,22 @@ public enum ExternalRuleTransfer {
         } else if let end = value.firstIndex(where: { "/:?".contains($0) }), value[..<end].split(separator: ".").last?.contains(where: \.isLetter) == true {
             value = String(value[..<end]) // Copied without its beginning. A number keeps what follows, which has to be a network.
         }
-        guard !value.contains("*") else { throw RuleInputError.wildcard(value) }
+        if value.contains("*") {
+            let base = String(value.dropFirst(2))
+            guard value.hasPrefix("*."), !base.contains("*") else { throw RuleInputError.wildcard(String(value.prefix(80))) }
+            // Never wider than the site of one owner, and never an address.
+            guard let rule = try? ExternalSavedRule(kind: .domainSuffix, target: base).validated() else { throw RuleInputError.invalid(String(value.prefix(80))) }
+            guard rule.target.contains(".") else { throw RuleInputError.broad(String(value.prefix(80))) }
+            guard SplitList.isName(rule.target) else { throw RuleInputError.invalid(String(value.prefix(80))) }
+            return rule
+        }
         if let ip = try? ExternalSavedRule(target: value).validated() {
             if value.contains("/"), value != ip.target { throw RuleInputError.normalized(ip.target) }
             return ip
         }
         // Never take a malformed address for a name.
         guard value.contains("."), !value.hasSuffix(".."), let domain = try? ExternalSavedRule(kind: .domain, target: value).validated(),
-              domain.target.contains("."), domain.target.split(separator: ".").last?.contains(where: \.isLetter) == true else {
+              SplitList.isName(domain.target) else {
             throw RuleInputError.invalid(String(value.prefix(80)))
         }
         return domain
@@ -113,10 +122,10 @@ public enum ExternalRuleTransfer {
         guard !document.rules.isEmpty else { throw RuleInputError.empty }
         guard document.rules.count <= SplitList.maximumRules else { throw RuleInputError.tooMany }
         let rules = try document.rules.map { entry in
-            let kind = entry.kind == .domainSuffix ? .domain : entry.kind // It always stood for the written name alone.
+            // Before 3.0 it stood for the written name alone.
+            let kind = entry.kind == .domainSuffix && document.format != format ? .domain : entry.kind
             let rule = ExternalSavedRule(kind: kind, target: entry.target, applicationIdentifier: entry.applicationIdentifier, enabled: entry.enabled)
-            guard SplitList.kinds.contains(kind), kind != .application || entry.applicationIdentifier != nil,
-                  let checked = try? rule.validated(), checked == rule else { throw RuleInputError.invalid(String(entry.target.prefix(80))) }
+            guard SplitList.accepts(rule), let checked = try? rule.validated(), checked == rule else { throw RuleInputError.invalid(String(entry.target.prefix(80))) }
             return checked
         }
         return .init(way: way, rules: rules)

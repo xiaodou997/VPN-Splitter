@@ -32,7 +32,7 @@ struct SplitHelp: View {
     }
 
     static func answers(_ source: SplitSource, _ way: SplitWay, account: Bool = false) -> [(String, String)] {
-        let names = "只处理填写的这个域名，子域名（如 www）要单独添加。浏览器用自己的加密 DNS 时，可能连到清单以外的地址。"
+        let names = "example.com 只代表它自己，*.example.com 才包括 www 等子域名。浏览器用自己的加密 DNS 时，可能不按清单走。"
         var all = [("怎么选？", "先在最上面选用哪个 VPN。「全局 VPN」是全部走 VPN，清单里选中的除外。「局部 VPN」是只有选中的走 VPN。清单可以选应用、网站和 IP。")]
         if source == .app {
             all += [("清单里的应用打不开", "它可能需要 VPN 才能用。先在清单里关掉它，再重新打开应用。关掉后能用，就让它继续走 VPN。"),
@@ -47,7 +47,7 @@ struct SplitHelp: View {
         return all + [("其他网站也受影响", "它们和清单里的网站用着同一个 IP，系统按 IP 选路，分不开。需要分开时，改为选应用。"),
                 ("怎么确认生效了？", "点「查网站走哪条路」。也可以在走 VPN 和不走 VPN 的应用里，分别打开显示公网 IP 的网站，对比两边的地址。"),
                 ("什么都打不开", "先关掉。关掉后还是打不开，就和 VPN Splitter 无关，请检查网络和 VPN。"),
-                ("会影响哪些连接？", (source == .app ? "只处理 IPv4，IPv6 不变，域名解析（DNS）也不变。选中应用时，会试着连接 223.5.5.5，确认能直接上网，对方能看到你的公网 IP。"
+                ("会影响哪些连接？", (source == .app ? "只处理 IPv4，IPv6 不变。清单里有 *. 开头的网站时，这些域名的查询先经过 VPN Splitter，再交给原来的 DNS；其他域名解析不变。选中应用时，会试着连接 223.5.5.5，确认能直接上网，对方能看到你的公网 IP。"
                     : "IPv6 也按清单处理。VPN 不支持 IPv6 时，该走 VPN 的 IPv6 连接会立刻断开，程序会改用 IPv4。") +
                     "VPN 意外断开时，VPN Splitter 不会拦住流量，它们可能直接连接。")]
     }

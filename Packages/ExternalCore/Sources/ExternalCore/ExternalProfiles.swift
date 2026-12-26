@@ -42,6 +42,8 @@ public struct ExternalSavedRule: Codable, Equatable, Identifiable, Sendable {
         self.id = id; self.kind = kind; self.target = target
         self.applicationIdentifier = applicationIdentifier; self.enabled = enabled
     }
+    /// As a person writes it.
+    public var text: String { kind == .domainSuffix ? "*." + target : target }
     private enum CodingKeys: String, CodingKey { case id, kind, target, applicationIdentifier, enabled }
     public init(from decoder: any Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)

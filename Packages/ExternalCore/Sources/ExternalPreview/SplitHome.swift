@@ -58,7 +58,7 @@ struct SplitHome: View {
     private var entries: [ExternalSavedRule] { product.rules.filter { SplitKind($0.kind) == kind } }
     private var shown: [ExternalSavedRule] {
         let key = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        return key.isEmpty ? entries : entries.filter { $0.target.localizedCaseInsensitiveContains(key) }
+        return key.isEmpty ? entries : entries.filter { $0.text.localizedCaseInsensitiveContains(key) }
     }
 
     var body: some View {
@@ -100,7 +100,7 @@ struct SplitHome: View {
         .alert("移除这一项？", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }), presenting: removing) { rule in
             Button("取消", role: .cancel) {}
             Button("移除", role: .destructive) { attempt { try editor.remove(rule) } }
-        } message: { rule in Text(rule.target) }
+        } message: { rule in Text(rule.text) }
         .alert("换成\(mixing?.kept ?? "")走 VPN？", isPresented: Binding(get: { mixing != nil }, set: { if !$0 { mixing = nil } }), presenting: mixing) { value in
             Button("取消", role: .cancel) {}
             Button("换成\(value.kept)") { attempt { try value.work(true) } }
@@ -217,7 +217,7 @@ struct SplitHome: View {
         HStack(spacing: 14) {
             SplitIcon(symbol: "plus", size: 38)
             TextField("添加" + kind.name, text: $text,
-                      prompt: Text(kind == .site ? "输入或粘贴网址，例如 example.com" : "输入 IP 或网段，例如 192.0.2.0/24").foregroundStyle(SplitStyle.muted))
+                      prompt: Text(kind == .site ? "输入网址，例如 example.com 或 *.example.com" : "输入 IP 或网段，例如 192.0.2.0/24").foregroundStyle(SplitStyle.muted))
                 .textFieldStyle(.plain).font(.system(size: 15)).focused($typing).onSubmit(add).accessibilityLabel("添加" + kind.name)
             Button("添加", action: add).buttonStyle(SplitQuietStyle()).disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         }.padding(.leading, 16).padding(.trailing, 10).frame(height: 56).disabled(!editable)
@@ -234,18 +234,18 @@ struct SplitHome: View {
             }.padding(.vertical, 38).frame(maxWidth: .infinity)
         } else {
             SplitLine().padding(.leading, 68)
-            Text(kind == .site ? "只处理填写的这个域名。子域名（如 www）要单独添加，还不支持 *。" : "可以填一个 IPv4 地址，也可以填一个网段。")
+            Text(kind == .site ? "example.com 只代表它自己。要包括所有子域名，请填 *.example.com。" : "可以填一个 IPv4 地址，也可以填一个网段。")
                 .foregroundStyle(SplitStyle.muted).padding(.leading, 68).padding(.trailing, 16).padding(.vertical, 16).frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 
     private func row(_ rule: ExternalSavedRule) -> some View {
         let status = product.status(rule), application = rule.kind == .application
-        let title = rule.kind == .ipCIDR && rule.target.hasSuffix("/32") ? String(rule.target.dropLast(3)) : rule.target
+        let title = rule.kind == .ipCIDR && rule.target.hasSuffix("/32") ? String(rule.target.dropLast(3)) : rule.text
         return HStack(spacing: 14) {
             if application { ExternalAppIcon(identifier: rule.applicationIdentifier) } else { SplitIcon(symbol: SplitKind(rule.kind).symbol, size: 38) }
             VStack(alignment: .leading, spacing: 2) {
-                Text(title).font(.system(size: 15, weight: .semibold)).lineLimit(1).truncationMode(.middle).help(rule.target)
+                Text(title).font(.system(size: 15, weight: .semibold)).lineLimit(1).truncationMode(.middle).help(rule.text)
                 if !status.text.isEmpty {
                     HStack(spacing: 6) {
                         if status.tone == .good { Circle().frame(width: 6, height: 6) }
@@ -386,7 +386,7 @@ struct SplitHome: View {
                 else { try editor.add(apps) }
             }
         case .edit(let rule):
-            RuleEditorSheet(title: "编辑", hint: rule.kind == .ipCIDR ? "IP 或网段" : "网址", initial: rule.target) { try editor.edit(rule, $0) }
+            RuleEditorSheet(title: "编辑", hint: rule.kind == .ipCIDR ? "IP 或网段" : "网址", initial: rule.text) { try editor.edit(rule, $0) }
         case .importing(let incoming):
             // A file made from the other list says so, and goes there.
             let way = product.source == .app ? incoming.way ?? product.way : product.way

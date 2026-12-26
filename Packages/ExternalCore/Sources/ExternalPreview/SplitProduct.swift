@@ -294,7 +294,7 @@ final class SplitProduct: ObservableObject {
     func status(_ rule: ExternalSavedRule) -> RuleRowStatus {
         guard source == .app else {
             let run = shownIsOn && tunnel.running ? tunnel.run?.effect : nil
-            return .managed(rule, way, source, run: run, connected: tunnel.phase == .connected && !tunnel.unanswered, site: tunnel.sites[rule.target])
+            return .managed(rule, way, source, run: run, connected: tunnel.phase == .connected && !tunnel.unanswered, site: tunnel.sites[rule.text])
         }
         var live = RuleRowStatus.Live(state: power.state)
         if rule.kind == .application {
@@ -306,6 +306,7 @@ final class SplitProduct: ObservableObject {
         } else {
             live.running = sites.phase == .running
             live.addresses = ExternalSites.name(rule).map { sites.choice.addresses[$0]?.count ?? 0 }
+            if rule.kind == .domainSuffix { live.names = sites.choice.wildNames[rule.target] ?? 0; live.blocked = sites.blocked.contains(rule.target) }
         }
         return .external(rule, live)
     }

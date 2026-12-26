@@ -12,7 +12,7 @@ import ExternalFlowWire
 
 enum ApplicationSplitFailure: Error {
     case conflict, unsupported, missing, changed, network, ownership, approval, install, response, timeout, capacity, bindings
-    case vpnMissing, ambiguous, restart, cancelled, invalidExtension, interfaceMissing, restricted
+    case vpnMissing, ambiguous, restart, cancelled, invalidExtension, interfaceMissing, restricted, names
     case originalRoute, noDirectRoute, handshake, repeatedFailures, scopeRecovery, signer, removal, checkRefused, configurationRefused
     var message: String {
         switch self {
@@ -25,6 +25,7 @@ enum ApplicationSplitFailure: Error {
         case .noDirectRoute: "当前网络不能绕过 VPN 直接连接，应用继续走原来的 VPN。请检查网络，或换一个网络再试。"
         case .handshake: "试着直接连接 223.5.5.5 没有成功，所以没有开启。应用继续走原来的 VPN。请检查网络后重试。"
         case .repeatedFailures: "应用直接连接时连续失败，已经关闭。应用重新走原来的 VPN，请重新加载网页。"
+        case .names: "没有办法回答以 *. 开头的域名，所以没有开启。请再试一次。"
         case .vpnMissing: "没有检测到原来的 VPN。请先在它的应用里连接。"
         case .ambiguous: "同时检测到多个 VPN 或多个网络，无法确定用哪个，所以没有开启。请只保留一个。"
         case .restart: "macOS 要求重启才能使用网络扩展。重启后请再开启一次。"

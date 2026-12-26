@@ -30,6 +30,8 @@ import PolicyCore
     private(set) var hosts: Set<UInt32> = []
     private(set) var sites: [IPv4CIDR] = []
     private(set) var connected = false
+    /// The domains that the system asks the app for, and where.
+    private(set) var asking: (names: [String], port: UInt16)?
     var marker: Bool { !hosts.isEmpty || !sites.isEmpty }
 
     func observation() throws -> ExternalObservation {
@@ -87,10 +89,16 @@ import PolicyCore
         if let next { sites = next }
         return refused
     }
+    fileprivate func answer(_ names: [String], _ port: UInt16?) throws {
+        guard connected else { throw RouteServiceError.unavailable }
+        messages.append("names")
+        if let updateError { end(); throw updateError }
+        asking = port.map { (names, $0) }
+    }
     fileprivate func leave() { messages.append("leave"); hosts = [] }
     fileprivate func stop() { messages.append("stop"); if !keepsRowsAtTheEnd { end() } }
     /// Also what the service does when the connection is gone.
-    fileprivate func end() { connected = false; hosts = []; sites = [] }
+    fileprivate func end() { connected = false; hosts = []; sites = []; asking = nil }
     fileprivate func closed() { if connected && !keepsRowsAtTheEnd { end() } }
 }
 
@@ -101,6 +109,7 @@ import PolicyCore
     func update(add: [UInt32], release: [UInt32], sites: [IPv4CIDR]?) async throws -> [UInt32] {
         try network.update(add, release, sites)
     }
+    func answer(_ names: [String], port: UInt16?) async throws { try network.answer(names, port) }
     func leave() async throws { network.leave() }
     func stop() async throws { network.stop() }
     func close() { network.closed() }

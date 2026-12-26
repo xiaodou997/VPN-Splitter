@@ -47,7 +47,7 @@ struct SiteAnswer: Equatable {
         guard (try? PolicyCore.IPv6Address(text)) == nil else { throw Problem.ipv6 }
         guard let host = URLComponents(string: text.contains("://") ? text : "https://" + text)?.encodedHost else { throw Problem.invalid }
         guard !host.contains(":") else { throw Problem.ipv6 }
-        guard let rule = try? ExternalRuleTransfer.target(host) else { throw Problem.invalid }
+        guard let rule = try? ExternalRuleTransfer.target(host), rule.kind != .domainSuffix else { throw Problem.invalid }
         return rule
     }
 
@@ -83,7 +83,9 @@ struct SiteAnswer: Equatable {
         }
         title = path == .vpn && external ? "走原来的 VPN" : does
         reason = ""
-        if case .related(let name) = listed { notes.append("清单里有「\(name)」，但每个域名要单独添加，子域名也一样。") }
+        if case .related(let name) = listed {
+            notes.append("清单里有「\(name)」，" + (Wildcard.covers(name, target.target) ? "它只代表自己。要包括子域名，请填 *.\(name)。" : "但它不包括「\(target.target)」。"))
+        }
         if now.systemProxy { notes.append("这台 Mac 设置了系统代理。浏览器等应用会先连到代理，之后走哪条路由代理决定。") }
 
         if now.way == .only, now.rules.contains(where: { $0.enabled && $0.kind == .application }) {
@@ -155,7 +157,7 @@ struct SiteAnswer: Equatable {
             let hits = rules.filter { ExternalSites.block($0)?.contains(block.networkAddress) == true }
             return hits.contains(where: \.enabled) ? .yes : hits.isEmpty ? .no : .off
         }
-        let hits = rules.filter { ExternalSites.name($0) == target.target }
+        let hits = rules.filter { ExternalSites.name($0) == target.target || $0.kind == .domainSuffix && Wildcard.covers($0.target, target.target) }
         guard hits.isEmpty else { return hits.contains(where: \.enabled) ? .yes : .off }
         let near = rules.compactMap(ExternalSites.name).first { $0.hasSuffix("." + target.target) || target.target.hasSuffix("." + $0) }
         return near.map(Listed.related) ?? .no

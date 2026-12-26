@@ -13,7 +13,6 @@ public enum SplitWay: String, Codable, CaseIterable, Sendable {
 /// The applications, websites and addresses that the user selected for one way. Order has no meaning.
 public struct SplitList: Codable, Equatable, Sendable {
     public static let maximumRules = 256
-    public static let kinds: Set<ExternalSavedRuleKind> = [.application, .domain, .ipCIDR]
     /// The chosen components of the applications are remembered under it.
     public let id: UUID
     public var rules: [ExternalSavedRule]
@@ -21,13 +20,25 @@ public struct SplitList: Codable, Equatable, Sendable {
 
     public var enabledRules: [ExternalSavedRule] { rules.filter(\.enabled) }
 
-    /// Only what a list can really carry out: an application with an identity, one website, or IPv4.
+    /// Only what a list can really carry out: an application with an identity, one website, a
+    /// website with everything below it, or IPv4.
+    static func accepts(_ rule: ExternalSavedRule) -> Bool {
+        switch rule.kind {
+        case .application: rule.applicationIdentifier != nil
+        case .domain, .ipCIDR: true
+        case .domainSuffix: isName(rule.target)
+        case .domainKeyword: false
+        }
+    }
+    /// At least two parts, and not what a wrong address looks like.
+    static func isName(_ text: String) -> Bool {
+        text.contains(".") && text.split(separator: ".").last?.contains(where: \.isLetter) == true
+    }
     public func validated() throws -> Self {
         guard rules.count <= Self.maximumRules else { throw ExternalProfileError.limitExceeded }
         guard Set(rules.map(\.id)).count == rules.count else { throw ExternalProfileError.invalidDocument }
         for rule in rules {
-            guard Self.kinds.contains(rule.kind), rule.kind != .application || rule.applicationIdentifier != nil,
-                  try rule.validated() == rule else { throw ExternalProfileError.invalidRules }
+            guard Self.accepts(rule), try rule.validated() == rule else { throw ExternalProfileError.invalidRules }
         }
         return self
     }

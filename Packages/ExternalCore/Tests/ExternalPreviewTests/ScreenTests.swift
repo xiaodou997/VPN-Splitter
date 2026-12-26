@@ -69,7 +69,7 @@ final class ScreenTests: XCTestCase {
         let apps = [("Safari", "com.apple.Safari", true), ("地图", "com.apple.Maps", true), ("音乐", "com.apple.Music", false)].map {
             ExternalSavedRule(kind: .application, target: $0.0, applicationIdentifier: $0.1, enabled: $0.2)
         }
-        try product.editor.add("example.com\nintranet.example.org\n203.0.113.0/24\n192.0.2.10"); try product.editor.add(apps)
+        try product.editor.add("example.com\n*.example.org\n203.0.113.0/24\n192.0.2.10"); try product.editor.add(apps)
         try await house.saved()
         try await home("02-off"); try await home("02-off-sites", .site)
         product.turn(.only); try await home("02-off-only-explained")
@@ -112,13 +112,13 @@ final class ScreenTests: XCTestCase {
         let draft = try XCTUnwrap(product.connection)
         try await home("07-only-empty"); try await home("07-only-empty-sites", .site)
         try product.editor.add(Array(apps.prefix(2)))
-        try product.editor.add("intranet.example.com\nwiki.example.com\ntypo.example.com\nnew.example.com\n10.20.0.0/16", replacing: true)
+        try product.editor.add("intranet.example.com\nwiki.example.com\ntypo.example.com\nnew.example.com\n*.corp.example.com\n10.20.0.0/16", replacing: true)
         try await house.saved()
         product.turn(.only); try await house.until { product.tunnel.phase == .connecting }
         try await home("08-connecting", .site)
-        port.sites = [.used(2), .unusable, .unanswered, .looking]; port.traffic = .init(sent: 35_400_000, received: 1_234_567_890)
+        port.sites = [.used(2), .unusable, .unanswered, .looking, .used(3)]; port.traffic = .init(sent: 35_400_000, received: 1_234_567_890)
         try await house.answer()
-        try await house.until { product.tunnel.sites.count == 4 && product.tunnel.details?.traffic.received ?? 0 > 0 }
+        try await house.until { product.tunnel.sites.count == 5 && product.tunnel.details?.traffic.received ?? 0 > 0 }
         try await home("09-only", .site); try await home("09-only-apps"); try await menu("09-only-menu")
         try await draw("09-card", ConnectionCard(product: product, draft: draft) { _ in }, width: 292)
         // One question about a website, with answers that need no network.
