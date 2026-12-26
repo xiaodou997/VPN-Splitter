@@ -132,7 +132,12 @@ private struct SplitPile: View {
     var body: some View {
         HStack(spacing: -7) {
             ForEach(rules.sorted { $0.kind == .application && $1.kind != .application }.prefix(3)) { rule in
-                if rule.kind == .application { ExternalAppIcon(identifier: rule.applicationIdentifier, size: 24) } else {
+                if rule.kind == .application { ExternalAppIcon(identifier: rule.applicationIdentifier, size: 24) }
+                else if rule.kind == .region {
+                    Text(rule.target).font(.system(size: 9.5, weight: .bold, design: .rounded)).foregroundStyle(SplitStyle.tint)
+                        .frame(width: 24, height: 24).background(SplitStyle.wash, in: .rect(cornerRadius: 7))
+                        .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(SplitStyle.paper, lineWidth: 1.5))
+                } else {
                     Image(systemName: SplitKind(rule.kind).symbol).font(.system(size: 12, weight: .medium)).foregroundStyle(SplitStyle.tint)
                         .frame(width: 24, height: 24).background(SplitStyle.wash, in: .rect(cornerRadius: 7))
                         .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(SplitStyle.paper, lineWidth: 1.5))

@@ -26,17 +26,25 @@ enum SplitPosition: String, CaseIterable {
 
 /// What a list selects.
 enum SplitKind: String, CaseIterable {
-    case application, site, address
-    var name: String { switch self { case .application: "应用"; case .site: "网站"; case .address: "IP" } }
-    var symbol: String { switch self { case .application: "square.grid.2x2"; case .site: "globe"; case .address: "server.rack" } }
-    init(_ kind: ExternalSavedRuleKind) { self = kind == .application ? .application : kind == .ipCIDR ? .address : .site }
+    case application, site, address, region
+    var name: String { switch self { case .application: "应用"; case .site: "网站"; case .address: "IP"; case .region: "地区" } }
+    var symbol: String {
+        switch self { case .application: "square.grid.2x2"; case .site: "globe"; case .address: "server.rack"; case .region: "map" }
+    }
+    init(_ kind: ExternalSavedRuleKind) {
+        self = switch kind { case .application: .application; case .ipCIDR: .address; case .region: .region; default: .site }
+    }
+    /// What the proxy carries out of these, as a sentence names it.
+    static func proxied(_ rules: [ExternalSavedRule]) -> String {
+        [SplitKind.application, .region].filter { kind in rules.contains { SplitKind($0.kind) == kind } }.map(\.name).joined(separator: "和")
+    }
 }
 
 /// What of a list a VPN can carry out now. The rest stays in the list and is shown as such.
 struct SplitEffect: Equatable {
     let rules: [ExternalSavedRule]
-    /// The applications go around the tunnel of a file or into it (ADR-MG-APP-01). Otherwise the
-    /// system or the split next to another VPN decides about them.
+    /// The applications and regions go around the tunnel of a file or into it (ADR-MG-APP-01).
+    /// Otherwise the system or the split next to another VPN decides about them.
     let relays: Bool
 
     init(_ list: [ExternalSavedRule], _ way: SplitWay, _ source: SplitSource) {
@@ -44,10 +52,13 @@ struct SplitEffect: Equatable {
         relays = source != .app && (way == .except || rules.contains { $0.kind != .application })
     }
     var applications: Bool { rules.contains { $0.kind == .application } }
-    var targets: Bool { rules.contains { $0.kind != .application } }
+    var regions: Bool { rules.contains { $0.kind == .region } }
+    /// Websites and addresses, which become routes.
+    var targets: Bool { rules.contains { !$0.kind.isProxied } }
     /// What a connection is made for. The same entries in another order, or as other entries,
-    /// change nothing, and neither do applications that follow the list by themselves.
-    var key: Set<[String]> { Set(rules.filter { !relays || $0.kind != .application }.map(Self.key)) }
+    /// change nothing, and neither do applications and regions that follow the list by themselves.
+    var key: Set<[String]> { Set(rules.filter { !relays || !$0.kind.isProxied }.map(Self.key)) }
+    func scope(_ way: SplitWay) -> ManagedTrafficScope { way == .except ? .unlisted : targets ? .listed : regions ? .relayed : .applications }
     static func key(_ rule: ExternalSavedRule) -> [String] { [rule.kind.rawValue, rule.applicationIdentifier ?? rule.target] }
 }
 
@@ -62,9 +73,6 @@ extension SplitWay {
         case .only: "选中的 \(count) 项走 VPN，其他都直接连接"
         }
     }
-}
-extension ManagedTrafficScope {
-    init(_ way: SplitWay, applications: Bool) { self = way == .except ? .unlisted : applications ? .applications : .listed }
 }
 extension ManagedConnectionMetadata {
     /// Some files give access to a few addresses only.

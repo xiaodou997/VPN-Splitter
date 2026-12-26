@@ -7,6 +7,8 @@ components was checked against the symbols and compile dependencies of the engin
 import json
 from pathlib import Path
 
+import regions
+
 FOLDER = "Licenses"
 INDEX = "components.json"
 
@@ -16,7 +18,12 @@ def components(root: Path, *, wireguard: bool, openvpn: bool) -> list[dict]:
     def entry(name, version, license, copyright, source, text, note=""):
         return {"name": name, "version": version, "license": license, "copyright": copyright,
                 "source": source, "note": note, "text": text}
-    result = [entry("VPN Splitter", "", "MIT", "Copyright (c) 2026 VPN-Splitter contributors", "", "LICENSE")]
+    data = regions.lock()
+    result = [
+        entry("VPN Splitter", "", "MIT", "Copyright (c) 2026 VPN-Splitter contributors", "", "LICENSE"),
+        entry("DB-IP " + data["name"], data["month"], data["license"], data["attribution"], data["attribution_url"],
+              "third-party/dbip/NOTICE.txt", "用来判断 IP 地址属于哪个国家或地区。使用时有改动。"),
+    ]
     if wireguard:
         pinned = lock("wireguard-go")
         kit, engine, modules = pinned["apple"], pinned["engine"], pinned["modules"]

@@ -8,11 +8,12 @@ import ExternalCore
 /// The one window of the product: which VPN, which way, and what is selected (ADR-EX-UI-05).
 struct SplitHome: View {
     private enum Sheet: Identifiable {
-        case applications(ExternalSavedRule?), edit(ExternalSavedRule), importing(ExternalRuleTransfer.Incoming)
+        case applications(ExternalSavedRule?), regions, edit(ExternalSavedRule), importing(ExternalRuleTransfer.Incoming)
         case connect(URL?), account(ProfileDraft, connects: Bool), connections, question, help, removal
         var id: String {
             switch self {
             case .applications(let rule): "applications" + (rule?.id.uuidString ?? "")
+            case .regions: "regions"
             case .edit(let rule): rule.id.uuidString
             case .importing: "importing"
             case .connect: "connect"
@@ -48,7 +49,7 @@ struct SplitHome: View {
     private var entries: [ExternalSavedRule] { product.rules.filter { SplitKind($0.kind) == kind } }
     private var shown: [ExternalSavedRule] {
         let key = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        return key.isEmpty ? entries : entries.filter { $0.text.localizedCaseInsensitiveContains(key) }
+        return key.isEmpty ? entries : entries.filter { $0.text.localizedCaseInsensitiveContains(key) || kind == .region && $0.target.caseInsensitiveCompare(key) == .orderedSame }
     }
 
     var body: some View {
@@ -58,7 +59,7 @@ struct SplitHome: View {
             VStack(alignment: .leading, spacing: 0) {
                 VStack(spacing: 0) {
                     if product.power.state == .asking || product.tunnel.phase == .authorizing {
-                        SplitPermissionCard(split: product.split, applications: product.power.state != .asking || product.effect.applications,
+                        SplitPermissionCard(split: product.split, applications: product.power.state != .asking || product.effect.applications || product.effect.regions,
                                             service: product.power.state == .asking).padding(.bottom, 12)
                     }
                     messages
@@ -123,6 +124,8 @@ struct SplitHome: View {
 
     // MARK: What is selected
 
+    /// Chosen from what is there, and not typed.
+    private var picks: Bool { kind == .application || kind == .region }
     private var header: some View {
         let title = product.way.entry + " 的" + (kind == .address ? " " : "") + kind.name
         return HStack(spacing: 12) {
@@ -157,9 +160,11 @@ struct SplitHome: View {
                             .contentShape(.rect)
                     }.buttonStyle(.plain).accessibilityLabel(item.name).accessibilityValue("打开 \(count) 项").accessibilityAddTraits(selected ? .isSelected : [])
                 }
-            }.padding(3).background(SplitStyle.groove, in: .rect(cornerRadius: 11)).accessibilityElement(children: .contain).accessibilityLabel("选中什么")
+            }.fixedSize().padding(3).background(SplitStyle.groove, in: .rect(cornerRadius: 11)).accessibilityElement(children: .contain).accessibilityLabel("选中什么")
             if kind == .application {
                 Button("添加应用", systemImage: "plus") { sheet = .applications(nil) }.buttonStyle(SplitPrimaryStyle()).disabled(!editable)
+            } else if kind == .region {
+                Button("添加地区", systemImage: "plus") { sheet = .regions }.buttonStyle(SplitPrimaryStyle()).disabled(!editable)
             }
         }.frame(height: 38)
     }
@@ -179,6 +184,8 @@ struct SplitHome: View {
         return switch (kind, direct) {
         case (.application, true): "这些应用的流量直接连接。"
         case (.application, false): "这些应用的流量走 VPN。"
+        case (.region, true): "对所有应用生效。服务器在这些地区的，直接连接。"
+        case (.region, false): "对所有应用生效。服务器在这些地区的，走 VPN。"
         case (_, true): "对所有应用生效。例如 Chrome 走 VPN，打开这里的\(place)时仍直接连接。"
         case (_, false): "对所有应用生效。任何应用打开这里的\(place)，都走 VPN。"
         }
@@ -187,10 +194,10 @@ struct SplitHome: View {
     private var list: some View {
         ScrollView {
             SplitPanel {
-                if kind != .application { input }
+                if !picks { input }
                 if shown.isEmpty { empty }
                 ForEach(shown) { rule in
-                    if kind != .application || rule.id != shown.first?.id { SplitLine().padding(.leading, 68) }
+                    if !picks || rule.id != shown.first?.id { SplitLine().padding(.leading, 68) }
                     row(rule)
                 }
             }.padding(1)
@@ -215,6 +222,13 @@ struct SplitHome: View {
                 Text(product.way == .except ? "哪些应用不需要 VPN？" : "哪些应用需要通过 VPN 上网？").font(.system(size: 15, weight: .semibold))
                 Text("点「添加应用」，或把应用拖到这里。").foregroundStyle(SplitStyle.muted)
             }.padding(.vertical, 38).frame(maxWidth: .infinity)
+        } else if kind == .region {
+            VStack(spacing: 10) {
+                SplitIcon(symbol: kind.symbol, size: 46)
+                Text(product.way == .except ? "连接哪些国家或地区不需要 VPN？" : "连接哪些国家或地区需要 VPN？").font(.system(size: 15, weight: .semibold))
+                Text(product.way == .except ? "例如选中国大陆，服务器在国内的网站和应用直接连接，其他的走 VPN。" : "例如选日本，服务器在日本的网站和应用走 VPN，其他的直接连接。")
+                    .foregroundStyle(SplitStyle.muted)
+            }.padding(.vertical, 38).padding(.horizontal, 20).frame(maxWidth: .infinity)
         } else {
             SplitLine().padding(.leading, 68)
             Text(kind == .site ? "example.com 只代表它自己。要包括所有子域名，请填 *.example.com。" : "可以填一个 IPv4 地址，也可以填一个网段。")
@@ -226,7 +240,8 @@ struct SplitHome: View {
         let status = product.status(rule), application = rule.kind == .application
         let title = rule.kind == .ipCIDR && rule.target.hasSuffix("/32") ? String(rule.target.dropLast(3)) : rule.text
         return HStack(spacing: 14) {
-            if application { ExternalAppIcon(identifier: rule.applicationIdentifier) } else { SplitIcon(symbol: SplitKind(rule.kind).symbol, size: 38) }
+            if application { ExternalAppIcon(identifier: rule.applicationIdentifier) }
+            else if rule.kind == .region { SplitCode(code: rule.target) } else { SplitIcon(symbol: SplitKind(rule.kind).symbol, size: 38) }
             VStack(alignment: .leading, spacing: 2) {
                 Text(title).font(.system(size: 15, weight: .semibold)).lineLimit(1).truncationMode(.middle).help(rule.text)
                 if !status.text.isEmpty {
@@ -241,8 +256,10 @@ struct SplitHome: View {
             Toggle(isOn: Binding(get: { rule.enabled }, set: { on in enable(rule, on) })) { EmptyView() }
                 .toggleStyle(SplitSwitchStyle()).fixedSize().accessibilityLabel(title)
             Menu {
-                Button(application ? "重新选择应用…" : "编辑…") { sheet = application ? .applications(rule) : .edit(rule) }
-                Divider()
+                if rule.kind != .region {
+                    Button(application ? "重新选择应用…" : "编辑…") { sheet = application ? .applications(rule) : .edit(rule) }
+                    Divider()
+                }
                 Button("移除", role: .destructive) { removing = rule }
             } label: { Image(systemName: "ellipsis").frame(width: 28, height: 28) }
                 .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().accessibilityLabel("管理 " + title)
@@ -297,7 +314,11 @@ struct SplitHome: View {
         case .add(let wanted):
             guard editable, !product.needsFile else { return }
             kind = wanted
-            if wanted == .application { sheet = .applications(nil) } else { typing = true }
+            switch wanted {
+            case .application: sheet = .applications(nil)
+            case .region: sheet = .regions
+            case .site, .address: typing = true
+            }
         case .question: sheet = .question
         case .help: sheet = .help
         case .removal: sheet = .removal
@@ -358,6 +379,11 @@ struct SplitHome: View {
                 if let rule, let app = apps.first { try editor.replace(rule, with: app) }
                 else { try editor.add(apps) }
             }
+        case .regions:
+            RegionPicker(catalog: product.regions, saved: Set(product.rules.filter { $0.kind == .region }.map(\.target))) { codes in
+                guard editable else { throw ExternalProfileError.busy }
+                try editor.add(regions: codes)
+            }
         case .edit(let rule):
             RuleEditorSheet(title: "编辑", hint: rule.kind == .ipCIDR ? "IP 或网段" : "网址", initial: rule.text) { try editor.edit(rule, $0) }
         case .importing(let incoming):
@@ -384,7 +410,7 @@ struct SplitPermissionCard: View {
     var body: some View {
         SplitPanel {
             VStack(alignment: .leading, spacing: 12) {
-                if applications { line("网络扩展", service ? "用来识别你选择的应用。" : "用来连接你添加的 VPN。", split.extensionStatus == .enabled) }
+                if applications { line("网络扩展", service ? "用来处理你选中的应用和地区。" : "用来连接你添加的 VPN。", split.extensionStatus == .enabled) }
                 if applications && service {
                     Text("开启前会试着连接 223.5.5.5，确认能直接上网。对方能看到你的公网 IP。").font(.callout).foregroundStyle(SplitStyle.muted)
                 }

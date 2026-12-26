@@ -33,6 +33,8 @@ final class SplitProduct: ObservableObject {
     let sources: [SplitSource]
     /// A build without the rights to change anything still shows everything.
     let works: Bool
+    /// The countries and regions that this app knows. Nil when a build carries no data.
+    let regions: RegionCatalog?
     @Published var request: Request?
     /// The one on the screen.
     @Published private(set) var source: SplitSource
@@ -50,11 +52,11 @@ final class SplitProduct: ObservableObject {
 
     init(split: ApplicationSplit, sites: SiteSplit, power: SplitSwitch, tunnel: ManagedConnection,
          connections: ConnectionLibrary, lists: SplitListModel, data: SplitData? = nil,
-         login: LoginStart = LoginStart(.absent), sources: [SplitSource] = SplitSource.allCases, works: Bool = true,
+         login: LoginStart = LoginStart(.absent), sources: [SplitSource] = SplitSource.allCases, works: Bool = true, regions: RegionCatalog? = .bundled,
          defaults: UserDefaults = .standard, pace: SplitSwitch.Pace = .init()) {
         self.split = split; self.sites = sites; self.power = power
         self.tunnel = tunnel; self.connections = connections; self.lists = lists
-        self.login = login; self.sources = sources; self.works = works; self.pace = pace
+        self.login = login; self.sources = sources; self.works = works; self.regions = regions; self.pace = pace
         memory = SplitMemory(defaults: defaults)
         source = memory.source.flatMap { sources.contains($0) ? $0 : nil } ?? .app
         removal = SplitRemoval(split: split, sites: sites, power: power, tunnel: tunnel, connections: connections, login: login, data: data)
@@ -160,7 +162,7 @@ final class SplitProduct: ObservableObject {
         let effect = SplitEffect(lists.rules(way), way, source)
         // A connection that everything uses needs no list.
         guard !effect.rules.isEmpty || source != .app && way == .except else {
-            hint = .init(text: lists.rules(way).isEmpty ? "先在下面添加\(way.entry) 的应用、网站或 IP，再打开。" : "清单里的项目都关着。先打开至少一个。", warning: false)
+            hint = .init(text: lists.rules(way).isEmpty ? "先在下面添加\(way.entry) 的应用、网站、IP 或地区，再打开。" : "清单里的项目都关着。先打开至少一个。", warning: false)
             return
         }
         // The other application still holds its tunnel, and ours would end it. While the switch
@@ -263,7 +265,7 @@ final class SplitProduct: ObservableObject {
     /// What of the shown list the VPN can carry out.
     var effect: SplitEffect { .init(rules, way, source) }
     var editable: Bool { lists.lists != nil && !removal.locked }
-    var editor: RuleListEditor { .init(lists: lists, way: way, source: source, metadata: connection.flatMap(ManagedConnectionMetadata.init)) }
+    var editor: RuleListEditor { .init(lists: lists, way: way, source: source, metadata: connection.flatMap(ManagedConnectionMetadata.init), regions: regions) }
     /// The shown list is the one that is on.
     var shownIsOn: Bool { current == Use(source: source, way: way) }
     /// The way that counts now: the one that is on, or that a press would most likely start.
@@ -277,7 +279,7 @@ final class SplitProduct: ObservableObject {
     }
     /// From a file.
     func bring(_ new: [ExternalSavedRule], to way: SplitWay) throws {
-        try RuleListEditor(lists: lists, way: way, source: source, metadata: editor.metadata).add(new)
+        try RuleListEditor(lists: lists, way: way, source: source, metadata: editor.metadata, regions: regions).add(new)
     }
     /// The list has changed since this connection was made.
     var needsReconnection: Bool {
@@ -288,7 +290,7 @@ final class SplitProduct: ObservableObject {
     func status(_ rule: ExternalSavedRule) -> RuleRowStatus {
         guard source == .app else {
             let run = shownIsOn && tunnel.running ? tunnel.run?.effect : nil
-            if rule.kind == .application, let run, run.relays {
+            if rule.kind.isProxied, let run, run.relays {
                 // Out of the VPN they go on also when its server is silent.
                 guard tunnel.phase == .connected, way == .except || !tunnel.unanswered || !rule.enabled else { return .init() }
                 return .relayed(rule, way, tunnel.programs.phase, tunnel.programs.traffic[rule.id])
@@ -296,7 +298,7 @@ final class SplitProduct: ObservableObject {
             return .managed(rule, way, source, run: run, connected: tunnel.phase == .connected && !tunnel.unanswered, site: tunnel.sites[rule.text])
         }
         var live = RuleRowStatus.Live(state: power.state)
-        if rule.kind == .application {
+        if rule.kind.isProxied {
             let rows = split.components[rule.id] ?? []
             live.running = split.phase == .running
             live.followsVPN = split.assignments[rule.id] == .system
@@ -321,9 +323,9 @@ final class SplitProduct: ObservableObject {
         if let other { return .other(other, source) }
         let count = SplitEffect(lists.rules(current?.way ?? way), current?.way ?? way, source).rules.count
         guard source != .app else { return .external(power.state, effect) }
-        // Applications next to the tunnel follow the list, everything else what it was made for.
+        // Applications and regions next to the tunnel follow the list, everything else what it was made for.
         let run = tunnel.run.map { run in
-            run.effect.relays ? run.effect.key.count + lists.rules(run.way).count { $0.enabled && $0.kind == .application } : run.effect.rules.count
+            run.effect.relays ? run.effect.key.count + lists.rules(run.way).count { $0.enabled && $0.kind.isProxied } : run.effect.rules.count
         }
         return .managed(tunnel.phase, tunnel.run?.way ?? way, run ?? count,
                         answered: tunnel.answered, unanswered: tunnel.unanswered)

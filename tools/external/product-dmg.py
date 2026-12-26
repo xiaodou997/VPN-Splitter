@@ -9,6 +9,7 @@ import subprocess
 import tempfile
 
 import licenses
+import regions
 from flow_project import ROUTE_SERVICE, service_plist
 
 
@@ -35,6 +36,10 @@ def main():
         licenses.check(app)
     except (ValueError, KeyError, TypeError):
         parser.error('Missing open source licenses')
+    try:
+        regions.check(app)
+    except (ValueError, KeyError, OSError):
+        parser.error('Missing the data of the regions')
     target = app.parent / 'VPN Splitter.dmg'
     if target.exists() or target.is_symlink():
         parser.error('Refusing to replace an existing disk image')

@@ -61,10 +61,12 @@ struct ApplicationReview: Sendable {
 
     let selection: ApplicationSelection
     var groups: [Group]
-    var complete: Bool { !groups.isEmpty && groups.allSatisfy { !$0.chosen.isEmpty } }
+    /// Regions alone need no application.
+    private var byRegion: Bool { !selection.regions.isEmpty }
+    var complete: Bool { (!groups.isEmpty || byRegion) && groups.allSatisfy { !$0.chosen.isEmpty } }
     var directCount: Int { groups.filter { $0.delivery == .direct }.count }
     var canExchange: Bool { directCount > 0 && directCount < groups.count }
-    var ready: Bool { complete && directCount > 0 }
+    var ready: Bool { complete && (directCount > 0 || byRegion) }
 
     mutating func exchangeGroups() {
         guard canExchange else { return }
@@ -182,11 +184,11 @@ struct ApplicationReview: Sendable {
             }
             return .init(identifier: group.owner, sources: sources, delivery: group.delivery)
         }
-        let plan = ApplicationFlowPlan(applications: applications, interfaceIndex: interfaceIndex)
+        let plan = ApplicationFlowPlan(applications: applications, regions: selection.regions.map(\.target), interfaceIndex: interfaceIndex)
         do {
             _ = try plan.validated()
             let message = ApplicationFlowRequest(session: UUID(), sequence: 0, plan: plan)
-            guard try JSONEncoder().encode(message).count <= ApplicationFlowRequest.maximumBytes else {
+            guard try JSONEncoder().encode(message).count <= ApplicationFlowRequest.applicationBytes else {
                 throw ApplicationSplitFailure.capacity
             }
         } catch is ApplicationFlowError { throw ApplicationSplitFailure.bindings }

@@ -64,7 +64,8 @@ final class FakeApplicationPort: ApplicationProxyPort {
         if !request.refused.isEmpty { refused.append(request.refused) }
         var report = ExternalFlowProbeReport()
         report.rulesLoaded = lease?.plan?.applications.count ?? 0
-        report.record(transport: .tcp, category: .other, hasSource: true, hasHostname: false, applicationMatched: true)
+        // One of a region does not match an application.
+        report.record(transport: .tcp, category: .other, hasSource: true, hasHostname: false, applicationMatched: lease?.plan?.applications.isEmpty != true)
         report.relayStarted = min(answers, 1)
         if trip {
             for _ in 1..<5 {
@@ -73,7 +74,7 @@ final class FakeApplicationPort: ApplicationProxyPort {
             report.relayStarted = 5
             report.relayFailed = 5
         }
-        var hits = Array(repeating: 0, count: lease?.plan?.sourceCount ?? 1)
+        var hits = Array(repeating: 0, count: lease?.plan?.slotCount ?? 1)
         hits[0] = trip ? 5 : 1
         return .init(request: wrongReply ? .init(session: UUID(), sequence: request.sequence) : request,
                      report: report, sourceHits: hits, respondingFlows: hits.map { min($0, answers) }, stoppedForFailures: trip,
@@ -112,6 +113,14 @@ final class ApplicationFixture {
         bundleIdentifier: id, location: URL(fileURLWithPath: "/synthetic/Chat.app"),
         verifiedCode: Data(repeating: 54, count: 20))
 
+    static let region = ExternalSavedRule(kind: .region, target: "CN")
+    /// The real table of the repository.
+    static let regions: RegionCatalog = {
+        var folder = URL(fileURLWithPath: #filePath)
+        for _ in 0..<5 { folder.deleteLastPathComponent() }
+        return RegionCatalog(try! RegionTable(contentsOf: folder.appendingPathComponent("third-party/dbip/" + RegionTable.file)))
+    }()
+
     static func saved(_ rules: [ExternalSavedRule]) -> SavedSplitList { .init(way: .except, revision: UUID(), list: .init(rules: rules)) }
 
     static func path(_ index: UInt32 = 7) throws -> ApplicationPath {
@@ -130,7 +139,7 @@ final class ApplicationFixture {
     let changes = FakeChanges()
     lazy var routes = RouteSession(network.environment)
     func make() -> ApplicationSplit {
-        .init(port: port, defaults: defaults, changes: changes, routes: routes,
+        .init(port: port, defaults: defaults, changes: changes, routes: routes, regions: Self.regions,
               resolve: { try ApplicationReview(selection: $0, installed: [Self.app]) })
     }
     func authorize(_ session: ApplicationSplit) async throws {

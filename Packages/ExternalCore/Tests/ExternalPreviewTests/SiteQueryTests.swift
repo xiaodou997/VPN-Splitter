@@ -14,9 +14,10 @@ final class SiteAnswerTests: XCTestCase {
     private func net(_ text: String, _ on: Bool = true) -> ExternalSavedRule { .init(kind: .ipCIDR, target: text, enabled: on) }
     private enum Mode { case app, only, except }
     private func answer(_ target: String, _ ways: [(String, Way)], _ mode: Mode, _ rules: [ExternalSavedRule], on: Bool = true,
-                        routes: [String] = [], editable: Bool = true, proxy: Bool = false) throws -> SiteAnswer {
+                        routes: [String] = [], editable: Bool = true, proxy: Bool = false, relays: Bool = true) throws -> SiteAnswer {
         try SiteAnswer(SiteAnswer.target(target), ways.map { (address: try IPv4Address($0.0), way: $0.1) }, .init(source: mode == .app ? .app : .openVPN, way: mode == .only ? .only : .except, rules: rules, on: on,
-            routes: routes.map { try IPv4CIDR($0) }, editable: editable, systemProxy: proxy))
+            routes: routes.map { try IPv4CIDR($0) }, editable: editable, systemProxy: proxy,
+            relays: relays, region: { $0.rawValue >> 24 == 1 ? "CN" : $0.rawValue >> 24 == 2 ? "JP" : nil }))
     }
 
     func testWhatCanBeAsked() throws {
@@ -93,6 +94,27 @@ final class SiteAnswerTests: XCTestCase {
         XCTAssertEqual(try answer("example.net", [("203.0.114.1", vpn)], .except, rules).reason, "它不在清单里，所以走 VPN。")
         XCTAssertTrue(try answer("example.com", [("93.184.216.34", vpn)], .except, rules).differs)
         XCTAssertTrue(try answer("printer.example.net", [("192.168.1.9", wifi)], .except, rules).reason.contains("本地网络"))
+    }
+
+    /// The proxy takes these after the system chose a way, so the system alone would be wrong about them.
+    func testARegionDecidesByWhereTheAddressIs() throws {
+        let cn = ExternalSavedRule(kind: .region, target: "CN")
+        let direct = try answer("example.cn", [("1.2.3.4", vpn)], .app, [cn])
+        XCTAssertEqual(direct.path, .direct); XCTAssertEqual(direct.title, "直接连接"); XCTAssertEqual(direct.places, "中国大陆"); XCTAssertFalse(direct.differs)
+        XCTAssertEqual(direct.list, "地区「中国大陆」在清单里"); XCTAssertEqual(direct.rows[0].way, "直接连接")
+        XCTAssertEqual(try answer("example.cn", [("1.2.3.4", vpn)], .except, [cn]).title, "直接连接")
+        XCTAssertEqual(try answer("example.cn", [("1.2.3.4", wifi)], .only, [cn]).title, "走 VPN")
+        // Elsewhere, partly there, not in effect, and before it is on.
+        let other = try answer("example.jp", [("2.2.3.4", vpn)], .app, [cn])
+        XCTAssertEqual(other.title, "走原来的 VPN"); XCTAssertEqual(other.places, "日本"); XCTAssertEqual(other.list, "不在清单里")
+        let partly = try answer("example.net", [("1.2.3.4", vpn), ("2.2.3.4", vpn)], .app, [cn])
+        XCTAssertEqual(partly.path, .unclear); XCTAssertFalse(partly.differs); XCTAssertEqual(partly.places, "中国大陆、日本")
+        XCTAssertEqual(partly.rows.map(\.way), ["直接连接", "VPN（utun4）"])
+        XCTAssertTrue(try answer("example.cn", [("1.2.3.4", vpn)], .app, [cn], relays: false).differs)
+        XCTAssertEqual(try answer("example.cn", [("1.2.3.4", vpn)], .app, [cn], on: false).later, "打开全局 VPN 后，它会直接连接，因为它的地址在中国大陆。")
+        // Its own entry says more than the country.
+        XCTAssertEqual(try answer("example.cn", [("1.2.3.4", wifi)], .app, [cn, site("example.cn")]).list, "在清单里，要求直接连接")
+        XCTAssertEqual(try answer("10.0.0.9", [("10.0.0.9", wifi)], .app, [cn]).places, "")
     }
 
     func testNoAnswerIsNotTurnedIntoOne() throws {

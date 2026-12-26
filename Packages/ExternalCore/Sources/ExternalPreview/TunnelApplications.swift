@@ -5,16 +5,16 @@ import ExternalCore
 import ExternalFlowWire
 import Foundation
 
-/// The selected applications next to a VPN from a file (ADR-MG-APP-01). The extension passes their
-/// connections on: out of the VPN that everything else uses, or into the one that only selected
-/// things use. The tunnel itself knows nothing of it and goes on when this part cannot work.
+/// The selected applications and regions next to a VPN from a file (ADR-MG-APP-01, ADR-RULE-GEO-01).
+/// The extension passes their connections on: out of the VPN that everything else uses, or into the
+/// one that only selected things use. The tunnel itself knows nothing of it and goes on when this part cannot work.
 ///
 /// It runs as long as the connection does and follows the list by itself, so a change of the
-/// applications needs no new connection.
+/// applications or regions needs no new connection.
 @MainActor
 final class TunnelApplications: ObservableObject {
     enum Phase: Equatable {
-        /// No application is switched on, or there is no connection.
+        /// Neither an application nor a region is switched on, or there is no connection.
         case off
         case opening, on
         /// Not in effect now. Tried again by itself, or only after the user did something.
@@ -36,6 +36,7 @@ final class TunnelApplications: ObservableObject {
     private let port: (any ApplicationProxyPort)?
     private let defaults: UserDefaults
     private let resolve: @MainActor (ApplicationSelection) async throws -> ApplicationReview
+    private let regions: RegionCatalog?
     private let pace: SplitSwitch.Pace
     /// How often the extension hears from the app, which has to be well inside its 10 seconds.
     private let beat: Duration
@@ -49,8 +50,9 @@ final class TunnelApplications: ObservableObject {
     private var job: Task<Void, Never>?
 
     init(port: (any ApplicationProxyPort)?, defaults: UserDefaults = .standard, pace: SplitSwitch.Pace = .init(), beat: Duration = .seconds(2),
+         regions: RegionCatalog? = .bundled,
          resolve: @escaping @MainActor (ApplicationSelection) async throws -> ApplicationReview = { try await $0.inventory() }) {
-        self.port = port; self.defaults = defaults; self.pace = pace; self.beat = beat; self.resolve = resolve
+        self.port = port; self.defaults = defaults; self.pace = pace; self.beat = beat; self.regions = regions; self.resolve = resolve
     }
 
     /// The system still has something of it.
@@ -90,7 +92,7 @@ final class TunnelApplications: ObservableObject {
             // A save that is under way ends soon.
             let saved = try? await list()
             guard run.wanted else { return }
-            guard let saved, saved.enabledRules.contains(where: { $0.kind == .application }) else {
+            guard let saved, saved.enabledRules.contains(where: \.kind.isProxied) else {
                 clear()
                 await signal.wait(beat)
                 continue
@@ -106,7 +108,7 @@ final class TunnelApplications: ObservableObject {
             if ContinuousClock.now - began >= pace.proven { failures = 0 }
             let passes = Self.passes(reason)
             // One failure that will pass is not worth a word.
-            problem = passes && failures == 0 ? nil : Self.message(reason, tunnel)
+            problem = passes && failures == 0 ? nil : Self.message(reason, tunnel, SplitKind.proxied(saved.enabledRules))
             traffic = [:]
             phase = passes ? .waiting : .failed
             let until = passes ? ContinuousClock.now + pace.retries[min(failures, pace.retries.count - 1)] : nil
@@ -117,10 +119,12 @@ final class TunnelApplications: ObservableObject {
         }
     }
 
-    /// Until the applications of the list change. Whatever happens, the session has ended afterwards.
+    /// Until the applications or regions of the list change. Whatever happens, the session has ended afterwards.
     private func hold(_ saved: SavedSplitList, _ tunnel: ApplicationFlowPlan.Tunnel, _ list: @escaping List) async throws {
         guard let port else { throw ApplicationSplitFailure.install }
-        var review = try await resolve(ApplicationSelection(saved))
+        let selection = try ApplicationSelection(saved)
+        guard selection.regions.allSatisfy({ regions?.has($0.target) == true }) else { throw ApplicationSplitFailure.regions }
+        var review = try await resolve(selection)
         try review.settle(from: defaults)
         let plan = try review.plan(beside: tunnel)
         // An app that ended unexpectedly may have left one. The extension ends it by itself, later.
@@ -148,8 +152,7 @@ final class TunnelApplications: ObservableObject {
     /// A list that cannot be read now has not changed.
     private func changed(_ old: SavedSplitList, _ list: List) async -> Bool {
         guard let now = try? await list() else { return false }
-        func applications(_ list: SavedSplitList) -> [ExternalSavedRule] { list.enabledRules.filter { $0.kind == .application } }
-        return applications(now) != applications(old)
+        return now.enabledRules.filter(\.kind.isProxied) != old.enabledRules.filter(\.kind.isProxied)
     }
     private func show(_ reply: ApplicationFlowReply, _ review: ApplicationReview) {
         var slot = 0, now: [UUID: Traffic] = [:]
@@ -160,6 +163,10 @@ final class TunnelApplications: ObservableObject {
                 slot += 1
             }
             now[group.id] = value
+        }
+        for rule in review.selection.regions {
+            now[rule.id] = .init(connections: reply.sourceHits[slot], answers: reply.respondingFlows[slot])
+            slot += 1
         }
         if now != traffic { traffic = now }
     }
@@ -174,14 +181,15 @@ final class TunnelApplications: ObservableObject {
         default: SplitSwitch.passing(reason)
         }
     }
-    static func message(_ reason: any Error, _ tunnel: ApplicationFlowPlan.Tunnel) -> String {
+    /// `what`: applications, regions or both.
+    static func message(_ reason: any Error, _ tunnel: ApplicationFlowPlan.Tunnel, _ what: String) -> String {
         let still = tunnel == .around ? "它们仍走 VPN" : "它们仍直接连接"
         return switch reason {
         case ApplicationSplitFailure.configurationRefused:
-            "macOS 没有添加代理配置，选中的应用没有生效，\(still)。请点「重新连接」，并在系统窗口里点「允许」。"
-        case ApplicationSplitFailure.repeatedFailures: "选中的应用直接连接时连续失败，现在先走 VPN，过一会儿自动再试。"
-        case _ where passes(reason): "选中的应用还没有生效，\(still)。正在自动重试。"
-        default: "选中的应用没有生效，\(still)。" + ApplicationSplit.message(reason)
+            "macOS 没有添加代理配置，选中的\(what)没有生效，\(still)。请点「重新连接」，并在系统窗口里点「允许」。"
+        case ApplicationSplitFailure.repeatedFailures: "选中的\(what)直接连接时连续失败，现在先走 VPN，过一会儿自动再试。"
+        case _ where passes(reason): "选中的\(what)还没有生效，\(still)。正在自动重试。"
+        default: "选中的\(what)没有生效，\(still)。" + ApplicationSplit.message(reason)
         }
     }
 }
@@ -189,7 +197,8 @@ final class TunnelApplications: ObservableObject {
 extension ApplicationReview {
     /// The same choice and the same checks as next to another VPN, without a network of its own.
     func plan(beside tunnel: ApplicationFlowPlan.Tunnel) throws -> ApplicationFlowPlan {
-        ApplicationFlowPlan(applications: try plan(interfaceIndex: 1).applications, tunnel: tunnel)
+        let plan = try plan(interfaceIndex: 1)
+        return ApplicationFlowPlan(applications: plan.applications, regions: plan.regions, tunnel: tunnel)
     }
 }
 #endif

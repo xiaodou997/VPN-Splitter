@@ -152,7 +152,7 @@ private struct SplitAdvanced: View {
     private var split: ApplicationSplit { product.split }
     /// The list whose applications connect directly next to another VPN.
     private var list: SavedSplitList? { product.lists.lists?.saved(.except) }
-    private var hasApplications: Bool { list.flatMap { try? ApplicationSelection($0) } != nil }
+    private var hasApplications: Bool { list.flatMap { try? ApplicationSelection($0) }?.rules.isEmpty == false }
 
     var body: some View {
         SplitSettingsGroup(name: "应用") {

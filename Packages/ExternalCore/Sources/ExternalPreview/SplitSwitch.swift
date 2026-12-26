@@ -30,7 +30,8 @@ final class SplitSignal {
     }
 }
 
-/// Both parts of a session next to an existing VPN: selected applications, and websites with addresses.
+/// Both parts of a session next to an existing VPN: selected applications and regions, and websites
+/// with addresses.
 @MainActor
 struct SplitParts {
     let apps: ApplicationSplit
@@ -50,7 +51,7 @@ struct SplitParts {
     }
 }
 
-/// Everything that should not use an existing VPN: applications, websites and addresses of
+/// Everything that should not use an existing VPN: applications, websites, addresses and regions of
 /// the list "不走 VPN" (ADR-EX-UI-02).
 ///
 /// Turning it on is the user's consent for that list. While it stays on, sleep, another
@@ -335,7 +336,7 @@ final class SplitSwitch: ObservableObject {
         problem = nil
         var list = list, apps = apps, targets = targets
         func start(apps: Bool, targets: Bool) {
-            if apps { split.start(list, current: following(try? ApplicationSelection(list), \.rules) { try ApplicationSelection($0) }) }
+            if apps { split.start(list, current: following(try? ApplicationSelection(list), \.entries) { try ApplicationSelection($0) }) }
             if targets { sites.start(list, current: following(try? SiteSelection(list), \.rules) { try SiteSelection($0) }) }
         }
         start(apps: apps, targets: targets)
@@ -379,7 +380,7 @@ final class SplitSwitch: ObservableObject {
                 if part { apps = false } else { targets = false }
                 guard apps || targets else { return .ended(Self.explain(reason)) }
                 // The other half does what the user asked for. It goes on.
-                problem = .init(text: (part ? "应用没有开启。" : "网站和 IP 没有开启。") + Self.explain(reason).text,
+                problem = .init(text: (part ? SplitKind.proxied(list.enabledRules) + "没有开启。" : "网站和 IP 没有开启。") + Self.explain(reason).text,
                                 remedy: Self.explain(reason).remedy)
             }
             let opening = apps && split.phase != .running || targets && sites.phase != .running
@@ -390,8 +391,9 @@ final class SplitSwitch: ObservableObject {
     }
 
     private enum Half { case none, apps, sites }
+    /// `apps`: the half of the proxy, which has the regions too.
     private static func half(_ list: SavedSplitList, apps: Bool) -> [ExternalSavedRule] {
-        list.enabledRules.filter { ($0.kind == .application) == apps }
+        list.enabledRules.filter { $0.kind.isProxied == apps }
     }
     /// Nil when both halves have to start again.
     private static func changed(from old: SavedSplitList, to new: SavedSplitList, renewed: Bool) -> Half? {

@@ -72,12 +72,17 @@ final class ScreenTests: XCTestCase {
         try product.editor.add("example.com\n*.example.org\n203.0.113.0/24\n192.0.2.10"); try product.editor.add(apps)
         try await house.saved()
         try await home("02-off"); try await home("02-off-sites", .site)
+        try await home("02-off-regions-empty", .region)
+        try product.editor.add(regions: ["CN", "HK", "MO"]); try await house.saved(); try await home("02-off-regions", .region)
+        try await draw("24-regions", RegionPicker(catalog: product.regions, saved: ["HK"], chosen: ["CN", "JP"]) { _ in }, width: 470, height: 520)
+        try await draw("24-regions-search", RegionPicker(catalog: product.regions, saved: [], query: "岛") { _ in }, width: 470, height: 520)
+        try await draw("24-regions-missing", RegionPicker(catalog: nil, saved: []) { _ in }, width: 470, height: 520)
         product.turn(.only); try await home("02-off-only-explained")
         product.dismissNotice()
-        try product.lists.edit(.except) { $0 = [ApplicationFixture.rule] + $0.filter { $0.kind == .ipCIDR } } // What the synthetic system knows.
+        try product.lists.edit(.except) { $0 = [ApplicationFixture.rule] + $0.filter { $0.kind == .ipCIDR || $0.kind == .region } } // What the synthetic system knows.
         try await house.saved()
         product.turn(.except); try await house.until { power.state == .on && product.sites.phase == .running }
-        try await home("03-on"); try await home("03-on-addresses", .address); try await menu("03-on-menu")
+        try await home("03-on"); try await home("03-on-addresses", .address); try await home("03-on-regions", .region); try await menu("03-on-menu")
         house.base.network.vpn = false; house.base.changes.note(); try await house.until { power.state == .paused(.vpn) }
         try await home("04-waits")
         house.base.network.vpn = true

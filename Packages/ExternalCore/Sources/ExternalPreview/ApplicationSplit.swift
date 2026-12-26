@@ -13,18 +13,19 @@ import ExternalFlowWire
 enum ApplicationSplitFailure: Error {
     case conflict, unsupported, missing, changed, network, ownership, approval, install, response, timeout, capacity, bindings
     case vpnMissing, ambiguous, restart, cancelled, invalidExtension, interfaceMissing, restricted, names
-    case originalRoute, noDirectRoute, handshake, repeatedFailures, scopeRecovery, signer, removal, checkRefused, configurationRefused
+    case originalRoute, noDirectRoute, handshake, repeatedFailures, scopeRecovery, signer, removal, checkRefused, configurationRefused, regions
     var message: String {
         switch self {
         case .checkRefused: "开启前要试着直接连接 223.5.5.5，但系统正用它做 DNS，或另有程序指定了它走哪条路，所以没有开启。请换一个 DNS 后再试。"
         case .configurationRefused: "macOS 没有添加代理配置，所以没有开启。请再开启一次，并在系统窗口里点「允许」。"
         case .removal: "macOS 没有移除网络扩展。请重试；仍不行时重启这台 Mac 再试。"
+        case .regions: "这个版本的地区数据不完整，不能按地区分流。请重新安装完整的 VPN Splitter，或先关掉清单里的地区。"
         case .signer: "有应用换了开发者签名。请先从清单移除它，确认来源后再重新添加。"
         case .scopeRecovery: "上次的临时路由还没有确认清理。请检查网络后再试。"
         case .originalRoute: "无法确认其他流量仍走原来的 VPN，所以没有继续。请检查原来的 VPN。"
-        case .noDirectRoute: "当前网络不能绕过 VPN 直接连接，应用继续走原来的 VPN。请检查网络，或换一个网络再试。"
-        case .handshake: "试着直接连接 223.5.5.5 没有成功，所以没有开启。应用继续走原来的 VPN。请检查网络后重试。"
-        case .repeatedFailures: "应用直接连接时连续失败，已经关闭。应用重新走原来的 VPN，请重新加载网页。"
+        case .noDirectRoute: "当前网络不能绕过 VPN 直接连接，现在都走原来的 VPN。请检查网络，或换一个网络再试。"
+        case .handshake: "试着直接连接 223.5.5.5 没有成功，所以没有开启。现在都走原来的 VPN。请检查网络后重试。"
+        case .repeatedFailures: "直接连接时连续失败，已经关闭。现在都走原来的 VPN，请重新加载网页。"
         case .names: "没有办法回答以 *. 开头的域名，所以没有开启。请再试一次。"
         case .vpnMissing: "没有检测到原来的 VPN。请先在它的应用里连接。"
         case .ambiguous: "同时检测到多个 VPN 或多个网络，无法确定用哪个，所以没有开启。请只保留一个。"
@@ -34,7 +35,7 @@ enum ApplicationSplitFailure: Error {
         case .restricted: "此 Mac 的系统策略禁止启用该网络扩展。请联系管理员。"
         case .interfaceMissing: "没有找到可以直接连接的网络。请检查 Wi-Fi 或有线网络后重试。"
         case .conflict: "请先退出其他版本的 VPN Splitter，并在那个版本里检查上次是否已正常关闭。"
-        case .unsupported: "请先在清单里打开至少一个应用。"
+        case .unsupported: "请先在清单里打开至少一个应用或地区。"
         case .capacity: "选中的组件太多。请减少几个应用，或在高级设置里减少组件。"
         case .bindings: "有几个应用共用同一个组件，无法区分。请只保留其中一个应用，或在高级设置里改选组件。"
         case .missing: "有应用无法确认身份，或装了多个版本。请重新选择它，或先关掉它的开关。"
@@ -49,17 +50,24 @@ enum ApplicationSplitFailure: Error {
     }
 }
 
-/// The switched-on applications of one list, as they were saved.
+/// The switched-on applications and regions of one list, as they were saved.
 struct ApplicationSelection: Equatable, Sendable {
     let revision: UUID
     /// Of the list. The chosen components are remembered under it.
     let list: UUID
+    /// The applications.
     let rules: [ExternalSavedRule]
+    /// Countries and regions, which count for every application (ADR-RULE-GEO-01).
+    let regions: [ExternalSavedRule]
+    var entries: [ExternalSavedRule] { rules + regions }
 
     init(_ saved: SavedSplitList) throws {
         // Websites and addresses are the other part of the session, see SiteSplit.
-        let selected = try saved.list.validated().enabledRules.filter { $0.kind == .application }
-        guard !selected.isEmpty else { throw ApplicationSplitFailure.unsupported }
+        let enabled = try saved.list.validated().enabledRules
+        let selected = enabled.filter { $0.kind == .application }
+        regions = enabled.filter { $0.kind == .region }
+        guard !selected.isEmpty || !regions.isEmpty else { throw ApplicationSplitFailure.unsupported }
+        guard Set(regions.map(\.target)).count == regions.count else { throw ApplicationSplitFailure.regions }
         guard selected.count <= Self.maximumCount else { throw ApplicationSplitFailure.capacity }
         let ids = selected.compactMap(\.applicationIdentifier)
         guard Set(ids).count == selected.count,
@@ -73,6 +81,7 @@ struct ApplicationSelection: Equatable, Sendable {
     static let maximumCount = 64
 
     func inventory() async throws -> ApplicationReview {
+        guard !rules.isEmpty else { return try ApplicationReview(selection: self, installed: []) }
         let apps = try await ExternalApplicationCatalog.shared.scan(verifying: Set(rules.compactMap(\.applicationIdentifier)))
         return try ApplicationReview(selection: self, installed: apps)
     }
@@ -103,6 +112,18 @@ struct ApplicationPath: Equatable, Sendable {
         pattern = path.pattern
         routes = ExternalRouteEpoch.rows(observation.routes)
         dns = observation.observedDNSServers.map(\.description)
+    }
+
+    /// Public addresses that leave directly without this app, above all the server of the VPN.
+    /// Rows that the system copied for a connection of the past say nothing.
+    var direct: [ApplicationFlowPlan.Network] {
+        let rows = routes.filter {
+            $0.usable && $0.interface == physical.interface && !$0.flags.contains("W") && $0.destination.prefixLength >= 8 &&
+                ExternalPlanner.publicApplicationHost($0.destination.networkAddress)
+        }
+        // The narrowest first: they are the ones that a VPN adds for its own server.
+        return Array(Set(rows.map(\.destination)).sorted { ($1.prefixLength, $0) < ($0.prefixLength, $1) }.map { .init(address: $0.networkAddress.rawValue, prefix: $0.prefixLength) }
+            .prefix(ApplicationFlowPlan.directLimit))
     }
 
     /// DNS servers that an application could also reach itself, such as a browser with
@@ -257,6 +278,7 @@ final class ApplicationSplit: ObservableObject {
     private let defaults: UserDefaults
     private let resolve: @MainActor (ApplicationSelection) async throws -> ApplicationReview
     private let changes: (any ExternalChangeCounting)?
+    private let regions: RegionCatalog?
     private var sleepSubscription: AnyCancellable?
     private var launchSubscription: AnyCancellable?
     private var activity: NSObjectProtocol?
@@ -335,8 +357,9 @@ final class ApplicationSplit: ObservableObject {
     }
 
     init(port: (any ApplicationProxyPort)?, defaults: UserDefaults, changes: (any ExternalChangeCounting)? = nil,
-         routes: RouteSession,
+         routes: RouteSession, regions: RegionCatalog? = .bundled,
          resolve: @escaping @MainActor (ApplicationSelection) async throws -> ApplicationReview) {
+        self.regions = regions
         self.port = port
         self.defaults = defaults
         self.changes = changes
@@ -419,8 +442,10 @@ final class ApplicationSplit: ObservableObject {
                current: @escaping @MainActor () async throws -> ApplicationSelection) {
         guard let port, authorized, !changingService, !checkingExtension, phase == .idle, pending == nil else { return }
         let selection: ApplicationSelection
-        do { selection = try ApplicationSelection(list) }
-        catch { failed = true; reason = error; feedback = Self.message(error); return }
+        do {
+            selection = try ApplicationSelection(list)
+            guard selection.regions.allSatisfy({ regions?.has($0.target) == true }) else { throw ApplicationSplitFailure.regions }
+        } catch { failed = true; reason = error; feedback = Self.message(error); return }
         if let review {
             guard selection == review.selection, review.ready, review.groups.map(\.id) == selection.rules.map(\.id) else {
                 failed = true
@@ -457,8 +482,10 @@ final class ApplicationSplit: ObservableObject {
                     show(automatic)
                 }
                 let needsService = routes.needsScopedHosts(index)
-                let plan = ApplicationFlowPlan(applications: checked.applications, interfaceIndex: checked.interfaceIndex,
-                                               scoped: needsService, resolvers: needsService ? initial.publicResolvers : [])
+                let byRegion = !checked.regions.isEmpty
+                let plan = ApplicationFlowPlan(applications: checked.applications, regions: checked.regions, interfaceIndex: checked.interfaceIndex,
+                                               scoped: needsService, resolvers: needsService || byRegion ? initial.publicResolvers : [],
+                                               direct: byRegion ? initial.direct : [])
                 guard plan.interfaceIndex == index, plan.applications.map(\.identifier) == selection.rules.compactMap(\.applicationIdentifier) else {
                     throw ApplicationSplitFailure.changed
                 }
@@ -582,6 +609,11 @@ final class ApplicationSplit: ObservableObject {
                 return ComponentRow(id: slot, name: component.name)
             }
         }
+        // Behind the applications, each with one count of its own.
+        for rule in review.selection.regions {
+            components[rule.id] = [ComponentRow(id: slot, name: rule.text)]
+            slot += 1
+        }
     }
 
     /// Every write redraws the views that observe this object, also with an equal value.
@@ -687,7 +719,7 @@ final class ApplicationSplit: ObservableObject {
                 pending = nil
                 failed = failure != nil
                 feedback = failure.map { Self.message($0) } ?? (id == nil ? "已确认没有待清理的应用代理配置。" :
-                    "已关闭，应用重新走原来的 VPN。")
+                    "已关闭，都重新走原来的 VPN。")
                 phase = .idle
             } catch {
                 feedback = "无法确认已清理。请保留记录并重新检查。\(Self.message(error))"

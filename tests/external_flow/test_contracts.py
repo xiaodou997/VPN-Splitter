@@ -424,8 +424,8 @@ class ExternalFlowContracts(unittest.TestCase):
                 'ApplicationSplit.swift', 'ExternalApplicationCatalog.swift', 'ApplicationReview.swift']]:
             for token in ['com.google.Chrome', 'Google Chrome Helper', 'Aperitif', 'chromeHelperCode']:
                 self.assertNotIn(token, source)
-        self.assertIn('VPNSplitterApplicationsV8', wire)
-        self.assertIn('VPNSplitterApplicationsTunnelV1', wire)
+        self.assertIn('VPNSplitterApplicationsV9', wire)
+        self.assertIn('VPNSplitterApplicationsTunnelV2', wire)
         self.assertIn('s.lease?.sources?.match(', self.provider_sources())
 
     def test_product_policy_is_scoped_to_a_live_proxy_session(self):
@@ -503,8 +503,8 @@ class ExternalFlowContracts(unittest.TestCase):
         # ADR-DIST-LIC-01
         import licenses, tempfile
         core = json.loads((ROOT / 'third-party/openvpn/build-lock.json').read_text())['sources']['openvpn3']
-        wireguard = ['VPN Splitter', 'WireGuardKit', 'wireguard-go', 'Go']
-        names = {(False, False): wireguard[:1], (True, False): wireguard,
+        wireguard = ['VPN Splitter', 'DB-IP IP to Country Lite', 'WireGuardKit', 'wireguard-go', 'Go']
+        names = {(False, False): wireguard[:2], (True, False): wireguard,
                  (True, True): wireguard + ['OpenVPN 3 Core', 'Unicode 转换代码', 'Asio', 'OpenSSL']}
         for (first, second), expected in names.items():
             with self.subTest(expected=expected), tempfile.TemporaryDirectory() as directory:
@@ -520,14 +520,46 @@ class ExternalFlowContracts(unittest.TestCase):
                 with self.assertRaises(ValueError): licenses.check(app, data + b' ')
                 index.write_text('[]')
                 with self.assertRaises(ValueError): licenses.check(app)
+                self.assertIn('https://creativecommons.org/licenses/by/4.0/', items[1]['text'])
                 if second:
-                    notice = items[4]
+                    notice = items[5]
                     self.assertIn('Mozilla Public License', notice['text'])
                     self.assertIn(core['revision'], notice['note']); self.assertEqual(notice['source'], core['url'])
         for name in ['flow-build.py', 'product-dmg.py']:
             self.assertIn('licenses.check(app', (ROOT / 'tools/external' / name).read_text())
+            self.assertIn('regions.check(app', (ROOT / 'tools/external' / name).read_text())
         # The three pinned Go modules share one text; it is the one that is shown.
         self.assertIn('Copyright 2009 The Go Authors', (ROOT / 'third-party/wireguard-go/go.LICENSE.reference').read_text())
+
+    def test_the_table_of_the_regions_is_the_one_that_was_registered(self):
+        # ADR-RULE-GEO-01. The same rows always give the same bytes, and nobody is left out or counted twice.
+        import regions, struct, tempfile
+        def text(*rows): return ''.join(','.join(row) + '\n' for row in rows)
+        ipv6 = ('::,2001:1ff:ffff:ffff:ffff:ffff:ffff:ffff,ZZ', '2001:200::,ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff,JP')
+        good = text(('0.0.0.0', '0.255.255.255', 'ZZ'), ('1.0.0.0', '1.0.0.255', 'CN'), ('1.0.1.0', '1.255.255.255', 'CN'),
+                    ('2.0.0.0', '255.255.255.255', 'JP'), *(row.split(',') for row in ipv6))
+        data = regions.table(good, '2026-12')
+        self.assertEqual(data, regions.table(good, '2026-12'))
+        self.assertEqual(regions.HEADER.unpack_from(data), (regions.MAGIC, 202612, 3, 3, 2)) # The two rows of CN are one.
+        self.assertEqual(data[24:30], b'CNJPZZ')
+        self.assertEqual(struct.unpack_from('<3I', data, 24 + 6 + 16), (0, 1 << 24, 2 << 24)); self.assertEqual(data[-3:], bytes([2, 0, 1]))
+        for bad in [good.replace('1.0.1.0,', '1.0.2.0,'), good.replace('1.0.1.0,', '1.0.0.9,'), good.replace(',CN', ',cn'),
+                    good.replace('255.255.255.255,JP', '255.255.255.254,JP'), good + good, '']:
+            with self.assertRaises(ValueError): regions.table(bad, '2026-12')
+
+        lock = regions.lock(); table = regions.checked().read_bytes()
+        self.assertEqual((lock['license'], lock['attribution'], lock['table']['bytes']), ('CC-BY-4.0', 'IP Geolocation by DB-IP', len(table)))
+        self.assertEqual(regions.HEADER.unpack_from(table)[1], int(lock['month'].replace('-', '')))
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory); (folder / regions.LOCK).write_text(json.dumps(lock)); (folder / regions.TABLE).write_bytes(table[:-1] + b'\0')
+            with self.assertRaises(ValueError): regions.checked(folder)
+            app = folder / 'VPN Splitter.app'; resources = app / 'Contents/Library/SystemExtensions/one.systemextension/Contents/Resources'
+            resources.mkdir(parents=True)
+            with self.assertRaises(ValueError): regions.check(app)
+            (resources / regions.TABLE).write_bytes(table); regions.check(app)
+        # Nobody is asked about an address: the app never opens the page or the download.
+        for source in [*(ROOT / 'Packages/ExternalCore/Sources').rglob('*.swift'), *(ROOT / 'Packages/ExternalFlowWire/Sources').rglob('*.swift')]:
+            self.assertNotIn('download.db-ip.com', source.read_text())
 
     def test_provider_source_parses_for_mac(self):
         directory = PACKAGE / 'Sources/ExternalFlowProvider'

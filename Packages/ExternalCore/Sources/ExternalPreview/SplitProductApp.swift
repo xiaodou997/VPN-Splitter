@@ -77,6 +77,7 @@ private struct SplitCommands: View {
         Button("添加应用…") { ask(.add(.application)) }.keyboardShortcut("a", modifiers: [.command, .shift]).disabled(!changeable)
         Button("添加网站…") { ask(.add(.site)) }.keyboardShortcut("n", modifiers: .command).disabled(!changeable)
         Button("添加 IP…") { ask(.add(.address)) }.keyboardShortcut("n", modifiers: [.command, .shift]).disabled(!changeable)
+        Button("添加地区…") { ask(.add(.region)) }.disabled(!changeable)
         Divider()
         Button("查网站走哪条路…") { ask(.question) }.keyboardShortcut("k", modifiers: .command)
         Button("帮助") { ask(.help) }

@@ -64,11 +64,12 @@ struct ManagedRun {
         guard let metadata = ManagedConnectionMetadata(draft) else { throw Failure.changed }
         effect = SplitEffect(lists[way].rules, way, .init(metadata.kind))
         guard way == .except || !effect.rules.isEmpty else { throw RuleInputError.empty }
-        scope = ManagedTrafficScope(way, applications: effect.applications && !effect.targets)
+        guard way == .except || !effect.regions || metadata.takesEverything else { throw RuleInputError.regionRange }
+        scope = effect.scope(way)
         self.draft = draft; self.way = way; list = lists.saved(way)
         // Without any saved entry, everything uses the VPN; the connection stands for that list.
         binding = try ManagedDraftBinding(draft: draft.id, revision: Self.revision(lists.revision ?? draft.id, scope), metadata: metadata,
-                                          targets: effect.rules.filter { $0.kind != .application }.map(\.text).joined(separator: "\n"), scope: scope)
+                                          targets: effect.rules.filter { !$0.kind.isProxied }.map(\.text).joined(separator: "\n"), scope: scope)
     }
     /// Both lists are one document with one revision. What the system keeps for one of them
     /// must not pass for the other.
@@ -130,7 +131,7 @@ final class ManagedConnection: ObservableObject {
     @Published private(set) var failed = false
     /// The last failure came from the network or its timing, and can pass without the user.
     private(set) var passing = false
-    /// The selected applications, where the tunnel cannot tell them apart itself.
+    /// The selected applications and regions, where the tunnel cannot tell them apart itself.
     let programs: TunnelApplications
     private var list: TunnelApplications.List = { nil }
     let enabled: Bool

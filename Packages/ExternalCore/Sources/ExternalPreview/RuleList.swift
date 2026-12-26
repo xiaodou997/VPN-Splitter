@@ -15,17 +15,22 @@ struct RuleListEditor {
     let source: SplitSource
     /// The connection whose addresses the list has to fit. Nil for the VPN of another application.
     var metadata: ManagedConnectionMetadata?
+    var regions: RegionCatalog?
 
     private var rules: [ExternalSavedRule] { lists.rules(way) }
 
     /// What the VPN in use could never carry out is refused right away.
     func check(_ rules: [ExternalSavedRule]) throws {
+        for rule in rules where rule.kind == .region {
+            guard regions?.has(rule.target) == true else { throw RuleInputError.region(rule.text) }
+            guard way == .except || metadata?.takesEverything ?? true else { throw RuleInputError.regionRange }
+        }
         for rule in rules where rule.kind == .ipCIDR {
             guard let metadata else {
                 if let block = ExternalSites.block(rule), block.prefixLength < ExternalSites.widestPrefix { throw ExternalSites.Problem.tooWide(rule.target) }
                 continue
             }
-            _ = try metadata.review(targets: rule.target, scope: ManagedTrafficScope(way, applications: false))
+            _ = try metadata.review(targets: rule.target, scope: way == .except ? .unlisted : .listed)
         }
     }
 
@@ -57,6 +62,7 @@ struct RuleListEditor {
             try ExternalSavedRule(kind: .application, target: $0.displayName, applicationIdentifier: $0.signingIdentifier).validated()
         })
     }
+    func add(regions codes: [String]) throws { try add(codes.map { try ExternalSavedRule(kind: .region, target: $0).validated() }) }
     func edit(_ rule: ExternalSavedRule, _ text: String) throws {
         let new = try ExternalRuleTransfer.target(text)
         guard !rules.contains(where: { $0.id != rule.id && Self.same($0, new) }) else { throw RuleInputError.duplicate }
@@ -119,10 +125,10 @@ struct RuleRowStatus: Equatable {
         }
         guard live.state == .on else { return .init() }
         guard live.running else { return .init(text: "没有生效", tone: .attention) }
-        if rule.kind == .application {
+        if rule.kind.isProxied {
             if live.followsVPN { return .init(text: "跟随原 VPN（在高级设置里选的）") }
             if live.answers > 0 { return .init(text: "正在直接连接", tone: .good) }
-            return live.connections > 0 ? .init(text: "已直接连接，还没有收到回应") : .init(text: "等它联网")
+            return live.connections > 0 ? .init(text: "已直接连接，还没有收到回应") : .init(text: waiting(rule))
         }
         if let names = live.names { return wildcard(names, blocked: live.blocked, way: .except) }
         if let addresses = live.addresses {
@@ -130,6 +136,8 @@ struct RuleRowStatus: Equatable {
         }
         return .init(text: "正在直接连接", tone: .good)
     }
+
+    private static func waiting(_ rule: ExternalSavedRule) -> String { rule.kind == .region ? "打开那里的网站时生效" : "等它联网" }
 
     /// Nothing is known about `*.example.com` until a program asks for a name below it.
     private static func wildcard(_ names: Int, blocked: Bool, way: SplitWay) -> Self {
@@ -140,7 +148,7 @@ struct RuleRowStatus: Equatable {
         return names == 0 ? .init(text: "打开它的网站时生效") : .init(text: "正在\(direct ? "直接连接" : "走 VPN")，\(names) 个域名", tone: .good)
     }
 
-    /// An application whose connections the extension passes on, next to the tunnel of a file.
+    /// An application or region whose connections the extension passes on, next to the tunnel of a file.
     static func relayed(_ rule: ExternalSavedRule, _ way: SplitWay, _ phase: TunnelApplications.Phase, _ traffic: TunnelApplications.Traffic?) -> Self {
         let direct = way == .except, other = direct ? "走 VPN" : "直接连接"
         guard rule.enabled else { return .init(text: "没有选中，" + other) }
@@ -153,7 +161,7 @@ struct RuleRowStatus: Equatable {
             guard let traffic else { return .init(text: "正在开启，现在仍" + other) } // Switched on a moment ago.
             if traffic.follows { return .init(text: "跟随其他应用（在高级设置里选的）") }
             if traffic.answers > 0 { return .init(text: direct ? "正在直接连接" : "正在走 VPN", tone: .good) }
-            return .init(text: traffic.connections > 0 ? "已\(direct ? "直接连接" : "走 VPN")，还没有收到回应" : "等它联网")
+            return .init(text: traffic.connections > 0 ? "已\(direct ? "直接连接" : "走 VPN")，还没有收到回应" : waiting(rule))
         }
     }
 

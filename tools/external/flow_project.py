@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 import plistlib
 import licenses
+import regions
 
 def load_generator(root: Path):
     spec = importlib.util.spec_from_file_location("s1_generator", root / "tools/s1/generate-project.py")
@@ -155,6 +156,12 @@ def generate(root: Path, run: Path, generator=None, *, applications=False, signe
         notices = add("licenses", isa="PBXFileReference", lastKnownFileType="folder", path=str(texts), sourceTree="<absolute>")
         objects[gen.ident("root")]["children"].append(notices)
         objects[gen.ident("app.resources")]["files"].append(add("licenses.build", isa="PBXBuildFile", fileRef=notices))
+        # ADR-RULE-GEO-01: the extension decides with it, and the app reads the same file.
+        table = add("regions", isa="PBXFileReference", lastKnownFileType="file", path=str(regions.checked()), sourceTree="<absolute>")
+        objects[gen.ident("root")]["children"].append(table)
+        objects[gen.ident("tunnel.target")]["buildPhases"].append(add(
+            "tunnel.resources", isa="PBXResourcesBuildPhase", buildActionMask="2147483647", runOnlyForDeploymentPostprocessing="0",
+            files=[add("regions.build", isa="PBXBuildFile", fileRef=table)]))
     tunnel_sources = [base / "main.swift"]
     if wireguard: tunnel_sources += [root / name for name in TUNNEL_SOURCES]
     if openvpn: tunnel_sources += [root / name for name in OPENVPN_SOURCES]

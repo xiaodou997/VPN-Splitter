@@ -47,12 +47,12 @@ import ExternalCore
                 while gate.house?.asks == true { asking(); try await Task.sleep(for: .milliseconds(5)) }
             }, installed: { list in
                 try list.enabledRules.map { try XCTUnwrap(ManagedApplicationRule(identifier: $0.applicationIdentifier!, requirement: "identifier x")) }
-            }, programs: TunnelApplications(port: base.port, defaults: base.defaults, pace: pace, beat: .milliseconds(10)) {
+            }, programs: TunnelApplications(port: base.port, defaults: base.defaults, pace: pace, beat: .milliseconds(10), regions: ApplicationFixture.regions) {
                 try ApplicationReview(selection: $0, installed: gate.house?.installed ?? [])
             }, network: { .init(interface: gate.house?.online == false ? nil : "en0") }, defaults: base.defaults)
         product = SplitProduct(split: split, sites: sites, power: power, tunnel: tunnel,
             connections: ConnectionLibrary(drafts: ConnectionDrafts(directory: drafts), files: files, defaults: base.defaults),
-            lists: model, login: LoginStart(items.system, defaults: base.defaults), defaults: base.defaults, pace: pace)
+            lists: model, login: LoginStart(items.system, defaults: base.defaults), regions: ApplicationFixture.regions, defaults: base.defaults, pace: pace)
         gate.house = self
     }
     /// A saved connection, by default one that may carry everything.
@@ -216,7 +216,7 @@ final class SplitProductTests: XCTestCase {
         XCTAssertEqual(product.summary, .init(title: "全局 VPN", detail: "全部流量都走 VPN", tone: .on, vpn: "全部流量", direct: "没有流量"))
         product.turn(.only) // Nothing selected: the list is shown, and the connection stays.
         XCTAssertEqual(product.way, .only); XCTAssertEqual(product.position, .except); XCTAssertEqual(product.tunnel.phase, .connected)
-        XCTAssertFalse(product.shownIsOn); XCTAssertTrue(product.notice?.text.contains("走 VPN 的应用、网站或 IP") == true)
+        XCTAssertFalse(product.shownIsOn); XCTAssertTrue(product.notice?.text.contains("走 VPN 的应用、网站、IP 或地区") == true)
         try product.editor.add("intranet.example.com"); product.turn(.only)
         XCTAssertEqual(product.position, .only); XCTAssertEqual(product.summary.title, "正在换成局部 VPN")
         try await house.until { product.tunnel.phase == .stopping }
@@ -302,6 +302,46 @@ final class SplitProductTests: XCTestCase {
         product.reconnect(); house.vpn.become(.idle); try await house.answer()
         XCTAssertEqual(product.tunnel.run?.scope, .applications); XCTAssertEqual(house.vpn.applications.count, 1); XCTAssertNil(port.owner)
         XCTAssertEqual(try row(.application), .init(text: "正在走 VPN", tone: .good))
+    }
+
+    /// ADR-RULE-GEO-01, with a VPN from a file and next to another one.
+    func testRegionsForEveryApplication() async throws {
+        let house = try House(); defer { house.cleanup() }
+        let product = house.product, port = house.base.port
+        func row(_ code: String) throws -> RuleRowStatus { product.status(try XCTUnwrap(product.rules.first { $0.target == code })) }
+        let office = try await house.connect("Office", "10.20.0.0/16"); _ = try await house.connect()
+        product.look(at: .wireGuard)
+        try product.editor.add(regions: ["CN", "HK"]); try await house.saved()
+        XCTAssertEqual(product.rules.map(\.text), ["中国大陆", "香港"])
+        XCTAssertThrowsError(try product.editor.add(regions: ["QQ"])) { XCTAssertTrue(RuleListEditor.message($0).contains("没有「QQ」")) }
+        product.turn(.except); try await house.answer(); try await house.until { product.tunnel.programs.phase == .on }
+        XCTAssertEqual(product.tunnel.run?.scope, .unlisted); XCTAssertEqual(port.plan?.tunnel, .around); XCTAssertEqual(port.plan?.regions, ["CN", "HK"])
+        XCTAssertEqual(try row("CN").text, "已直接连接，还没有收到回应"); XCTAssertEqual(try row("HK").text, "打开那里的网站时生效")
+        port.answers = 1; try await house.until { (try? row("CN").tone) == .good }
+        // Another country needs no other connection.
+        try product.editor.add(regions: ["JP"]); try await house.until { port.plan?.regions.count == 3 && product.tunnel.programs.phase == .on }
+        XCTAssertNil(product.notice); XCTAssertEqual(house.vpn.deliveries, 1); XCTAssertEqual(product.summary.direct, "选中的 3 项")
+
+        // Only these use the VPN: the tunnel takes nothing by itself, and says so in its scope.
+        product.show(.only); try product.editor.add(regions: ["JP"]); try await house.saved()
+        product.turn(.only); house.vpn.become(.idle); try await house.answer(); try await house.until { product.tunnel.programs.phase == .on }
+        XCTAssertEqual(product.tunnel.run?.scope, .relayed); XCTAssertEqual(port.plan?.tunnel, .through)
+        XCTAssertEqual(house.vpn.applications, []); XCTAssertEqual(product.summary.vpn, "选中的 1 项")
+        // An application with them is passed on too, and is not left to the system.
+        try product.editor.add([ApplicationFixture.app]); try await house.until { port.plan?.applications.count == 1 && product.tunnel.programs.phase == .on }
+        XCTAssertNil(product.notice); XCTAssertEqual(house.vpn.deliveries, 2)
+        product.turn(.off); house.vpn.become(.idle); try await house.until { product.current == nil && !product.tunnel.locked }
+        // A file that lets only some addresses into the VPN cannot carry a country.
+        product.use(office); XCTAssertThrowsError(try product.editor.add(regions: ["US"])) { XCTAssertTrue(RuleListEditor.message($0).contains("一部分地址")) }
+        product.turn(.only); try await house.until { product.notice != nil }
+        XCTAssertNil(product.current); XCTAssertEqual(house.vpn.deliveries, 2); XCTAssertTrue(product.notice?.text.contains("不能选地区") == true, product.notice?.text ?? "")
+
+        product.look(at: .app); try product.lists.edit(.except) { $0.removeAll { $0.target != "CN" } }; try await house.saved()
+        product.turn(.except); try await house.until { product.power.state == .on }
+        XCTAssertEqual(port.plan?.regions, ["CN"]); XCTAssertEqual(port.plan?.tunnel, nil); XCTAssertEqual(port.plan?.applications, [])
+        XCTAssertEqual(product.sites.phase, .idle)
+        try await house.until { (try? row("CN")) == .init(text: "正在直接连接", tone: .good) }
+        product.turn(.off); try await house.until { product.power.state == .off }
     }
 
     func testAChangedListWaitsForTheUser() async throws {

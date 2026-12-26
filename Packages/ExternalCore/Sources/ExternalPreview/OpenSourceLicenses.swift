@@ -32,7 +32,7 @@ struct OpenSourceSheet: View {
                 text(shown)
             } else {
                 Text("开源许可").font(.title2.bold())
-                Text("VPN Splitter 使用了下面这些开源代码。点开可以看许可全文和源代码地址。").foregroundStyle(SplitStyle.muted)
+                Text("VPN Splitter 使用了下面这些开源代码和数据。点开可以看许可和来源。").foregroundStyle(SplitStyle.muted)
                     .fixedSize(horizontal: false, vertical: true)
                 list
             }
@@ -63,7 +63,7 @@ struct OpenSourceSheet: View {
             VStack(alignment: .leading, spacing: 10) {
                 Text(component.copyright)
                 if !component.note.isEmpty { Text(component.note) }
-                if !component.source.isEmpty { Text("源代码：" + component.source) }
+                if !component.source.isEmpty { Text("来源：" + component.source) }
                 Divider()
                 Text(component.text).font(.system(size: 11, design: .monospaced))
             }.textSelection(.enabled).fixedSize(horizontal: false, vertical: true)

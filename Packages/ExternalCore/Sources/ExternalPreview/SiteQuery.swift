@@ -24,7 +24,7 @@ struct SiteAnswer: Equatable {
             }
         }
     }
-    struct Row: Equatable { let address: String, way: String }
+    struct Row: Equatable { let address: String; var way: String }
 
     /// What the system does now, whatever the list says.
     var path: Path
@@ -36,6 +36,8 @@ struct SiteAnswer: Equatable {
     var later: String?
     var list: String
     var rows: [Row]
+    /// Where the addresses are, whatever the list says.
+    var places = ""
     var notes: [String] = []
     /// It can be added to the list with one press.
     var addable = false
@@ -62,6 +64,10 @@ struct SiteAnswer: Equatable {
         var routes: [IPv4CIDR] = []
         var editable = false
         var systemProxy = false
+        /// The part that carries out applications and regions is in effect.
+        var relays = false
+        /// The country or region of an address. Nil when it has none, or this build no data.
+        var region: @Sendable (IPv4Address) -> String? = { _ in nil }
     }
     private enum Listed { case yes, off, related(String), no }
 
@@ -74,6 +80,15 @@ struct SiteAnswer: Equatable {
         if case .yes = listed { isListed = true }
         rows = ways.map { .init(address: $0.address.description, way: Self.words($0.way)) }
         path = Self.path(ways.map(\.way))
+        // The proxy decides about regions after the system has chosen a way, so the system knows nothing of it.
+        let codes = ways.map { now.region($0.address) }, wanted = Set(now.rules.filter { $0.enabled && $0.kind == .region }.map(\.target))
+        var seen: [String] = []
+        for code in codes.compactMap({ $0 }) where !seen.contains(code) { seen.append(code) }
+        places = seen.map(RegionName.of).joined(separator: "、")
+        let chosen = codes.map { $0.map(wanted.contains) == true }
+        // A name in the list has its own routes. The rest of the answer is about them.
+        let byRegion = !isListed && chosen.contains(true)
+        if byRegion { for i in rows.indices where chosen[i] && now.on && now.relays { rows[i].way = Self.words(entry) } }
 
         let (asks, does) = (Self.words(entry), Self.words(path))
         switch listed {
@@ -87,6 +102,26 @@ struct SiteAnswer: Equatable {
             notes.append("清单里有「\(name)」，" + (Wildcard.covers(name, target.target) ? "它只代表自己。要包括子域名，请填 *.\(name)。" : "但它不包括「\(target.target)」。"))
         }
         if now.systemProxy { notes.append("这台 Mac 设置了系统代理。浏览器等应用会先连到代理，之后走哪条路由代理决定。") }
+
+        if byRegion {
+            let whole = !chosen.contains(false), name = whole ? places : "选中的地区"
+            list = "地区「\(seen.filter(wanted.contains).map(RegionName.of).joined(separator: "、"))」在清单里"
+            notes.removeAll { $0.hasPrefix("清单里有") }
+            if !now.on {
+                reason = Self.off(path, external)
+                later = "打开\(now.way.name) 后，" + (whole ? "它会\(asks)，因为它的地址在\(name)。" : "它的几个地址只有一部分在\(name)，走哪条路要看连到哪一个。")
+            } else if !now.relays {
+                differs = true
+                reason = "它的地址在\(name)，清单要求\(asks)，但地区现在没有生效。"
+            } else if whole {
+                path = entry; title = entry == .vpn && external ? "走原来的 VPN" : asks
+                reason = "它的地址在\(name)，清单选中了这个地区，所以\(asks)。"
+            } else {
+                path = .unclear; title = "看连到哪个地址"
+                reason = "它有几个地址，只有一部分在清单选中的地区。打开它时连到哪一个，由应用决定。"
+            }
+            return
+        }
 
         if now.way == .only, now.rules.contains(where: { $0.enabled && $0.kind == .application }) {
             list = "局部 VPN 现在选的是应用"
@@ -228,7 +263,9 @@ final class SiteQuery: ObservableObject {
                 try Task.checkCancellation()
                 state = .answered(target, SiteAnswer(target, Array(zip(addresses, found)).map { (address: $0, way: $1) }, .init(
                     source: product.source, way: product.shownWay, rules: product.lists.rules(product.shownWay), on: product.runs,
-                    routes: product.source == .app ? product.sites.choice.routes : [], editable: product.editable, systemProxy: systemProxy())))
+                    routes: product.source == .app ? product.sites.choice.routes : [], editable: product.editable, systemProxy: systemProxy(),
+                    relays: product.source == .app ? product.split.phase == .running : product.tunnel.programs.phase == .on,
+                    region: { [regions = product.regions] in regions?.code($0) })))
             } catch is CancellationError {} catch { fail(error) }
         }
     }
@@ -303,6 +340,10 @@ struct SiteQuerySheet: View {
         }.accessibilityElement(children: .combine)
         SplitPanel {
             SplitFact(title: "清单", value: answer.list)
+            if !answer.places.isEmpty {
+                Divider()
+                SplitFact(title: "地址所在的地区", value: answer.places)
+            }
             ForEach(answer.rows.prefix(5), id: \.address) { row in
                 Divider()
                 SplitFact(title: row.address, value: row.way)

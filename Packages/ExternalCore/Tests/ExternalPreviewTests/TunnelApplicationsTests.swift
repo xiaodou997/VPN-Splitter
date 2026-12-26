@@ -15,7 +15,7 @@ final class TunnelApplicationsTests: XCTestCase {
 
     private func make(retries: [Duration] = [.milliseconds(30)]) throws -> TunnelApplications {
         suite = UUID().uuidString; defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        return .init(port: port, defaults: defaults, pace: .init(retries: retries), beat: .milliseconds(5)) {
+        return .init(port: port, defaults: defaults, pace: .init(retries: retries), beat: .milliseconds(5), regions: ApplicationFixture.regions) {
             try ApplicationReview(selection: $0, installed: [ApplicationFixture.app])
         }
     }
@@ -46,6 +46,21 @@ final class TunnelApplicationsTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(40)); XCTAssertEqual(part.phase, .on); XCTAssertEqual(port.starts, 1)
         unreadable = false; list = nil; try await Task.sleep(for: .milliseconds(20)); list = ApplicationFixture.saved([])
         try await wait { part.phase == .off }; XCTAssertEqual(port.stops, 1); XCTAssertNil(port.owner)
+        await end(part)
+    }
+
+    /// A region needs no application and is counted behind them.
+    func testRegionsAreAPartOfItWithOrWithoutApplications() async throws {
+        let part = try make()
+        list = ApplicationFixture.saved([ApplicationFixture.region]); start(part, .through); try await wait { part.phase == .on }
+        XCTAssertEqual(port.plan?.regions, ["CN"]); XCTAssertEqual(port.plan?.applications, []); XCTAssertEqual(port.plan?.tunnel, .through)
+        try await wait { part.traffic[ApplicationFixture.region.id] == .init(connections: 1, answers: 0) }
+        list = ApplicationFixture.saved([ApplicationFixture.region, ApplicationFixture.rule]); try await wait { part.phase == .on && port.starts == 2 }
+        try await wait { part.traffic[ApplicationFixture.rule.id]?.connections == 1 && part.traffic[ApplicationFixture.region.id]?.connections == 0 }
+        XCTAssertEqual(port.plan?.slotCount, 2)
+        // The data of this build does not have it: said, and nothing begins.
+        list = ApplicationFixture.saved([.init(kind: .region, target: "QQ")]); try await wait { part.phase == .failed }
+        XCTAssertTrue(part.problem?.contains("它们仍直接连接") == true, part.problem ?? ""); XCTAssertEqual(port.starts, 2)
         await end(part)
     }
 
@@ -92,7 +107,7 @@ final class TunnelApplicationsTests: XCTestCase {
     func testTheWordsSayWhatHappensInstead() {
         for (tunnel, still) in [(ApplicationFlowPlan.Tunnel.around, "走 VPN"), (.through, "直接连接")] {
             for reason in [ApplicationSplitFailure.configurationRefused, .signer, .capacity, .response, .missing] {
-                XCTAssertTrue(TunnelApplications.message(reason, tunnel).contains("它们仍" + still), "\(reason)")
+                XCTAssertTrue(TunnelApplications.message(reason, tunnel, "应用").contains("它们仍" + still), "\(reason)")
             }
         }
         XCTAssertTrue(TunnelApplications.passes(ApplicationSplitFailure.repeatedFailures)); XCTAssertFalse(TunnelApplications.passes(ApplicationSplitFailure.signer))

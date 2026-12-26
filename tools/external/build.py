@@ -20,6 +20,7 @@ import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from brand_resources import install_brand
+import regions
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -85,6 +86,7 @@ def main() -> int:
             'LSMinimumSystemVersion': '26.0', 'NSPrincipalClass': 'NSApplication',
             'NSHighResolutionCapable': True
         }))
+        shutil.copyfile(regions.checked(), app / 'Contents/Resources' / regions.TABLE)
         # Local development identity only; this app has NO privileged entitlement or extension.
         # Replace only this run's new bundle copy, as for the foreground executor.
         with (run / 'build.log').open('ab') as log:

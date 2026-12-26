@@ -13,7 +13,7 @@ struct SiteSelection: Equatable, Sendable {
 
     init(_ saved: SavedSplitList) throws {
         revision = saved.revision
-        rules = try saved.list.validated().enabledRules.filter { $0.kind != .application }
+        rules = try saved.list.validated().enabledRules.filter { !$0.kind.isProxied }
     }
 }
 
