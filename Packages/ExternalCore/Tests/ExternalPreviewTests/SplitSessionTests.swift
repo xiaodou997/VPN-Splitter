@@ -15,6 +15,9 @@ import PolicyCore
     var openError: RouteServiceError?
     var updateError: RouteServiceError?
     var refusesSites = false
+    /// Addresses that cannot leave directly, and what the system uses as DNS servers.
+    var refusedHosts: Set<UInt32> = []
+    var dns: [String] = []
     var keepsRowsAtTheEnd = false
     var auditFails = false
     var foreign: Set<ExternalRoute> = []
@@ -49,7 +52,7 @@ import PolicyCore
             .init(name: "utun42", isUp: vpn, isTunnelCandidate: true, addresses: [IPv4Address("10.20.0.2")])
         ], physicalPaths: [.init(service: "Physical", interface: "en7",
                gateway: IPv4Address("192.168.50.1"), networks: [IPv4CIDR("192.168.50.0/24")])],
-           routes: ExternalRouteTable.parse(Data(table.utf8)).union(own).union(foreign), observedDNSServers: [])
+           routes: ExternalRouteTable.parse(Data(table.utf8)).union(own).union(foreign), observedDNSServers: dns.map { try IPv4Address($0) })
     }
 
     var environment: RouteEnvironment {
@@ -70,14 +73,16 @@ import PolicyCore
         if let openError { throw openError }
         connected = true
     }
-    fileprivate func update(_ add: [UInt32], _ release: [UInt32], _ next: [IPv4CIDR]?) throws {
+    fileprivate func update(_ add: [UInt32], _ release: [UInt32], _ next: [IPv4CIDR]?) throws -> [UInt32] {
         guard connected else { throw RouteServiceError.unavailable }
         messages.append(next != nil ? "sites" : add.isEmpty && release.isEmpty ? "alive" : "hosts")
         if let updateError { end(); throw updateError }
         if refusesSites, let next, !next.isEmpty { throw RouteServiceError.sites }
         hosts.subtract(release)
-        hosts.formUnion(add)
+        let refused = add.filter(refusedHosts.contains)
+        hosts.formUnion(add.filter { !refused.contains($0) })
         if let next { sites = next }
+        return refused
     }
     fileprivate func leave() { messages.append("leave"); hosts = [] }
     fileprivate func stop() { messages.append("stop"); if !keepsRowsAtTheEnd { end() } }
@@ -90,7 +95,7 @@ import PolicyCore
     private let network: FakeNetwork
     init(_ network: FakeNetwork) { self.network = network }
     func open() async throws { try network.open() }
-    func update(add: [UInt32], release: [UInt32], sites: [IPv4CIDR]?) async throws {
+    func update(add: [UInt32], release: [UInt32], sites: [IPv4CIDR]?) async throws -> [UInt32] {
         try network.update(add, release, sites)
     }
     func leave() async throws { network.leave() }
@@ -161,6 +166,23 @@ final class RouteSessionTests: XCTestCase {
         XCTAssertEqual(routes.scopedHosts, [anchor, host])
         same = try await routes.matches(initial)
         XCTAssertTrue(same)
+    }
+
+    @MainActor func testRefusedHostsAreNotExpectedInTheTable() async throws {
+        let network = FakeNetwork(), routes = RouteSession(network.environment)
+        let bad = try IPv4Address("8.8.8.8").rawValue, good = try IPv4Address("8.8.4.4").rawValue
+        network.refusedHosts = [bad]
+        let initial = try await routes.join(.applications)
+        var refused = try await routes.change(add: [anchor], release: [])
+        XCTAssertEqual(refused, [])
+        refused = try await routes.change(add: [bad, good], release: [])
+        XCTAssertEqual(refused, [bad])
+        XCTAssertEqual(routes.hosts, [anchor, good])
+        XCTAssertTrue(routes.markerAsExpected)
+        let same = try await routes.matches(initial)
+        XCTAssertTrue(same)
+        try await routes.leave(.applications)
+        XCTAssertFalse(network.marker)
     }
 
     @MainActor func testARefusedListKeepsTheSessionAndAnyOtherErrorEndsBothParts() async throws {
@@ -361,6 +383,51 @@ final class SiteSplitTests: XCTestCase {
         try await f.wait(.idle)
         XCTAssertFalse(f.network.marker)
         XCTAssertFalse(f.sites.failed)
+    }
+
+    /// A browser that asks for the system's DNS server itself, as on a real Mac.
+    @MainActor func testAnAddressWithoutADirectRouteDoesNotEndTheSession() async throws {
+        let app = ApplicationFixture()
+        defer { app.cleanup() }
+        let bad = try IPv4Address("8.8.8.8").rawValue, good = try IPv4Address("1.0.0.1").rawValue
+        app.network.needsService = true
+        app.network.dns = ["8.8.8.8", "198.18.0.1", "192.168.50.1"]
+        app.network.refusedHosts = [bad]
+        app.port.asks = [[bad, good], [], [bad]]
+        let split = app.make()
+        try await app.authorize(split)
+        app.begin(split)
+        try await app.wait(split, .running)
+        for _ in 0..<300 where app.port.refused.count < 2 { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertEqual(app.port.refused, [[bad], [bad]])
+        XCTAssertEqual(app.port.granted, [[good]])
+        // Only the public one can be a destination of its own.
+        XCTAssertEqual(app.port.plan?.resolvers, [bad])
+        XCTAssertEqual(split.phase, .running)
+        XCTAssertEqual(app.network.hosts, [RouteSession.anchor, good])
+        split.stop()
+        try await app.wait(split, .idle)
+        XCTAssertFalse(split.failed)
+        XCTAssertFalse(app.network.marker)
+    }
+
+    /// The check before the start needs that address. Trying again would not help.
+    @MainActor func testARefusedCheckSaysWhyAndIsNotRepeated() async throws {
+        let app = ApplicationFixture()
+        defer { app.cleanup() }
+        app.network.needsService = true
+        app.network.dns = ["223.5.5.5"]
+        app.network.refusedHosts = [RouteSession.anchor]
+        let split = app.make()
+        try await app.authorize(split)
+        app.begin(split)
+        for _ in 0..<300 where split.reason == nil { try await Task.sleep(for: .milliseconds(5)) }
+        try await app.wait(split, .idle)
+        XCTAssertEqual(split.reason as? ApplicationSplitFailure, .checkRefused)
+        XCTAssertFalse(SplitSwitch.passing(try XCTUnwrap(split.reason)))
+        XCTAssertTrue(split.feedback?.contains("DNS") == true)
+        XCTAssertEqual(app.port.starts, 0)
+        XCTAssertFalse(app.network.marker)
     }
 
     /// Selected applications and sites at the same time, closed in either order.

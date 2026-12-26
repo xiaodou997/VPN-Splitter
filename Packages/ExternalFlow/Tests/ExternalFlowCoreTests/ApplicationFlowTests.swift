@@ -108,6 +108,34 @@ final class ApplicationFlowTests: XCTestCase {
         XCTAssertThrowsError(try ApplicationFlowPlan(applications: [observe], interfaceIndex: 7).validated())
     }
 
+    func testResolversAreBoundedAndOnlyForScopedSessions() throws {
+        func plan(_ resolvers: [UInt32], scoped: Bool = true) -> ApplicationFlowPlan {
+            .init(applications: [a], interfaceIndex: 7, scoped: scoped, resolvers: resolvers)
+        }
+        for good in [[], [1], Array(1...16)] as [[UInt32]] { XCTAssertNoThrow(try plan(good).validated()) }
+        XCTAssertThrowsError(try plan(Array(1...17)).validated())
+        XCTAssertThrowsError(try plan([1, 1]).validated())
+        XCTAssertThrowsError(try plan([1], scoped: false).validated())
+        // Each side of a mixed update refuses the other instead of ignoring the list.
+        let text = String(decoding: try JSONEncoder().encode(ApplicationFlowRequest(session: id, sequence: 0, plan: plan([1]))), as: UTF8.self)
+        for key in ["resolvers", "refused"] {
+            XCTAssertThrowsError(try ApplicationFlowRequest.read(Data(text.replacingOccurrences(of: key, with: "older").utf8)))
+        }
+    }
+
+    func testRefusalsAreBoundedTogetherWithGrants() throws {
+        func accept(_ granted: [UInt32], _ refused: [UInt32], scoped: Bool = true) throws {
+            var lease = ApplicationFlowLease(session: id, now: .now)
+            try lease.accept(.init(session: id, sequence: 0, plan: .init(applications: [a], interfaceIndex: 7, scoped: scoped)), now: .now)
+            try lease.accept(.init(session: id, sequence: 1, granted: granted, refused: refused), now: .now)
+        }
+        XCTAssertNoThrow(try accept([1, 2, 3], [4, 5, 6, 7, 8]))
+        XCTAssertNoThrow(try accept([], [1]))
+        XCTAssertThrowsError(try accept([1, 2, 3, 4], [5, 6, 7, 8, 9]))
+        XCTAssertThrowsError(try accept([1], [1]))
+        XCTAssertThrowsError(try accept([], [1], scoped: false))
+    }
+
     func testV5DoesNotDecodeImplicitDirectOrAcceptSystemResponses() throws {
         let other = ApplicationFlowPlan.Identity(identifier: b.identifier, sources: b.sources, delivery: .system)
         let plan = ApplicationFlowPlan(applications: [a, other], interfaceIndex: 7)
@@ -292,6 +320,46 @@ final class ApplicationFlowTests: XCTestCase {
         }
         for task in first { try await task.value }
         try await other.value
+    }
+
+    /// ADR-EX-FLOW-16: the service has no direct route for an address.
+    func testARefusedAddressEndsOnlyItsOwnFlows() async throws {
+        let queue = ApplicationRouteQueue(), began = ContinuousClock.now
+        let bad = (0..<3).map { _ in Task { try await queue.acquire(7, flow: UUID(), within: .seconds(30)) } }
+        let good = Task { try await queue.acquire(8, flow: UUID(), within: .seconds(30)) }
+        var update = ApplicationRouteQueue.Update()
+        for _ in 0..<200 {
+            update = try queue.advance(granted: update.requested.filter { $0 != 7 }, refused: update.requested.filter { $0 == 7 })
+            if update.requested.isEmpty { try await Task.sleep(for: .milliseconds(2)) }
+        }
+        for task in bad {
+            do { try await task.value; XCTFail("Refusal lost") } catch { XCTAssertTrue(error is ApplicationRouteQueue.Refused) }
+        }
+        try await good.value
+        XCTAssertLessThan(ContinuousClock.now - began, .seconds(5))
+        // Answered from memory for a while, then the service is asked again.
+        XCTAssertThrowsError(try queue.submit(7, flow: UUID())) { XCTAssertTrue($0 is ApplicationRouteQueue.Refused) }
+        XCTAssertTrue(try queue.submit(8, flow: UUID()))
+        XCTAssertFalse(try queue.submit(7, flow: UUID(), now: .now + .seconds(61)))
+        XCTAssertEqual(try queue.advance(granted: []).requested, [7])
+    }
+
+    func testARefusalAnswersExactlyTheLastBatch() throws {
+        let queue = ApplicationRouteQueue()
+        for i in 1...3 { XCTAssertFalse(try queue.submit(UInt32(i))) }
+        XCTAssertEqual(try queue.advance(granted: []).requested, [1, 2, 3])
+        for (granted, refused) in [([1, 2], []), ([1, 2, 3], [3]), ([1, 2], [4]), ([2, 1], [3]), ([1], [2, 2])] as [([UInt32], [UInt32])] {
+            XCTAssertThrowsError(try queue.advance(granted: granted, refused: refused))
+        }
+        XCTAssertTrue(try queue.advance(granted: [1, 3], refused: [2]).isEmpty)
+        XCTAssertTrue(try queue.submit(3))
+        XCTAssertThrowsError(try queue.submit(2))
+    }
+
+    func testResolverAddressIsReadFromTheEndpoint() {
+        XCTAssertEqual(ApplicationRouteQueue.address(of: .hostPort(host: "8.8.8.8", port: 443)), 0x08080808)
+        XCTAssertNil(ApplicationRouteQueue.address(of: .hostPort(host: "dns.google", port: 443)))
+        XCTAssertNil(ApplicationRouteQueue.address(of: .hostPort(host: "::1", port: 443)))
     }
 
     func testCancelledStoppedAndRefusedWaitersEndAtOnce() async throws {

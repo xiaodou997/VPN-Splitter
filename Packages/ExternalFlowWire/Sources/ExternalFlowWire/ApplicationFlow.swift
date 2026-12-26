@@ -47,12 +47,17 @@ public struct ApplicationFlowPlan: Codable, Equatable, Sendable {
 
     // V4 decoded every identity as DIRECT. A new required key makes both
     // mixed-version combinations fail even outside preference negotiation.
-    private enum CodingKeys: String, CodingKey { case applications = "assignments", interfaceIndex, scoped }
+    private enum CodingKeys: String, CodingKey { case applications = "assignments", interfaceIndex, scoped, resolvers }
     public let applications: [Identity]
     public let interfaceIndex: UInt32
     public let scoped: Bool
+    /// DNS servers of the system. Connections to them stay on the original path, as
+    /// port 53 does, because they can have no direct route (ADR-EX-FLOW-16).
+    public let resolvers: [UInt32]
+    public static let resolverLimit = 16
 
-    public init(applications: [Identity], interfaceIndex: UInt32, scoped: Bool = false) {
+    public init(applications: [Identity], interfaceIndex: UInt32, scoped: Bool = false, resolvers: [UInt32] = []) {
+        self.resolvers = resolvers
         self.scoped = scoped
         self.applications = applications
         self.interfaceIndex = interfaceIndex
@@ -68,7 +73,9 @@ public struct ApplicationFlowPlan: Codable, Equatable, Sendable {
         guard interfaceIndex > 0, interfaceIndex <= Int32.max,
               (1...ExternalFlowRulesWire.maxRules).contains(applications.count),
               applications.contains(where: { $0.delivery == .direct }),
-              owners.count == applications.count, owners.allSatisfy(Self.allowed) else {
+              owners.count == applications.count, owners.allSatisfy(Self.allowed),
+              scoped || resolvers.isEmpty, resolvers.count <= Self.resolverLimit,
+              Set(resolvers).count == resolvers.count else {
             throw ApplicationFlowError.invalid
         }
         var table: [String: [Data: SourceMatch]] = [:]
@@ -128,20 +135,23 @@ public struct ApplicationFlowPlan: Codable, Equatable, Sendable {
 }
 
 public struct ApplicationFlowRequest: Codable, Sendable {
-    public static let preference = "VPNSplitterApplicationsV7"
+    public static let preference = "VPNSplitterApplicationsV8"
     public static let maximumBytes = 32_768
     public let session: UUID
     public let sequence: UInt64
     public let plan: ApplicationFlowPlan?
 
+    /// Together exactly the last requested batch. A refused address has no direct route.
     public let granted: [UInt32]
+    public let refused: [UInt32]
     /// How long the extension may keep this message, in milliseconds, while it
     /// has nothing to ask for. Nil asks for an answer at once.
     public let hold: UInt32?
     public static let maximumHold: UInt32 = 2_000
     public init(session: UUID, sequence: UInt64, plan: ApplicationFlowPlan? = nil, granted: [UInt32] = [],
-                hold: UInt32? = nil) {
+                refused: [UInt32] = [], hold: UInt32? = nil) {
         self.hold = hold
+        self.refused = refused
         self.granted = granted
         self.session = session
         self.sequence = sequence
@@ -184,7 +194,7 @@ public struct ApplicationFlowReply: Codable, Sendable {
         _ = try report.validated()
         guard requested.count <= 8, Set(requested).count == requested.count,
               released.count <= 8, Set(released).count == released.count, Set(released).isDisjoint(with: requested),
-              plan.scoped || (requested.isEmpty && request.granted.isEmpty && released.isEmpty),
+              plan.scoped || (requested.isEmpty && request.granted.isEmpty && request.refused.isEmpty && released.isEmpty),
               session == request.session, sequence == request.sequence,
               request.plan == nil || request.plan == plan,
               (1...ExternalFlowRulesWire.maxRules).contains(plan.applications.count),
@@ -239,8 +249,9 @@ public struct ApplicationFlowLease: Sendable {
         guard !expired(at: now) else { throw ApplicationFlowError.expired }
         guard request.session == session else { throw ApplicationFlowError.wrongSession }
         guard request.sequence == expected, expected < .max else { throw ApplicationFlowError.wrongOrder }
-        guard request.granted.count <= 8, Set(request.granted).count == request.granted.count,
-              request.granted.isEmpty || plan?.scoped == true,
+        let answered = request.granted + request.refused
+        guard answered.count <= 8, Set(answered).count == answered.count,
+              answered.isEmpty || plan?.scoped == true,
               request.hold ?? 0 <= ApplicationFlowRequest.maximumHold else { throw ApplicationFlowError.invalid }
         if expected == 0 {
             guard let plan = request.plan else { throw ApplicationFlowError.invalid }

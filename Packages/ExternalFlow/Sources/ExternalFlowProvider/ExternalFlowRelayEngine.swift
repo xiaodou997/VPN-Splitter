@@ -127,7 +127,7 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
                 s.routes = plan.scoped ? ApplicationRouteQueue() : nil
                 counters.recordRulesLoaded(plan.applications.count, sources: plan.sourceCount)
             }
-            let needed = try s.routes?.advance(granted: request.granted) ?? .init()
+            let needed = try s.routes?.advance(granted: request.granted, refused: request.refused) ?? .init()
             s.lease = lease
             return needed
         }
@@ -173,6 +173,8 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
         let unverified: Bool
         let owner: String?
         let routes: ApplicationRouteQueue?
+        /// Never taken over: these connections go where the system's DNS goes.
+        let resolvers: [UInt32]
     }
 
     private func admission(_ metadata: NEFlowMetaData) -> Admission {
@@ -183,7 +185,8 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
             let authorized = s.lease == nil || source?.owner != nil
             return Admission(policy: authorized ? s.policy : nil, paused: s.paused || !s.valid,
                              interface: s.interface, generation: s.generation, application: s.lease != nil,
-                             slot: source?.slot, unverified: source == .unverified, owner: source?.owner, routes: authorized ? s.routes : nil)
+                             slot: source?.slot, unverified: source == .unverified, owner: source?.owner, routes: authorized ? s.routes : nil,
+                             resolvers: s.lease?.plan?.resolvers ?? [])
         }
     }
 
@@ -204,6 +207,7 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
     func handle(_ flow: NEAppProxyTCPFlow, counters: ProbeCounters) -> Bool {
         guard !counters.stoppedForFailures else { return false }
         let ticket = admission(flow.metaData)
+        if ApplicationRouteQueue.address(of: flow.remoteFlowEndpoint).map(ticket.resolvers.contains) == true { return false }
         let (policy, paused, interface) = (ticket.policy, ticket.paused, ticket.interface)
         let signingIdentifier = ticket.owner ?? flow.metaData.sourceAppSigningIdentifier
         let descriptor = ExternalFlowDescriptor(
@@ -330,6 +334,8 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
         } catch is ApplicationRouteQueue.Busy {
             counters.recordRelayRefusedLimit()
             outcome = .cancelled
+        } catch is ApplicationRouteQueue.Refused {
+            outcome = .cancelled
         } catch {
             outcome = .failed
         }
@@ -382,10 +388,10 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
         do {
             try await Self.open(flow)
             let source = UDPFlowSource(flow: flow, ipv4Only: ticket.application)
-            let busy = LockedBox(false)
+            let busy = LockedBox(false), refused = LockedBox(false)
             let relay = ExternalFlowUDPRelay(
                 source: source,
-                factory: UDPLinkFactory(interface: interface, routes: ticket.routes, busy: busy),
+                factory: UDPLinkFactory(interface: interface, routes: ticket.routes, busy: busy, refused: refused),
                 limits: ExternalFlowUDPRelayLimits(idleTimeout: limits.idleTimeout),
                 onResponse: counters.responseHandler(slot: ticket.slot, id: id))
             guard state.withLock({ s in
@@ -397,7 +403,7 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
             if outcome == .failed && busy.withLock({ $0 }) {
                 counters.recordRelayUDPRefusedLimit()
                 outcome = .cancelled
-            }
+            } else if outcome == .failed && refused.withLock({ $0 }) { outcome = .cancelled }
         } catch {
             outcome = .failed
         }
@@ -594,6 +600,8 @@ private struct UDPLinkFactory: ExternalFlowUDPLinkFactory {
     /// Set when an endpoint got no address, so that a flow without any endpoint
     /// left counts as refused for lack of room and not as a path failure.
     let busy: LockedBox<Bool>
+    /// Set when an endpoint can have no direct route.
+    let refused: LockedBox<Bool>
 
     func makeLink(endpoint: ExternalFlowUDPEndpoint) async throws -> any ExternalFlowUDPLink {
         let remote = endpoint.network
@@ -609,6 +617,7 @@ private struct UDPLinkFactory: ExternalFlowUDPLinkFactory {
         } catch {
             routes?.finished(id)
             if error is ApplicationRouteQueue.Busy { busy.withLock { $0 = true } }
+            if error is ApplicationRouteQueue.Refused { refused.withLock { $0 = true } }
             throw error
         }
     }

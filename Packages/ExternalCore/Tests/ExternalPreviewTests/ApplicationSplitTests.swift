@@ -17,6 +17,8 @@ final class FakeApplicationPort: ApplicationProxyPort {
     /// What the extension asks for with each answer, once.
     var asks: [[UInt32]] = []
     private(set) var granted: [[UInt32]] = []
+    private(set) var refused: [[UInt32]] = []
+    var plan: ApplicationFlowPlan? { lease?.plan }
     func checkDirectPath(_ path: ApplicationPath, scoped: Bool, sites: [IPv4CIDR], handshake: Bool) async throws {
         checks.append(handshake)
         if let pathFailure { throw pathFailure }
@@ -47,6 +49,7 @@ final class FakeApplicationPort: ApplicationProxyPort {
         calls += 1
         try lease?.accept(request, now: .now)
         if !request.granted.isEmpty { granted.append(request.granted) }
+        if !request.refused.isEmpty { refused.append(request.refused) }
         var report = ExternalFlowProbeReport()
         report.rulesLoaded = lease?.plan?.applications.count ?? 0
         report.record(transport: .tcp, category: .other, hasSource: true, hasHostname: false, applicationMatched: true)

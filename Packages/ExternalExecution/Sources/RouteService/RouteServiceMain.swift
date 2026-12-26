@@ -76,7 +76,12 @@ private actor RouteOwner {
                         try Set(list.map { try IPv4CIDR(address: IPv4Address(rawValue: $0.address), prefixLength: Int($0.prefix)) })
                     } ?? lease.sites
                     guard lease.hosts.isSuperset(of: message.release) else { throw RouteServiceError.rejected }
-                    try hold(lease, hosts: lease.hosts.subtracting(message.release).union(message.add), sites: sites)
+                    let refused = try hold(lease, hosts: lease.hosts.subtracting(message.release).union(message.add), sites: sites)
+                    if !refused.isEmpty {
+                        expected += 1
+                        deadline = .now + .seconds(10)
+                        return .init(message.id, refused: message.add.filter(refused.contains))
+                    }
                 case .leave:
                     guard let lease, lease.state == .active else { throw RouteServiceError.changed }
                     try hold(lease, hosts: [], sites: lease.sites)
@@ -109,14 +114,16 @@ private actor RouteOwner {
         }
     }
 
-    private func hold(_ lease: ExternalLeaseTransaction, hosts: Set<UInt32>, sites: Set<IPv4CIDR>) throws {
-        guard hosts != lease.hosts || sites != lease.sites else { return }
+    @discardableResult
+    private func hold(_ lease: ExternalLeaseTransaction, hosts: Set<UInt32>, sites: Set<IPv4CIDR>) throws -> Set<UInt32> {
+        guard hosts != lease.hosts || sites != lease.sites else { return [] }
         // Interface-scoped hosts are only for a system that refuses bound connections.
         if lease.hosts.isEmpty, !hosts.isEmpty, !ExternalIPv4PathProbe.needsScopedHosts(index, sites: sites) {
             throw RouteServiceError.changed
         }
-        try lease.hold(hosts: hosts, sites: sites)
+        let refused = try lease.hold(hosts: hosts, sites: sites)
         try lease.confirmPaths()
+        return refused
     }
 
     func tick(_ peer: ExternalControlPeer) -> Bool {

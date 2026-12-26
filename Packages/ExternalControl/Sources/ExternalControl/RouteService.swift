@@ -59,7 +59,20 @@ public struct RouteRequest: Codable, Sendable {
 public struct RouteResponse: Codable, Sendable {
     public let id: UUID
     public let error: RouteServiceError?
-    public init(_ id: UUID, error: RouteServiceError? = nil) { self.id = id; self.error = error }
+    /// Added hosts that cannot leave directly, such as a DNS server the system uses.
+    /// They have no row; the session goes on with the others (ADR-EX-FLOW-16).
+    public let refused: [UInt32]?
+    public init(_ id: UUID, error: RouteServiceError? = nil, refused: [UInt32] = []) {
+        self.id = id
+        self.error = error
+        self.refused = refused.isEmpty ? nil : refused
+    }
+    /// Only hosts that this request wanted to add can be refused.
+    public func refusals(of request: RouteRequest) throws -> [UInt32] {
+        let list = refused ?? []
+        guard Set(list).count == list.count, Set(list).isSubset(of: request.add) else { throw RouteServiceError.rejected }
+        return list
+    }
 }
 
 #if os(macOS)
@@ -228,8 +241,10 @@ public enum RouteServiceIdentity {
 
     public init(session: UUID, index: UInt32) { self.session = session; self.index = index }
 
+    /// Returns the added hosts that the service refused.
+    @discardableResult
     public func send(_ action: RouteRequest.Action, add: [UInt32] = [], release: [UInt32] = [],
-                     sites: [RouteBlock]? = nil) async throws {
+                     sites: [RouteBlock]? = nil) async throws -> [UInt32] {
         guard !closed else { throw RouteServiceError.unavailable }
         if connection == nil {
             guard Self.status == .enabled else { throw RouteServiceError.permission }
@@ -245,10 +260,12 @@ public enum RouteServiceIdentity {
             try await exchange(.init(.hello, session: session, sequence: 0, index: index))
             guard channel.effectiveUserIdentifier == 0 else { close(); throw RouteServiceError.identity }
         }
-        try await exchange(.init(action, session: session, sequence: sequence, index: index, add: add, release: release, sites: sites))
+        return try await exchange(.init(action, session: session, sequence: sequence, index: index,
+                                        add: add, release: release, sites: sites))
     }
 
-    private func exchange(_ request: RouteRequest) async throws {
+    @discardableResult
+    private func exchange(_ request: RouteRequest) async throws -> [UInt32] {
         try request.validate()
         guard let connection, waiting == nil else { throw RouteServiceError.unavailable }
         let message = try JSONEncoder().encode(request)
@@ -279,7 +296,11 @@ public enum RouteServiceIdentity {
             sequence += 1
             throw error
         }
-        sequence += 1
+        do {
+            let refused = try reply.refusals(of: request)
+            sequence += 1
+            return refused
+        } catch { close(); throw error }
     }
 
     private func finish(_ id: UUID, result: Result<Data, Error>) {

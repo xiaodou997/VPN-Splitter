@@ -344,10 +344,13 @@ public final class ExternalLeaseTransaction {
     ///
     /// A site list that is invalid, or that meets a protected range or somebody
     /// else's route, throws `siteRejected` before the first change and leaves the
-    /// session as it was. Every other failure ends the session and undoes its rows.
-    public func hold(hosts wanted: Set<UInt32>, sites next: Set<IPv4CIDR>) throws {
+    /// session as it was. A new host that meets one of these, such as a DNS server the
+    /// system uses, gets no row and is returned; the rest goes on (ADR-EX-FLOW-16).
+    /// Every other failure ends the session and undoes its rows.
+    @discardableResult
+    public func hold(hosts wanted: Set<UInt32>, sites next: Set<IPv4CIDR>) throws -> Set<UInt32> {
         guard state == .active, plan.session else { throw failure ?? ExternalLeaseFailure.invalidState }
-        guard wanted != hosts || next != sites else { return }
+        guard wanted != hosts || next != sites else { return [] }
         let targets = next.sorted()
         guard targets.count <= Self.siteLimit, targets.allSatisfy({ (24...32).contains($0.prefixLength) }),
               zip(targets, targets.dropFirst()).allSatisfy({ !$0.contains($1.networkAddress) }) else {
@@ -369,12 +372,13 @@ public final class ExternalLeaseTransaction {
             let plannedSites = targets.map { route($0, scoped: false) }
             let held = Set(owned.map(\.route)), planned = Set(plannedSites + uncovered)
             let removals = owned.filter { !planned.contains($0.route) }
-            let newSites = plannedSites.filter { !held.contains($0) }, newHosts = uncovered.filter { !held.contains($0) }
+            let newSites = plannedSites.filter { !held.contains($0) }
+            var newHosts = uncovered.filter { !held.contains($0) }
             try checkLive()
             guard driver.drainEvents(), owned.allSatisfy({ driver.owns($0.token) }) else {
                 throw ExternalLeaseFailure.networkChanged
             }
-            guard !removals.isEmpty || !newSites.isEmpty || !newHosts.isEmpty else { hosts = wanted; sites = next; return }
+            guard !removals.isEmpty || !newSites.isEmpty || !newHosts.isEmpty else { hosts = wanted; sites = next; return [] }
             var snapshot = try driver.observe()
             try checkSnapshot(snapshot)
             // Judge every new row against the table as it will be after the removals.
@@ -382,11 +386,26 @@ public final class ExternalLeaseTransaction {
             guard try reviewed(newSites, observation: clear, else: .siteRejected) == newSites else {
                 throw ExternalLeaseFailure.siteRejected
             }
-            guard newHosts.allSatisfy({ item in
+            // The extension asks for public addresses only.
+            guard newHosts.allSatisfy({ ExternalPlanner.publicApplicationHost($0.destination.networkAddress) }) else {
+                throw ExternalLeaseFailure.routeRejected
+            }
+            let verdicts = try ExternalPlanner.reviewEach(newHosts.map(\.destination), observation: clear, now: uptime())
+            let refused = Set(zip(newHosts, verdicts).compactMap { item, verdict -> UInt32? in
                 let host = item.destination.networkAddress
-                return ExternalPlanner.publicApplicationHost(host) &&
-                    !clear.routes.contains { $0.destination.prefixLength > 1 && $0.destination.contains(host) }
-            }), try reviewed(newHosts, observation: clear) == newHosts else { throw ExternalLeaseFailure.routeRejected }
+                let taken = clear.routes.contains { $0.destination.prefixLength > 1 && $0.destination.contains(host) }
+                if case .success = verdict, !taken { return nil }
+                return host.rawValue
+            })
+            // One that the session already holds was fine before, so the network has changed.
+            guard refused.isDisjoint(with: hosts) else { throw ExternalLeaseFailure.routeRejected }
+            newHosts.removeAll { refused.contains($0.destination.networkAddress.rawValue) }
+            guard try reviewed(newHosts, observation: clear) == newHosts else { throw ExternalLeaseFailure.routeRejected }
+            let kept = wanted.subtracting(refused)
+            guard !removals.isEmpty || !newSites.isEmpty || !newHosts.isEmpty else {
+                hosts = kept; sites = next
+                return refused
+            }
             if !removals.isEmpty {
                 snapshot = try remove(Set(removals.map(\.route.destination)))
                 try checkSnapshot(snapshot)
@@ -401,7 +420,8 @@ public final class ExternalLeaseTransaction {
             } else {
                 try install(additions, before: snapshot) { _ in true }
             }
-            hosts = wanted; sites = next
+            hosts = kept; sites = next
+            return refused
         } catch ExternalLeaseFailure.siteRejected {
             throw ExternalLeaseFailure.siteRejected
         } catch {
@@ -425,8 +445,10 @@ public final class ExternalLeaseTransaction {
     /// route-table hint. The fixed preflight address goes last, with `hold`.
     public func releaseHosts(_ addresses: [UInt32]) throws { try updateHosts(release: addresses, add: []) }
     /// Only an authorized application transaction can request exact host routes.
-    public func requireHosts(_ addresses: [UInt32]) throws { try updateHosts(release: [], add: addresses) }
-    public func updateHosts(release released: [UInt32], add added: [UInt32]) throws {
+    @discardableResult
+    public func requireHosts(_ addresses: [UInt32]) throws -> Set<UInt32> { try updateHosts(release: [], add: addresses) }
+    @discardableResult
+    public func updateHosts(release released: [UInt32], add added: [UInt32]) throws -> Set<UInt32> {
         guard state == .active, released.count <= 8, added.count <= 8, !released.isEmpty || !added.isEmpty,
               Set(released).count == released.count, Set(added).count == added.count,
               hosts.isSuperset(of: released) else { throw ExternalLeaseFailure.invalidState }
@@ -435,7 +457,7 @@ public final class ExternalLeaseTransaction {
             stop()
             throw ExternalLeaseFailure.invalidState
         }
-        try hold(hosts: hosts.subtracting(released).union(added), sites: sites)
+        return try hold(hosts: hosts.subtracting(released).union(added), sites: sites)
     }
 
     /// Static and borrowed coverage must never turn into a new refreshable receipt.

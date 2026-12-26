@@ -62,7 +62,7 @@ final class ManagedConfigurationFilesTests: XCTestCase {
     }
     func testTheApplicationSplitConfigurationIsNotAWireGuardOne() throws {
         let profile = try ManagedProfileDescriptor(profileID: UUID(), credentialID: UUID(), policyRevision: UUID(), generation: 1)
-        XCTAssertTrue(ManagedLaunchContract.isApplicationSplit(["VPNSplitterApplicationsV7": UUID().uuidString]))
+        XCTAssertTrue(ManagedLaunchContract.isApplicationSplit(["VPNSplitterApplicationsV8": UUID().uuidString]))
         XCTAssertFalse(ManagedLaunchContract.isApplicationSplit(ManagedLaunchContract.providerConfiguration(for: profile)))
         XCTAssertFalse(ManagedLaunchContract.isApplicationSplit(nil))
     }

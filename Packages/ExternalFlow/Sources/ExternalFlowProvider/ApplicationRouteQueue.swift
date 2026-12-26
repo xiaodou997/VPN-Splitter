@@ -26,6 +26,7 @@ final class ApplicationRouteQueue: @unchecked Sendable {
     private var held: (id: UUID, answer: @Sendable (Update?) -> Void)?
     private var owners: [UInt32: Set<UUID>] = [:]
     private var idle: [UInt32: ContinuousClock.Instant] = [:]
+    private var refusals: [UInt32: ContinuousClock.Instant] = [:]
     /// Always held by the session, so it counts toward the service limit of 48
     /// addresses even when no flow uses it.
     private static let handshake: UInt32 = 0xdf050505
@@ -33,6 +34,11 @@ final class ApplicationRouteQueue: @unchecked Sendable {
 
     /// No address became free in time. Not evidence about the direct path.
     struct Busy: Error {}
+    /// The service cannot give this address a direct route. Ends only the flow that
+    /// needs it, and says nothing about the direct path (ADR-EX-FLOW-16).
+    struct Refused: Error {}
+    /// Until then a flow for the same address ends at once instead of asking again.
+    private static let memory: Duration = .seconds(60)
 
     /// Counts addresses that live flows use or wait for, not idle ones. Starts
     /// early enough to reclaim quiet connections before a new flow gives up.
@@ -73,16 +79,25 @@ final class ApplicationRouteQueue: @unchecked Sendable {
         message?(nil)
     }
 
-    func advance(granted: [UInt32], now: ContinuousClock.Instant = .now) throws -> Update {
-        let (update, ready, previous) = try lock.withLock {
-            guard !closed, granted == issued else { throw ApplicationFlowError.wrongOrder }
+    func advance(granted: [UInt32], refused: [UInt32] = [], now: ContinuousClock.Instant = .now) throws -> Update {
+        let (update, ready, ended, previous) = try lock.withLock {
+            guard !closed, granted == issued.filter({ !refused.contains($0) }),
+                  granted.count + refused.count == issued.count else { throw ApplicationFlowError.wrongOrder }
             approved.formUnion(granted)
+            refusals = refusals.filter { now - $0.value < Self.memory }
+            for address in refused {
+                refusals[address] = now
+                owners[address] = nil
+                idle[address] = nil
+            }
             let ready = waiters.filter { approved.contains($0.value.address) }
-            for id in ready.keys { waiters[id] = nil }
+            let ended = waiters.filter { refused.contains($0.value.address) }
+            for id in Array(ready.keys) + ended.keys { waiters[id] = nil }
             defer { held = nil }
-            return (collect(now: now), ready.values.map(\.continuation), held?.answer)
+            return (collect(now: now), ready.values.map(\.continuation), ended.values.map(\.continuation), held?.answer)
         }
         for flow in ready { flow.resume() }
+        for flow in ended { flow.resume(throwing: Refused()) }
         previous?(nil) // The app sends one message at a time and has given this one up.
         return update
     }
@@ -140,9 +155,10 @@ final class ApplicationRouteQueue: @unchecked Sendable {
         if let (answer, update) = ready { answer(update) }
     }
 
-    func submit(_ address: UInt32, flow: UUID? = nil) throws -> Bool {
+    func submit(_ address: UInt32, flow: UUID? = nil, now: ContinuousClock.Instant = .now) throws -> Bool {
         let (granted, added) = try lock.withLock {
             guard !closed else { throw ApplicationFlowError.expired }
+            if let last = refusals[address], now - last < Self.memory { throw Refused() }
             let known = approved.contains(address) || issued.contains(address) || pending.contains(address)
             guard known || pending.count + issued.count < 64 else { throw Busy() }
             if let flow {
@@ -156,11 +172,14 @@ final class ApplicationRouteQueue: @unchecked Sendable {
         return granted
     }
 
+    static func address(of endpoint: NWEndpoint) -> UInt32? {
+        guard case .hostPort(.ipv4(let ip), _) = endpoint else { return nil }
+        return ip.rawValue.reduce(UInt32(0)) { ($0 << 8) | UInt32($1) }
+    }
+
     func require(_ endpoint: NWEndpoint, flow: UUID) async throws {
-        guard case .hostPort(.ipv4(let ip), let port) = endpoint, port.rawValue != 53, port.rawValue != 0 else {
-            throw ApplicationFlowError.invalid
-        }
-        let raw = ip.rawValue.reduce(UInt32(0)) { ($0 << 8) | UInt32($1) }
+        guard case .hostPort(_, let port) = endpoint, let raw = Self.address(of: endpoint),
+              port.rawValue != 53, port.rawValue != 0 else { throw ApplicationFlowError.invalid }
         let address = PolicyCore.IPv4Address(rawValue: raw)
         // No privilege request for local destinations. Non-routable and
         // fake-IP destinations must never acquire a public route.
@@ -183,6 +202,7 @@ final class ApplicationRouteQueue: @unchecked Sendable {
                         if Task.isCancelled { return .failure(CancellationError()) }
                         if closed { return .failure(ApplicationFlowError.expired) }
                         if approved.contains(address) { return .success(()) }
+                        if refusals[address] != nil { return .failure(Refused()) } // Since `submit`.
                         waiters[id] = Waiter(address: address, continuation: continuation)
                         return nil
                     }

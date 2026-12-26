@@ -12,9 +12,10 @@ import ExternalFlowWire
 enum ApplicationSplitFailure: Error {
     case conflict, unsupported, missing, changed, network, ownership, approval, install, response, timeout, capacity, bindings
     case vpnMissing, ambiguous, restart, cancelled, invalidExtension, interfaceMissing, restricted
-    case originalRoute, noDirectRoute, handshake, repeatedFailures, scopeRecovery, signer, removal
+    case originalRoute, noDirectRoute, handshake, repeatedFailures, scopeRecovery, signer, removal, checkRefused
     var message: String {
         switch self {
+        case .checkRefused: "开启前要试着直接连接 223.5.5.5，但系统正用它做 DNS，或另有程序指定了它走哪条路，所以没有开启。请换一个 DNS 后再试。"
         case .removal: "macOS 没有移除网络扩展。请重试；仍不行时重启这台 Mac 再试。"
         case .signer: "有应用换了开发者签名。请先从清单移除它，确认来源后再重新添加。"
         case .scopeRecovery: "上次的临时路由还没有确认清理。请检查网络后再试。"
@@ -103,6 +104,13 @@ struct ApplicationPath: Equatable, Sendable {
         pattern = path.pattern
         routes = ExternalRouteEpoch.rows(observation.routes)
         dns = observation.observedDNSServers.map(\.description)
+    }
+
+    /// DNS servers that an application could also reach itself, such as a browser with
+    /// its own encrypted DNS. They keep the original path (ADR-EX-FLOW-16).
+    var publicResolvers: [UInt32] {
+        Array(dns.compactMap { try? IPv4Address($0) }.filter(ExternalPlanner.publicApplicationHost)
+            .map(\.rawValue).prefix(ApplicationFlowPlan.resolverLimit))
     }
 }
 
@@ -445,7 +453,7 @@ final class ApplicationSplit: ObservableObject {
                 }
                 let needsService = routes.needsScopedHosts(index)
                 let plan = ApplicationFlowPlan(applications: checked.applications, interfaceIndex: checked.interfaceIndex,
-                                               scoped: needsService)
+                                               scoped: needsService, resolvers: needsService ? initial.publicResolvers : [])
                 guard plan.interfaceIndex == index, plan.applications.map(\.identifier) == selection.rules.compactMap(\.applicationIdentifier) else {
                     throw ApplicationSplitFailure.changed
                 }
@@ -467,7 +475,9 @@ final class ApplicationSplit: ObservableObject {
                     joined = true
                     guard opened == initial else { throw ApplicationSplitFailure.network }
                     try Task.checkCancellation()
-                    try await routes.change(add: [RouteSession.anchor], release: [])
+                    guard try await routes.change(add: [RouteSession.anchor], release: []).isEmpty else {
+                        throw ApplicationSplitFailure.checkRefused
+                    }
                     try Task.checkCancellation()
                     guard try await routes.matches(initial) else { throw ApplicationSplitFailure.network }
                 }
@@ -483,7 +493,7 @@ final class ApplicationSplit: ObservableObject {
                     reason: "保持应用分流期间的网络核查")
                 try await port.start(id)
                 var sequence: UInt64 = 0
-                var batch: [UInt32] = []
+                var batch: [UInt32] = [], refused: [UInt32] = []
                 var reviews = ExternalReviewSchedule(interval: .seconds(1))
                 while true {
                     try Task.checkCancellation()
@@ -508,23 +518,26 @@ final class ApplicationSplit: ObservableObject {
                     // The extension keeps this message until a connection needs an
                     // address, so a new one does not wait for the next round.
                     let request = ApplicationFlowRequest(session: id, sequence: sequence, plan: sequence == 0 ? plan : nil,
-                                                         granted: batch, hold: plan.scoped && sequence > 0 ? Self.hold : nil)
+                                                         granted: batch, refused: refused,
+                                                         hold: plan.scoped && sequence > 0 ? Self.hold : nil)
                     let asked = ContinuousClock.now
                     let response = try await port.exchange(request)
                     try Task.checkCancellation()
                     show(try response.verified(for: request, plan: plan), response)
                     if response.stoppedForFailures { throw ApplicationSplitFailure.repeatedFailures }
                     batch = response.requested
+                    refused = []
                     if plan.scoped {
                         guard batch.allSatisfy({ ExternalPlanner.publicApplicationHost(IPv4Address(rawValue: $0)) }),
                               routes.hosts.isSuperset(of: response.released) else { throw RouteServiceError.rejected }
                         // Also with nothing to change: every round keeps the session alive.
-                        try await routes.change(add: batch, release: response.released)
+                        refused = try await routes.change(add: batch, release: response.released)
+                        batch.removeAll(where: refused.contains)
                         try Task.checkCancellation()
                     }
                     if phase != .running { phase = .running }
                     sequence += 1
-                    if batch.isEmpty && response.released.isEmpty {
+                    if response.requested.isEmpty && response.released.isEmpty {
                         // Only an answer that came back early leaves anything to wait for.
                         let pause = (plan.scoped ? .milliseconds(180) : .seconds(2)) - (ContinuousClock.now - asked)
                         if pause > .zero { try await Task.sleep(for: pause) }

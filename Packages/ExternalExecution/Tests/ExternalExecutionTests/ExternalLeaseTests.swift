@@ -865,6 +865,55 @@ final class ExternalLeaseSessionTests: XCTestCase {
         XCTAssertEqual(d.rows, baseline.routes)
     }
 
+    /// ADR-EX-FLOW-16: one address that cannot leave directly ends neither the
+    /// session nor the connections to other addresses.
+    func testAHostWithoutADirectRouteIsNamedAndTheOthersGoOn() throws {
+        var rows = try snapshot().routes // The VPN server's own row, and a network the VPN added.
+        rows.insert(.init(destination: try IPv4CIDR("7.7.7.7/32"), gateway: "192.0.2.1", interface: "en7", flags: "UGHS"))
+        rows.insert(.init(destination: try IPv4CIDR("6.6.0.0/16"), gateway: "10.8.0.1", interface: "utun42", flags: "UGSc"))
+        let baseline = try snapshot(rows: rows, dns: "8.8.8.8")
+        let d = try Driver(), j = Journal()
+        d.rows = baseline.routes
+        d.dns = "8.8.8.8"
+        let t = try open(d, j, on: baseline)
+        XCTAssertEqual(try t.hold(hosts: [anchor], sites: []), [])
+        let bad = try Set([host("8.8.8.8"), host("7.7.7.7"), host("6.6.6.6")]), good = try host("8.8.4.4")
+        XCTAssertEqual(try t.requireHosts([good] + bad), bad)
+        XCTAssertEqual(t.state, .active)
+        XCTAssertNil(t.failure)
+        XCTAssertEqual(t.hosts, [anchor, good])
+        XCTAssertEqual(t.ownedCount, 2)
+        XCTAssertEqual(j.amends.last?.map(\.destination.networkAddress.rawValue).sorted(), [good, anchor].sorted())
+        // Only refused ones: nothing is written, and the marker stays as it is.
+        let before = (d.adds.count, j.amends.count)
+        XCTAssertEqual(try t.requireHosts(Array(bad)), bad)
+        XCTAssertEqual(d.adds.count, before.0)
+        XCTAssertEqual(j.amends.count, before.1)
+        // A release in the same message still happens.
+        XCTAssertEqual(try t.updateHosts(release: [good], add: [host("8.8.8.8")]), [try host("8.8.8.8")])
+        XCTAssertEqual(t.hosts, [anchor])
+        XCTAssertEqual(t.ownedCount, 1)
+        t.poll()
+        XCTAssertEqual(t.state, .active)
+        t.stop()
+        XCTAssertEqual(d.rows, baseline.routes)
+        XCTAssertEqual(j.finished, 1)
+    }
+
+    func testTheFirstHostCanBeRefusedToo() throws {
+        let baseline = try snapshot(dns: "223.5.5.5")
+        let d = try Driver(), j = Journal()
+        d.dns = "223.5.5.5"
+        let t = try open(d, j, on: baseline)
+        XCTAssertEqual(try t.hold(hosts: [anchor], sites: []), [anchor])
+        XCTAssertEqual(t.state, .active)
+        XCTAssertTrue(t.hosts.isEmpty)
+        XCTAssertTrue(d.adds.isEmpty)
+        XCTAssertEqual(j.began, 0)
+        t.stop()
+        XCTAssertEqual(t.state, .closed)
+    }
+
     func testEachKindHasItsOwnRoom() throws {
         let d = try Driver(), j = Journal(), t = try open(d, j)
         let hosts = Set((0..<47).map { 0x08080800 + UInt32($0) }).union([anchor])

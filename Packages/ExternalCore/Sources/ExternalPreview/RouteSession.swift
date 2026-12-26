@@ -9,7 +9,9 @@ import PolicyCore
 /// usable; after any other error it is closed and the service undoes its rows.
 @MainActor protocol RoutePort: AnyObject {
     func open() async throws
-    func update(add: [UInt32], release: [UInt32], sites: [IPv4CIDR]?) async throws
+    /// Returns the added hosts that got no row.
+    @discardableResult
+    func update(add: [UInt32], release: [UInt32], sites: [IPv4CIDR]?) async throws -> [UInt32]
     func leave() async throws
     func stop() async throws
     func close()
@@ -19,7 +21,7 @@ import PolicyCore
     private let client: RouteServiceClient
     init(index: UInt32) { client = RouteServiceClient(session: UUID(), index: index) }
     func open() async throws { try await client.send(.open) }
-    func update(add: [UInt32], release: [UInt32], sites: [IPv4CIDR]?) async throws {
+    func update(add: [UInt32], release: [UInt32], sites: [IPv4CIDR]?) async throws -> [UInt32] {
         try await client.send(.update, add: add, release: release, sites: sites?.map {
             RouteBlock(address: $0.networkAddress.rawValue, prefix: UInt8($0.prefixLength))
         })
@@ -169,13 +171,16 @@ import PolicyCore
         guard parts.contains(part) else { throw lost ?? RouteServiceError.unavailable }
     }
 
-    func change(add: [UInt32], release: [UInt32]) async throws {
+    /// Returns the hosts of `add` that cannot leave directly. The session holds the others.
+    @discardableResult
+    func change(add: [UInt32], release: [UInt32]) async throws -> [UInt32] {
         try await serially {
             try self.require(.applications)
             let next = self.hosts.subtracting(release).union(add)
             guard next.count <= Self.hostLimit else { throw RouteServiceError.capacity }
-            try await self.send { try await $0.update(add: add, release: release, sites: nil) }
-            self.hosts = next
+            let refused = try await self.send { try await $0.update(add: add, release: release, sites: nil) }
+            self.hosts = next.subtracting(refused)
+            return refused
         }
     }
 
@@ -244,11 +249,13 @@ import PolicyCore
         }
     }
 
-    private func send(_ message: @MainActor (any RoutePort) async throws -> Void) async throws {
+    @discardableResult
+    private func send<T>(_ message: @MainActor (any RoutePort) async throws -> T) async throws -> T {
         guard let port else { throw lost ?? RouteServiceError.unavailable }
         do {
-            try await message(port)
+            let answer = try await message(port)
             sent = .now
+            return answer
         } catch RouteServiceError.sites {
             sent = .now
             throw RouteServiceError.sites

@@ -193,7 +193,8 @@ final class NativeApplicationProxy: NSObject, ApplicationProxyPort, @preconcurre
               let provider = manager.protocolConfiguration as? NETunnelProviderProtocol,
               provider.providerBundleIdentifier == Self.providerID, provider.serverAddress == "127.0.0.1",
               let config = provider.providerConfiguration, config.count == 1,
-              let text = config[ApplicationFlowRequest.preference] as? String,
+              // Also one that an older version left behind, so that it can be removed.
+              let entry = config.first, entry.key.hasPrefix("VPNSplitterApplications"), let text = entry.value as? String,
               let id = UUID(uuidString: text) else { throw ApplicationSplitFailure.ownership }
         return (id, manager)
     }

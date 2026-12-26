@@ -384,7 +384,7 @@ class ExternalFlowContracts(unittest.TestCase):
                 'ApplicationSplit.swift', 'ExternalApplicationCatalog.swift', 'ApplicationReview.swift']]:
             for token in ['com.google.Chrome', 'Google Chrome Helper', 'Aperitif', 'chromeHelperCode']:
                 self.assertNotIn(token, source)
-        self.assertIn('VPNSplitterApplicationsV7', wire)
+        self.assertIn('VPNSplitterApplicationsV8', wire)
         self.assertIn('s.lease?.sources?.match(', self.provider_sources())
 
     def test_product_policy_is_scoped_to_a_live_proxy_session(self):

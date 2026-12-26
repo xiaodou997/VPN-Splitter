@@ -70,6 +70,22 @@ final class RouteServiceTests: XCTestCase {
         }
     }
 
+    func testOnlyAddedHostsCanBeRefused() throws {
+        let request = RouteRequest(.update, session: UUID(), sequence: 3, index: 7, add: Array(1...8), release: [9])
+        func read(_ response: RouteResponse) throws -> [UInt32] {
+            let data = try JSONEncoder().encode(response)
+            XCTAssertLessThanOrEqual(data.count, 512) // The client's limit.
+            return try JSONDecoder().decode(RouteResponse.self, from: data).refusals(of: request)
+        }
+        XCTAssertEqual(try read(.init(request.id)), [])
+        XCTAssertNil(RouteResponse(request.id).refused)
+        XCTAssertEqual(try read(.init(request.id, refused: [2, 8])), [2, 8])
+        XCTAssertEqual(try read(.init(request.id, refused: Array(1...8))).count, 8)
+        for wrong in [[9], [10], [2, 2]] as [[UInt32]] { XCTAssertThrowsError(try read(.init(request.id, refused: wrong))) }
+        let widest = RouteResponse(UUID(), refused: (0..<8).map { UInt32.max - $0 })
+        XCTAssertLessThanOrEqual(try JSONEncoder().encode(widest).count, 512)
+    }
+
     func testPeerRequirementsSeparateOldAndCurrentIdentities() throws {
         let team = "ABCDE12345"
         let host = try RouteServiceIdentity.requirement(team, service: false)
