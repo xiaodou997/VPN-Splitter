@@ -78,13 +78,15 @@ class ExternalFlowContracts(unittest.TestCase):
         self.assertLess(run.index('Self.established(connection)'), run.index('local.open()'))
         # A site that does not answer is a time-out for the program, not a Mac without a network.
         self.assertIn('local.fail(error.flowError)', run)
-        for token in ['case .connectionRefused: .refused', 'case .connectionTimedOut: .timedOut', 'finish(.connectionTimedOut)']:
+        for token in ['case .connectionRefused: .ECONNREFUSED', 'case .connectionTimedOut: .ETIMEDOUT', 'finish(.connectionTimedOut)']:
             self.assertIn(token, engine)
         self.assertIn('catch is ApplicationRouteQueue.Busy', run)
         self.assertIn('enableKeepalive = true', engine)
         # A TCP flow that was never opened must close with an error.
         self.assertNotIn('Self.close(flow)', run)
-        self.assertIn('NSError(domain: NEAppProxyErrorDomain', engine)
+        # NEAppProxyErrorDomain always reaches the program as ENETDOWN.
+        self.assertIn('NSError(domain: NSPOSIXErrorDomain', engine)
+        self.assertNotIn('NSError(domain: NEAppProxyErrorDomain', engine)
 
     def test_int08_relay_pause_is_bounded_hot_and_fail_closed(self):
         provider = self.provider_sources()

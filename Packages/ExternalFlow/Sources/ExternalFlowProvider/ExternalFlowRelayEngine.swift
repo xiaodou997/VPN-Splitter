@@ -25,11 +25,11 @@ enum ExternalFlowRelayEngineError: Error {
 
     /// What the app's own connect() reports. A browser says "refused" or "took too
     /// long" then, and not that the Mac is offline.
-    var flowError: NEAppProxyFlowError.Code {
+    var flowError: POSIXErrorCode {
         switch self {
-        case .connectionRefused: .refused
-        case .connectionTimedOut: .timedOut
-        case .connectionFailed, .connectionCancelled: .hostUnreachable
+        case .connectionRefused: .ECONNREFUSED
+        case .connectionTimedOut: .ETIMEDOUT
+        case .connectionFailed, .connectionCancelled: .EHOSTUNREACH
         }
     }
 }
@@ -438,8 +438,10 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
 
     /// Ends a TCP flow that was never opened. Without an error the app's
     /// pending connect() could return success for a connection that never was.
-    fileprivate static func refuse(_ flow: NEAppProxyTCPFlow, _ code: NEAppProxyFlowError.Code = .hostUnreachable) {
-        let error = NSError(domain: NEAppProxyErrorDomain, code: code.rawValue)
+    /// macOS 27 turns every NEAppProxyFlowError into ENETDOWN, "no internet" in a
+    /// browser. A POSIX code reaches the app unchanged.
+    fileprivate static func refuse(_ flow: NEAppProxyTCPFlow, _ code: POSIXErrorCode = .EHOSTUNREACH) {
+        let error = NSError(domain: NSPOSIXErrorDomain, code: Int(code.rawValue))
         flow.closeReadWithError(error)
         flow.closeWriteWithError(error)
     }
@@ -478,9 +480,9 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
 private final class TCPFlowPipe: ExternalFlowPipe, @unchecked Sendable {
     private let flow: NEAppProxyTCPFlow
     private let opened = LockedBox(false)
-    private let failure = LockedBox(NEAppProxyFlowError.Code.hostUnreachable)
+    private let failure = LockedBox(POSIXErrorCode.EHOSTUNREACH)
     init(flow: NEAppProxyTCPFlow) { self.flow = flow }
-    func fail(_ code: NEAppProxyFlowError.Code) { failure.withLock { $0 = code } }
+    func fail(_ code: POSIXErrorCode) { failure.withLock { $0 = code } }
 
     func open() async throws {
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in

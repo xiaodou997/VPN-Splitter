@@ -16,4 +16,4 @@
 
 未在真机确认的假设：NE 以空批次报告应用关闭 UDP（三个开源透明代理按此处理，Apple 文档未写明）；HostUnreachable 会成为应用的连接错误。证据见 [EX-FLOW-12](../evidence/ex-flow-12-relay-stability.md)。
 
-**2026-12-26 修订第 3 条：** 真机上 Chrome 把 8 秒没连上的网站显示成“未连接到互联网”（系统错误码 50），容易让人以为断网。未打开的连接改为按原因关闭：对方拒绝报 Refused，超时报 TimedOut，其余仍为 HostUnreachable。连接何时关闭、失败怎样计数都不变。
+**2026-12-26 修订第 3 条：** 真机上 Chrome 把 8 秒没连上的网站显示成“未连接到互联网”，容易让人以为断网。原因在系统：macOS 27.2.1 把 `NEAppProxyErrorDomain` 的 1～7 号错误全部转换成 ENETDOWN（50），与填哪一个无关。`NSPOSIXErrorDomain` 的错误码则原样到达应用。未打开的连接因此改用 POSIX 错误码，并按原因区分：对方拒绝为 ECONNREFUSED，超时为 ETIMEDOUT，其余为 EHOSTUNREACH。连接何时关闭、失败怎样计数都不变。以后的系统若改变这一转换，影响只限于应用显示的错误文字。
