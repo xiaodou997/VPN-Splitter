@@ -51,7 +51,7 @@ class Session(unittest.TestCase):
 
     def test_scenarios_with_a_double_of_the_engine(self):
         result = self.run_tool([str(self.scenarios.result())])
-        self.assertIn("openvpn-session=PASS scenarios=32", result)
+        self.assertIn("openvpn-session=PASS scenarios=37", result)
         print(result.strip())
 
     @unittest.skipUnless(ENGINE and TOOLS, "NOT RUN: needs the built engine")
@@ -83,8 +83,18 @@ class Session(unittest.TestCase):
                     self.assertEqual(driver.until("RESUMED", 30), "RESUMED apply=1")
                     driver.say("send 5 200")
                     self.assertEqual(driver.until("RECEIVED"), "RECEIVED 5 same=true")
+                # No IPv6 on this server: refused on the spot, and nothing of it leaves the Mac.
+                driver.say("six 4")
+                self.assertEqual(driver.until("RECEIVED"), "RECEIVED 4 refused=4 same=0")
                 driver.say("stop")
                 self.assertEqual(driver.until("FINISHED"), "FINISHED clear=1 cancel=0")
+        push = loopback.REPLY + ",ifconfig-ipv6 fd00:8::2/64 fd00:8::1,route-ipv6 2001:db8::/32"
+        _, driver = run({"push": push})
+        driver.until("CONNECTED", 30)
+        driver.say("six 4")
+        self.assertEqual(driver.until("RECEIVED"), "RECEIVED 4 refused=0 same=4")
+        driver.say("stop")
+        driver.until("FINISHED")
         _, driver = run({}, password="wrong")
         self.assertEqual(driver.until("FAILED", 30), "FAILED 11")
         self.assertEqual(driver.until("FINISHED"), "FINISHED clear=0")

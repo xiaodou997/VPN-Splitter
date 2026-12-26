@@ -116,6 +116,22 @@ class Engine(unittest.TestCase):
         self.failure(ADDRESS, server={"push": "topology subnet,ping 5,peer-id 0,cipher AES-256-GCM"})
         self.failure(ADDRESS, server={"push": "tun-ipv6,ifconfig-ipv6 fd00::2/64 fd00::1,peer-id 0,cipher AES-256-GCM"})
 
+    def test_ipv6_of_the_server_is_reported_and_carried(self):
+        address = ",ifconfig-ipv6 fd00:8::2/64 fd00:8::1"
+        for extra, expected in ((address + ",route-ipv6 2001:db8::/32,route-ipv6 fd00:9::/48", " six=fd00:8::2 via=fd00:8::2/64,2001:db8::/32,fd00:9::/48"),
+                                (address + ",redirect-gateway ipv6", " six=fd00:8::2 via=fd00:8::2/64,::/0"),
+                                (address + ",block-ipv6", ""), (",route-ipv6 2001:db8::/32", "")):
+            with self.subTest(push=extra):
+                _, driver = self.pair({"push": loopback.REPLY + extra})
+                self.assertEqual(driver.until("NETWORK"), "NETWORK 1 10.8.0.2/24 server=127.0.0.1 mtu=0 routes=1 default=1 dns=10.8.0.53" + expected)
+                if not expected:
+                    continue
+                driver.say("open")
+                driver.say("six 3")
+                for _ in range(3):
+                    self.assertEqual(driver.until("PACKET"), "PACKET 84 from=2001:db8::7")
+                self.exchange(driver)
+
     def test_a_file_the_core_cannot_use(self):
         driver = self.lab.client("client\ndev tun\nremote 127.0.0.1 1194\n")
         self.addCleanup(driver.close)

@@ -51,4 +51,5 @@ final class Run {
 }
 func count(_ prefix: String) -> Int { Trace.shared.read().filter { $0.hasPrefix(prefix) }.count }
 func index(_ prefix: String) -> Int { Trace.shared.read().firstIndex { $0.hasPrefix(prefix) }! }
+func applied6() -> String { String(Trace.shared.read().last { $0.hasPrefix("six ") }!.dropFirst(4)) }
 func applied() -> String { String(Trace.shared.read().last { $0.hasPrefix("apply") }!.dropFirst(6)) }

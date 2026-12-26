@@ -16,6 +16,10 @@ private func packet(_ length: Int) -> Data {
     return Data(bytes)
 }
 
+/// A synthetic IPv6 datagram to an address that the test server's route covers.
+private let packet6 = Data([0x60, 0, 0, 0, 0, 24, 17, 64, 0xFD, 0, 0, 8] + [UInt8](repeating: 0, count: 11) + [2] +
+    [0x20, 1, 0x0D, 0xB8] + [UInt8](repeating: 0, count: 11) + [9] + [0, 7, 0, 9, 0, 24, 0x12, 0x34] + [UInt8](repeating: 0x5A, count: 16))
+
 @main struct OpenVPNLoopbackHarness {
     @MainActor static func main() async throws {
         ManagedServerNames.become(["server.invalid": "127.0.0.1"])
@@ -37,6 +41,14 @@ private func packet(_ length: Int) -> Data {
                 await wait(15) { run.provider.packetFlow.received.count >= before + number }
                 let new = run.provider.packetFlow.received.dropFirst(before)
                 say("RECEIVED \(new.count) same=\(new.allSatisfy { $0.count == length })")
+            case "six": // six <count>
+                let before = run.provider.packetFlow.received.count, number = Int(words[1])!
+                run.provider.packetFlow.send((0..<number).map { _ in packet6 })
+                await wait(15) { run.provider.packetFlow.received.count >= before + number }
+                let new = run.provider.packetFlow.received.dropFirst(before)
+                // The refusal is ICMPv6 and holds the packet. The server's echo swaps the two addresses.
+                let echo = packet6.prefix(8) + packet6[24..<40] + packet6[8..<24] + packet6[40...]
+                say("RECEIVED \(new.count) refused=\(new.filter { $0[6] == 58 && $0[40] == 1 && $0.suffix(packet6.count) == packet6 }.count) same=\(new.filter { $0 == echo }.count)")
             case "network":
                 let resumed = count("resumed")
                 ManagedUnderlayMonitor.latest!.become(.success(.init(gateway: "172.16.5.1", lan: "172.16.5.0/24")))

@@ -21,10 +21,11 @@ private func profile(_ servers: String...) -> Data {
             Trace.shared.reset(); ManagedUnderlayMonitor.first = .success(.init()); ManagedServerNames.become([:]); ManagedSiteLookup.become(); scenarios += 1
         }
         func running(_ data: Data = profile("203.0.113.9"), rules: String = "10.77.0.0/24", scope: ManagedTrafficScope = .listed,
-                     separates: NETunnelProviderRoutingMethod = .destinationIP, dns: [String] = [], mtu: Int = 0) async throws -> Run {
+                     separates: NETunnelProviderRoutingMethod = .destinationIP, dns: [String] = [], mtu: Int = 0,
+                     address6: String? = nil, routes6: [String] = []) async throws -> Run {
             let run = try Run(data, rules: rules, scope: scope, separates: separates)
             await wait { count("engineStart") == 1 }
-            engine.assign(mtu: mtu, dns: dns)
+            engine.assign(mtu: mtu, dns: dns, address6: address6, routes6: routes6)
             await run.connected()
             precondition(index("engineStart") < index("apply") && index("apply") < index("engineOpen"))
             return run
@@ -34,7 +35,7 @@ private func profile(_ servers: String...) -> Data {
         // routes and resolvers change nothing for listed targets.
         var run = try await running(dns: ["10.77.0.53"])
         precondition(applied().hasPrefix("10.77.0.0,10.77.0.3,") && !applied().contains("dns 10"), applied())
-        precondition(count("assigned routes=2 default=1 dns=1 mtu=0") == 1 && count("reasserting") == 0)
+        precondition(count("assigned routes=2 default=1 dns=1 mtu=0 ipv6=0 routes6=0") == 1 && count("reasserting") == 0)
         run.stop(); await finished()
         // Everything but the rules: every server, the local network and the rules stay direct.
         run = try await running(profile("203.0.113.9", "203.0.113.10"), rules: "198.51.100.0/24", scope: .unlisted, dns: ["10.8.0.1", "198.51.100.7", "10.8.0.1"])
@@ -154,6 +155,33 @@ private func profile(_ servers: String...) -> Data {
         await wait { sites(run) == [.used(1)] }
         precondition(applied() == "0.0.0.0 - 192.168.1.0,198.51.100.20,203.0.113.9 dns 10.8.0.1", applied())
         run.stop(); await finished()
+
+        // IPv6 follows the list, whether the server carries it or not.
+        ManagedSiteLookup.become(vpn: ["a.invalid": ["198.51.100.20", "2001:db8::1"]])
+        run = try await running(rules: "a.invalid", dns: ["10.8.0.1"])
+        precondition(Trace.shared.read().first { $0.hasPrefix("six ") } == "six none")
+        await wait { sites(run) == [.used(1)] }
+        precondition(applied6() == "fd5b:7c1e:9a42::1 2001:db8::1/128 - " && count("ranges ") == 1, "\(Trace.shared.read())")
+        // The next session has IPv6: its address and its ranges, and the website works with both.
+        engine.say(.reconnecting); await wait { run.provider.reasserting }
+        engine.assign(dns: ["10.8.0.1"], address6: "fd00::2", routes6: ["fd00::/64", "2001:db8::/32", "nonsense"])
+        await wait { !run.provider.reasserting && sites(run) == [.used(2)] }
+        precondition(applied6() == "fd00::2 2001:db8::1/128 - " && count("ranges fd00::/64,2001:db8::/32") == 1, "\(Trace.shared.read())")
+        run.stop(); await finished()
+        // Everything but the website. A size below IPv6's own leaves it alone.
+        for (mtu, expected) in [(0, "fd5b:7c1e:9a42::1 ::/0 - 2001:db8::1/128"), (1279, "none")] {
+            ManagedSiteLookup.become(vpn: ["a.invalid": ["198.51.100.20", "2001:db8::1"]])
+            run = try await running(rules: "a.invalid", scope: .unlisted, dns: ["10.8.0.1"], mtu: mtu)
+            await wait { sites(run) == [.used(2)] }
+            precondition(applied6() == expected && count("ranges ") == 1, applied6())
+            run.stop(); await finished()
+        }
+        // Without an address of its own the server's routes mean nothing. A link-local one is none.
+        for address6 in [nil, "fe80::2"] {
+            run = try await running(rules: "", scope: .applications, separates: .sourceApplication, address6: address6, routes6: ["::/0"])
+            precondition(applied6() == "fd5b:7c1e:9a42::1 ::/0 - " && Trace.shared.read().contains("ranges "), "\(Trace.shared.read())")
+            run.stop(); await finished()
+        }
 
         // Reasons found before the core exists.
         for (first, server, rules, reason) in [

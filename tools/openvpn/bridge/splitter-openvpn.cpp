@@ -27,8 +27,8 @@ void wipe(std::string &text) {
 }
 
 struct Network {
-    std::string address, server;
-    std::vector<std::string> dns;
+    std::string address, server, address6;
+    std::vector<std::string> dns, routes6;
     int prefix = 0, mtu = 0, routes = 0;
     bool default_route = false;
 };
@@ -123,6 +123,15 @@ class Tunnel final : public TunClient {
         network->server = transport.server_endpoint_addr().to_string();
         network->default_route = capture->reroute_gw.ipv4;
         for (const auto &route : capture->add_routes) if (!route.ipv6) ++network->routes;
+        // A server that carries no IPv6 usually assigns no address, or says so.
+        if (const auto *address6 = capture->vpn_ipv6(); address6 && !capture->block_ipv6) {
+            network->address6 = address6->address;
+            network->routes6.push_back(address6->address + "/" + std::to_string(address6->prefix_length));
+            if (capture->reroute_gw.ipv6) network->routes6.push_back("::/0");
+            for (const auto &route : capture->add_routes)
+                if (route.ipv6 && network->routes6.size() < 1024)
+                    network->routes6.push_back(route.address + "/" + std::to_string(route.prefix_length));
+        }
         // The lowest number is the preferred server; the others are alternatives to it.
         for (const auto &[priority, server] : capture->dns_options.servers) {
             for (const auto &entry : server.addresses)
@@ -137,7 +146,7 @@ class Tunnel final : public TunClient {
     }
 
     bool tun_send(BufferAllocated &buffer) override {
-        if (!open || buffer.empty() || IPCommon::version(buffer[0]) != IPCommon::IPv4) return false;
+        if (!open || !carries(buffer.c_data(), buffer.size())) return false;
         config.stats->inc_stat(SessionStats::TUN_BYTES_OUT, buffer.size());
         config.stats->inc_stat(SessionStats::TUN_PACKETS_OUT, 1);
         engine.callbacks.packet(engine.callbacks.context, buffer.c_data(), int32_t(buffer.size()));
@@ -149,7 +158,7 @@ class Tunnel final : public TunClient {
         for (int32_t index = 0; index < count; bytes += lengths[index++]) {
             const auto length = size_t(lengths[index]);
             if (!open || engine.tunnel != this) return;
-            if (length < 20 || length > frame.payload() || IPCommon::version(bytes[0]) != IPCommon::IPv4) continue;
+            if (length > frame.payload() || !carries(bytes, length)) continue;
             BufferAllocated buffer;
             frame.prepare(buffer);
             buffer.write(bytes, length);
@@ -171,6 +180,11 @@ class Tunnel final : public TunClient {
     int vpn_mtu() const override { return state->mtu; }
 
   private:
+    static bool carries(const uint8_t *bytes, size_t length) {
+        if (length < 20) return false;
+        const unsigned version = IPCommon::version(bytes[0]);
+        return version == IPCommon::IPv4 || (version == IPCommon::IPv6 && length >= 40);
+    }
     bool acceptable(CryptoDCSettings &crypto) const {
         switch (crypto.cipher()) {
         case CryptoAlgs::AES_128_GCM:
@@ -253,9 +267,12 @@ void splitter_ovpn::announce() {
     const std::unique_ptr<Network> network = std::move(proposal);
     std::vector<const char *> dns;
     for (const auto &server : network->dns) dns.push_back(server.c_str());
+    std::vector<const char *> routes6;
+    for (const auto &route : network->routes6) routes6.push_back(route.c_str());
     const splitter_ovpn_network value = {
         network->address.c_str(), network->prefix, network->server.c_str(), network->mtu,
-        dns.data(), int32_t(dns.size()), network->routes, network->default_route ? 1 : 0};
+        dns.data(), int32_t(dns.size()), network->routes, network->default_route ? 1 : 0,
+        network->address6.empty() ? nullptr : network->address6.c_str(), routes6.data(), int32_t(routes6.size())};
     callbacks.network(callbacks.context, ++epoch, &value);
 }
 

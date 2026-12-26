@@ -18,7 +18,9 @@ final class OpenVPNEngine: @unchecked Sendable {
         let servers = request.profile.split(separator: "\n").filter { $0.hasPrefix("remote ") }.map { $0.split(separator: " ")[1] }
         Trace.shared.record("engineStart " + servers.joined(separator: ","))
     }
-    func open(_ epoch: UInt64) { Trace.shared.record("engineOpen \(epoch)") }
+    func open(_ epoch: UInt64, _ gate: ManagedIPv6Gate) {
+        Trace.shared.record("engineOpen \(epoch)"); Trace.shared.record("ranges " + gate.ranges.map(\.description).joined(separator: ","))
+    }
     func reconnect() { Trace.shared.record("engineReconnect") }
     func pause() { Trace.shared.record("enginePause") }
     func stop(_ done: @escaping @Sendable () -> Void) { Trace.shared.record("engineStop"); DispatchQueue.global().async(execute: done) }
@@ -29,8 +31,8 @@ final class OpenVPNEngine: @unchecked Sendable {
         let number = run ?? self.run
         Self.voice.async { [signal] in signal(number, value) }
     }
-    func assign(_ address: String = "10.77.0.2", server: String = "203.0.113.9", mtu: Int = 0, dns: [String] = [], run: Int? = nil) {
+    func assign(_ address: String = "10.77.0.2", server: String = "203.0.113.9", mtu: Int = 0, dns: [String] = [], address6: String? = nil, routes6: [String] = [], run: Int? = nil) {
         lock.lock(); epoch += 1; let next = epoch; lock.unlock()
-        say(.assigned(next, .init(address: address, prefix: 24, server: server, mtu: mtu, dns: dns, routes: 2, defaultRoute: true)), run: run)
+        say(.assigned(next, .init(address: address, prefix: 24, server: server, mtu: mtu, dns: dns, routes: 2, defaultRoute: true, address6: address6, routes6: routes6)), run: run)
     }
 }

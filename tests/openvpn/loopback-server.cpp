@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Test tool only, never part of the app: one OpenVPN server on 127.0.0.1 built from the
-// server half of OpenVPN 3 Core's protocol code. It makes no network interface; every IPv4
+// server half of OpenVPN 3 Core's protocol code. It makes no network interface; every IP
 // packet that arrives through the tunnel goes back with its two addresses swapped.
 #include <iostream>
 #define OPENVPN_LOG_STREAM std::cerr
@@ -184,7 +184,9 @@ class Session final : ProtoContextCallbackInterface {
     void data(BufferAllocated &buffer) {
         ++packets;
         say("DATA " + std::to_string(number) + " " + std::to_string(buffer.size()));
-        for (int index = 12; index < 16; ++index) std::swap(buffer[index], buffer[index + 4]);
+        const bool six = buffer[0] >> 4 == 6 && buffer.size() >= 40;
+        const int start = six ? 8 : 12, length = six ? 16 : 4;
+        for (int index = start; index < start + length; ++index) std::swap(buffer[index], buffer[index + length]);
         BufferAllocated answer;
         shared.frame->prepare(Frame::READ_TUN, answer);
         answer.write(buffer.c_data(), buffer.size());

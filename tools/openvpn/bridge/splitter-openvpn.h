@@ -25,6 +25,9 @@ typedef struct {
     int32_t dns_count;
     int32_t routes;           // how many IPv4 routes the server proposed; none is applied
     int32_t default_route;    // 1: the server proposed to carry everything; not applied either
+    const char *_Nullable address6; // IPv6 address of this Mac in the tunnel; NULL: none assigned
+    const char *_Nullable const *_Nullable routes6; // what the server carries of IPv6, as "address/prefix"
+    int32_t routes6_count;    // 0 without an address
 } splitter_ovpn_network;
 
 enum {
@@ -67,7 +70,7 @@ splitter_ovpn *_Nullable splitter_ovpn_start(const char *profile, const char *_N
 // The system took the settings of this epoch. An older epoch is ignored.
 void splitter_ovpn_open(splitter_ovpn *engine, uint64_t epoch);
 
-// Hands over whole IPv4 packets, laid out one after the other, and waits until the engine
+// Hands over whole IP packets, laid out one after the other, and waits until the engine
 // took them. Packets are dropped, like on any other link, while there is no session.
 void splitter_ovpn_send(splitter_ovpn *engine, const uint8_t *bytes, const int32_t *lengths, int32_t count);
 

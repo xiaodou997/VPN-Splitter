@@ -26,6 +26,8 @@ final class OpenVPNEngine: @unchecked Sendable {
     private let lock = NSLock()
     private let sending = DispatchGroup()
     private var core: (handle: OpaquePointer, run: Unmanaged<Run>)?
+    /// What the current session carries of IPv6. Until the first one, nothing.
+    private var gate = ManagedIPv6Gate([])
     private var reading = false
     private var ended = false
 
@@ -41,13 +43,16 @@ final class OpenVPNEngine: @unchecked Sendable {
             let run = Unmanaged.passRetained(Run(number: number, flow: flow, signal: signal))
             var callbacks = splitter_ovpn_callbacks(context: run.toOpaque(), network: { context, epoch, network in
                 let run = Run.from(context), value = network.pointee
-                let dns = (0..<Int(value.dns_count)).compactMap { value.dns?[$0].map { String(cString: $0) } }
+                func texts(_ list: UnsafePointer<UnsafePointer<CChar>?>?, _ count: Int32) -> [String] {
+                    (0..<Int(count)).compactMap { list?[$0].map { String(cString: $0) } }
+                }
                 run.signal(run.number, .assigned(epoch, .init(address: String(cString: value.address), prefix: Int(value.prefix),
-                    server: String(cString: value.server), mtu: Int(value.mtu), dns: dns,
-                    routes: Int(value.routes), defaultRoute: value.default_route != 0)))
+                    server: String(cString: value.server), mtu: Int(value.mtu), dns: texts(value.dns, value.dns_count),
+                    routes: Int(value.routes), defaultRoute: value.default_route != 0,
+                    address6: value.address6.map { String(cString: $0) }, routes6: texts(value.routes6, value.routes6_count))))
             }, packet: { context, bytes, length in
                 // A packet the system does not take is lost like on any other link.
-                _ = Run.from(context).flow.writePackets([Data(bytes: bytes, count: Int(length))], withProtocols: [NSNumber(value: AF_INET)])
+                _ = Run.from(context).flow.writePackets([Data(bytes: bytes, count: Int(length))], withProtocols: [NSNumber(value: bytes[0] >> 4 == 6 ? AF_INET6 : AF_INET)])
             }, event: { context, event in
                 let run = Run.from(context)
                 run.signal(run.number, event == SPLITTER_OVPN_RECONNECTING ? .reconnecting : .ended(OpenVPNEngine.failure(event)))
@@ -61,9 +66,10 @@ final class OpenVPNEngine: @unchecked Sendable {
         }
     }
     /// The system took the settings of this assignment.
-    func open(_ epoch: UInt64) {
+    func open(_ epoch: UInt64, _ gate: ManagedIPv6Gate) {
         control.async { [self] in
             guard let core = current() else { return }
+            lock.lock(); self.gate = gate; lock.unlock()
             splitter_ovpn_open(core, epoch)
             if !reading { reading = true; input.async { self.read() } }
         }
@@ -71,7 +77,7 @@ final class OpenVPNEngine: @unchecked Sendable {
     func reconnect() { control.async { [self] in if let core = current() { splitter_ovpn_reconnect(core) } } }
     func pause() { control.async { [self] in if let core = current() { splitter_ovpn_pause(core) } } }
     func stop(_ done: @escaping @Sendable () -> Void) {
-        control.async { [self] in ended = true; close(); done() }
+        control.async { [self] in lock.lock(); ended = true; lock.unlock(); close(); done() }
     }
 
     private func current() -> OpaquePointer? { lock.lock(); defer { lock.unlock() }; return core?.handle }
@@ -89,10 +95,23 @@ final class OpenVPNEngine: @unchecked Sendable {
             guard let self else { return }
             self.input.async {
                 lazy var stopped: Bool = { self.lock.lock(); defer { self.lock.unlock() }; return self.ended }()
-                self.send(zip(packets, protocols).filter { $1.int32Value == AF_INET }.map(\.0))
+                self.send(zip(packets, protocols).compactMap { packet, family in
+                    switch family.int32Value {
+                    case AF_INET: return packet
+                    case AF_INET6: return self.admit(packet)
+                    default: return nil
+                    }
+                })
                 if !stopped { self.read() }
             }
         }
+    }
+    /// Also between two sessions a program that uses IPv6 in vain learns it at once.
+    private func admit(_ packet: Data) -> Data? {
+        lock.lock(); let gate = gate, ended = ended; lock.unlock()
+        guard let answer = gate.refusal(packet) else { return packet }
+        if !answer.isEmpty, !ended { _ = flow.writePackets([answer], withProtocols: [NSNumber(value: AF_INET6)]) }
+        return nil
     }
     private func send(_ packets: [Data]) {
         guard !packets.isEmpty else { return }

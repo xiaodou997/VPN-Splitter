@@ -8,7 +8,8 @@ import ManagedSettingsApple
 import ProviderConfiguration
 import ProviderSession
 
-/// What the server assigned. Its routes and its wish for all traffic are only counted.
+/// What the server assigned. Its IPv4 routes and its wish for all traffic are only counted.
+/// Its IPv6 routes say what it carries of IPv6, and are not installed either.
 struct OpenVPNAssignment: Equatable, Sendable {
     let address: String
     let prefix: Int
@@ -17,6 +18,11 @@ struct OpenVPNAssignment: Equatable, Sendable {
     let dns: [String]
     let routes: Int
     let defaultRoute: Bool
+    /// Nil: the server assigned none.
+    let address6: String?
+    let routes6: [String]
+
+    var ranges6: [IPv6CIDR] { address6 == nil ? [] : routes6.compactMap { try? IPv6CIDR($0) } }
 }
 enum OpenVPNSignal: Sendable {
     /// The protocol is up. Packets wait for the settings of this epoch.
@@ -40,12 +46,15 @@ private struct OpenVPNPlan {
     let draft: ManagedSettingsDraft
     let resolvers: [PolicyCore.IPv4Address]
     let sites: [ManagedSiteState]
+    let gate: ManagedIPv6Gate
 
-    init(_ assignment: OpenVPNAssignment, input: CheckedManagedOpenVPNInput, answers: NameAnswers, servers: [String],
+    init(_ assignment: OpenVPNAssignment, input: CheckedManagedOpenVPNInput, answers: ManagedSiteAnswers, servers: [String],
          network: ManagedUnderlaySnapshot, context: PlanContext) throws {
         self.assignment = assignment
         guard ManagedWireGuardInput.isUnicast(assignment.address) else { throw ManagedRunFailure.noAddress }
         let mtu = try network.resolvedMTU((576...65_535).contains(assignment.mtu) ? assignment.mtu : nil)
+        let own = assignment.address6.flatMap { try? PolicyCore.IPv6Address($0) }.flatMap { ManagedIPv6Gate.isRoutable($0) ? $0 : nil }
+        gate = ManagedIPv6Gate(own == nil || mtu < minimumIPv6MTU ? [] : assignment.ranges6)
         do {
             let underlay = try network.constraints(context: context)
             let outside = [assignment.server] + servers.filter { $0 != assignment.server }
@@ -53,12 +62,13 @@ private struct OpenVPNPlan {
                 outside.enumerated().map { .init(id: "server-\($0)", role: .vpnEndpoint, cidr: try IPv4CIDR($1 + "/32")) }
             let rules = input.rules, elsewhere = direct.map(\.cidr)
             resolvers = rules.resolvers(assignment.dns, direct: elsewhere)
-            let (policy, sites) = rules.resolved(answers, direct: elsewhere, resolvers: resolvers)
+            let (policy, sites6, sites) = rules.resolved(answers, direct: elsewhere, resolvers: resolvers, ranges6: gate.ranges)
             self.sites = sites
             guard policy.defaultAction == .vpn || !policy.rules.isEmpty || !resolvers.isEmpty else { throw ManagedRunFailure.siteName }
             draft = try PreparedOpenVPNPlan.prepare(
                 source: .init(address: assignment.address, prefix: assignment.prefix, servers: outside,
-                              dnsServers: resolvers.map(\.description), domains: policy.defaultAction == .vpn ? [] : rules.sites, mtu: mtu),
+                              dnsServers: resolvers.map(\.description), domains: policy.defaultAction == .vpn ? [] : rules.sites, mtu: mtu,
+                              ipv6: TunnelIPv6(defaultAction: policy.defaultAction, sites: sites6, assigned: own.map { [$0] } ?? [], mtu: mtu)),
                 policy: ManagedWireGuardInput.keepingDirect(policy, direct), context: context, underlay: underlay)
         } catch let error as ManagedRunFailure { throw error } catch let error as PolicyCompilationError {
             throw error.diagnostics.contains { $0.code == .infrastructureConflict } ? ManagedRunFailure.ruleConflict : .configuration
@@ -66,7 +76,7 @@ private struct OpenVPNPlan {
     }
     func needsSettings(after old: OpenVPNPlan) -> Bool {
         draft.includedRoutes != old.draft.includedRoutes || draft.excludedRoutes != old.draft.excludedRoutes ||
-            draft.input.dns != old.draft.input.dns || draft.input.mtu != old.draft.input.mtu ||
+            draft.input.dns != old.draft.input.dns || draft.input.ipv6 != old.draft.input.ipv6 || draft.input.mtu != old.draft.input.mtu ||
             draft.input.addresses != old.draft.input.addresses || draft.input.endpoints.first != old.draft.input.endpoints.first
     }
 }
@@ -260,7 +270,7 @@ final class ManagedOpenVPNSession: ManagedTunnelSession {
         switch signal {
         case .assigned(let number, let value):
             // What the server proposed, for the log: numbers only.
-            event("assigned routes=\(value.routes) default=\(value.defaultRoute ? 1 : 0) dns=\(value.dns.count) mtu=\(value.mtu)")
+            event("assigned routes=\(value.routes) default=\(value.defaultRoute ? 1 : 0) dns=\(value.dns.count) mtu=\(value.mtu) ipv6=\(value.address6 == nil ? 0 : 1) routes6=\(value.routes6.count)")
             epoch.authorization.recordHandshake()
             next = (number, value)
             follow()
@@ -304,10 +314,10 @@ final class ManagedOpenVPNSession: ManagedTunnelSession {
     private func use(_ assignment: OpenVPNAssignment, _ number: UInt64) async {
         guard case .success(let network) = monitor.state, let backend else { return } // The next network asks again.
         let before = losses
-        guard await install(assignment, network), losses == before else { return }
-        backend.engine.open(number)
+        guard await install(assignment, network), losses == before, let plan else { return }
+        backend.engine.open(number, plan.gate)
         up = true
-        sites.ask(plan?.resolvers ?? [], again: started)
+        sites.ask(plan.resolvers, again: started)
         if started { provider?.reasserting = false; event("resumed") }
         else { backend.finishStart(.success(())) }
     }
