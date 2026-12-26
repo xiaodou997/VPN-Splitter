@@ -20,6 +20,7 @@ public enum SplitterPacketFlowError: String, Error, Sendable {
 /// authorized plan and successful system-settings completion, then start on a worker.
 /// Only resolved IPv4 servers and an interface without DNS are admitted. IPv6 packets first go
 /// to `refuse`: nil means that the peers carry it, anything else is the answer to its sender.
+/// `count` gets the bytes of the packets that went into and came out of the engine.
 public final class SplitterPacketFlowBackend: @unchecked Sendable,
     CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
     private let pump: PacketPump
@@ -28,6 +29,7 @@ public final class SplitterPacketFlowBackend: @unchecked Sendable,
     public static func start(provider: NEPacketTunnelProvider, configuration: TunnelConfiguration,
                              mtu: Int, isCurrent: @escaping @Sendable () -> Bool,
                              refuse: @escaping @Sendable (Data) -> Data?,
+                             count: @escaping @Sendable (_ sent: Int, _ received: Int) -> Void,
                              failure: @escaping @Sendable (SplitterPacketFlowError) -> Void) throws -> SplitterPacketFlowBackend {
         guard (576...65535).contains(mtu) else { throw SplitterPacketFlowError.invalidMTU }
         guard isCurrent() else { throw SplitterPacketFlowError.stale }
@@ -57,7 +59,7 @@ public final class SplitterPacketFlowBackend: @unchecked Sendable,
             throw SplitterPacketFlowError.stale
         }
         let pump = PacketPump(flow: provider.packetFlow, handle: handle, mtu: mtu,
-                              isCurrent: isCurrent, refuse: refuse, failure: failure)
+                              isCurrent: isCurrent, refuse: refuse, count: count, failure: failure)
         let backend = SplitterPacketFlowBackend(pump: pump)
         pump.begin()
         return backend
@@ -88,6 +90,7 @@ private final class PacketPump: @unchecked Sendable {
     private let mtu: Int
     private let current: @Sendable () -> Bool
     private let refuse: @Sendable (Data) -> Data?
+    private let count: @Sendable (Int, Int) -> Void
     private let failure: @Sendable (SplitterPacketFlowError) -> Void
     private let lock = NSLock()
     private let closing = DispatchGroup()
@@ -99,9 +102,10 @@ private final class PacketPump: @unchecked Sendable {
 
     init(flow: NEPacketTunnelFlow, handle: Int32, mtu: Int,
          isCurrent: @escaping @Sendable () -> Bool, refuse: @escaping @Sendable (Data) -> Data?,
+         count: @escaping @Sendable (Int, Int) -> Void,
          failure: @escaping @Sendable (SplitterPacketFlowError) -> Void) {
         self.flow = flow; self.handle = handle; self.mtu = mtu
-        current = isCurrent; self.refuse = refuse; self.failure = failure
+        current = isCurrent; self.refuse = refuse; self.count = count; self.failure = failure
     }
     func begin() {
         input.async { self.readNext() }
@@ -137,6 +141,7 @@ private final class PacketPump: @unchecked Sendable {
             // one is requested only after this one is written. A packet this tunnel cannot
             // carry is lost like on any other link; it must not end the connection.
             self.input.async {
+                var sent = 0
                 for (packet, family) in zip(packets, protocols) where [AF_INET, AF_INET6].contains(family.int32Value) && (20...self.mtu).contains(packet.count) {
                     guard self.active() == expected else { return }
                     if family.int32Value == AF_INET6, let answer = self.refuse(packet) {
@@ -147,7 +152,9 @@ private final class PacketPump: @unchecked Sendable {
                         wgWritePacketFlow(expected, raw.bindMemory(to: UInt8.self).baseAddress, Int32(raw.count))
                     }
                     guard written >= 0 else { self.fail(.packetWrite); return } // 0: not a valid packet, dropped
+                    if written > 0 { sent += packet.count }
                 }
+                if sent > 0 { self.count(sent, 0) }
                 self.readNext()
             }
         }
@@ -155,12 +162,13 @@ private final class PacketPump: @unchecked Sendable {
     private func writeLoop() {
         var buffer = [UInt8](repeating: 0, count: mtu)
         while let expected = active() {
-            let count = buffer.withUnsafeMutableBufferPointer {
+            let length = buffer.withUnsafeMutableBufferPointer {
                 wgReadPacketFlow(expected, $0.baseAddress, Int32($0.count))
             }
-            guard count >= 20, count <= mtu else { fail(.packetRead); return }
+            guard length >= 20, length <= mtu else { fail(.packetRead); return }
             guard active() == expected else { return }
-            guard deliver(Data(buffer.prefix(Int(count))), buffer[0] >> 4 == 6 ? AF_INET6 : AF_INET, expected) else { return }
+            guard deliver(Data(buffer.prefix(Int(length))), buffer[0] >> 4 == 6 ? AF_INET6 : AF_INET, expected) else { return }
+            count(0, Int(length))
         }
     }
     /// Serializes this synchronous write with handle revocation. Late readPackets

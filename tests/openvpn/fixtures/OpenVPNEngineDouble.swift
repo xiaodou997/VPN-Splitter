@@ -6,13 +6,16 @@ import ProviderConfiguration
 
 final class OpenVPNEngine: @unchecked Sendable {
     nonisolated(unsafe) static var latest: OpenVPNEngine!
+    let count: @Sendable (Int, Int) -> Void
     private let signal: @Sendable (Int, OpenVPNSignal) -> Void
     private let lock = NSLock()
     private var number = 0
     private var epoch: UInt64 = 0
     var run: Int { lock.lock(); defer { lock.unlock() }; return number }
 
-    init(provider: NEPacketTunnelProvider, signal: @escaping @Sendable (Int, OpenVPNSignal) -> Void) { self.signal = signal; Self.latest = self }
+    init(provider: NEPacketTunnelProvider, count: @escaping @Sendable (Int, Int) -> Void, signal: @escaping @Sendable (Int, OpenVPNSignal) -> Void) {
+        self.count = count; self.signal = signal; Self.latest = self
+    }
     func start(_ number: Int, _ request: OpenVPNRequest) {
         lock.lock(); self.number = number; lock.unlock()
         let servers = request.profile.split(separator: "\n").filter { $0.hasPrefix("remote ") }.map { $0.split(separator: " ")[1] }

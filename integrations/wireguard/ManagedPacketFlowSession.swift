@@ -29,7 +29,8 @@ private final class FlowEngineWorker: @unchecked Sendable {
             guard let provider, epoch.current() != nil else { reply(.failure(.staleIdentity)); return }
             do {
                 backend = try SplitterPacketFlowBackend.start(provider: provider, configuration: configuration.value,
-                    mtu: mtu, isCurrent: { [epoch] in epoch.current() != nil }, refuse: { [gate] in gate.refusal($0) }, failure: { [failure] _ in failure() })
+                    mtu: mtu, isCurrent: { [epoch] in epoch.current() != nil }, refuse: { [gate] in gate.refusal($0) },
+                    count: { [epoch] in epoch.authorization.count(sent: $0, received: $1) }, failure: { [failure] _ in failure() })
                 reply(.success(()))
                 watchHandshake(0)
             } catch { reply(.failure(.backendStart)) }

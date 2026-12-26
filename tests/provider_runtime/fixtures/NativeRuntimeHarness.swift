@@ -97,6 +97,10 @@ private func applied6() -> String { String(Trace.shared.read().last { $0.hasPref
         await wait { count("network_followed") == 1 }
         run.session.woke(); await wait { count("network_followed") == 2 }
         precondition(count("engineRefresh 203.0.113.9:51820") == 2 && count("apply") == 1 && count("reasserting=true") == 0)
+        // The app can ask for the traffic. It says nothing about the server, which may be several.
+        func report() -> ManagedRunReport? { try? run.broker.report(connection: run.connection) }
+        SplitterPacketFlowBackend.counts!(1200, 60); SplitterPacketFlowBackend.counts!(0, 40)
+        precondition(report()?.traffic == .init(sent: 1200, received: 100) && report()?.server == nil)
         network.become(.failure(.network)); await wait { run.provider.reasserting }
         network.become(.success(.init())); await wait { !run.provider.reasserting }
         // The local network lies inside the rule: new routes without it, same engine.

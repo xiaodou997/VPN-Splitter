@@ -32,6 +32,7 @@ private let packet6 = Data([0x60, 0, 0, 0, 0, 24, 17, 64, 0xFD, 0, 0, 8] + [UInt
             await wait { count("finishRun") == 1 }; say("FINISHED clear=\(count("clear"))"); return
         }
         say("CONNECTED handshake=\(run.authorization?.current.answered == true) \(applied())")
+        func traffic() -> String { let report = run.authorization!.current; return "server=\(report.server ?? -1) sent=\(report.traffic.sent) received=\(report.traffic.received)" }
         while let line = await Task.detached(operation: { readLine() }).value {
             let words = line.split(separator: " ")
             switch words[0] {
@@ -49,6 +50,7 @@ private let packet6 = Data([0x60, 0, 0, 0, 0, 24, 17, 64, 0xFD, 0, 0, 8] + [UInt
                 // The refusal is ICMPv6 and holds the packet. The server's echo swaps the two addresses.
                 let echo = packet6.prefix(8) + packet6[24..<40] + packet6[8..<24] + packet6[40...]
                 say("RECEIVED \(new.count) refused=\(new.filter { $0[6] == 58 && $0[40] == 1 && $0.suffix(packet6.count) == packet6 }.count) same=\(new.filter { $0 == echo }.count)")
+            case "traffic": say("TRAFFIC " + traffic())
             case "network":
                 let resumed = count("resumed")
                 ManagedUnderlayMonitor.latest!.become(.success(.init(gateway: "172.16.5.1", lan: "172.16.5.0/24")))

@@ -18,6 +18,11 @@ final class Failures: @unchecked Sendable {
     func add(_ error: SplitterPacketFlowError) { lock.lock(); observed.append(error); lock.unlock() }
     var values: [SplitterPacketFlowError] { lock.lock(); defer { lock.unlock() }; return observed }
 }
+final class Traffic: @unchecked Sendable {
+    private let lock = NSLock(); private var bytes = [0, 0]
+    func add(_ sent: Int, _ received: Int) { lock.lock(); bytes[0] += sent; bytes[1] += received; lock.unlock() }
+    var values: [Int] { lock.lock(); defer { lock.unlock() }; return bytes }
+}
 @main
 struct PacketFlowHarness {
     static func main() throws {
@@ -52,8 +57,8 @@ struct PacketFlowHarness {
             try ManagedWireGuardNativeInput(ManagedWireGuardInput.prepare(configuration: Data((text ?? config).utf8),
                 policyArchive: ManagedWireGuardInput.encodeIncludePolicy("10.99.1.0/24")))
         }
-        func start(_ provider: NEPacketTunnelProvider, live: Flag = Flag(), failure: Failures = Failures(), configuration: TunnelConfiguration? = nil, mtu: Int = 1420, refuse: @escaping @Sendable (Data) -> Data? = { _ in Data() }) throws -> SplitterPacketFlowBackend {
-            try SplitterPacketFlowBackend.start(provider: provider, configuration: configuration ?? native().makeConfiguration(servers: [nil]), mtu: mtu, isCurrent: { live.value }, refuse: refuse, failure: { failure.add($0) })
+        func start(_ provider: NEPacketTunnelProvider, live: Flag = Flag(), failure: Failures = Failures(), configuration: TunnelConfiguration? = nil, mtu: Int = 1420, traffic: Traffic = Traffic(), refuse: @escaping @Sendable (Data) -> Data? = { _ in Data() }) throws -> SplitterPacketFlowBackend {
+            try SplitterPacketFlowBackend.start(provider: provider, configuration: configuration ?? native().makeConfiguration(servers: [nil]), mtu: mtu, isCurrent: { live.value }, refuse: refuse, count: { traffic.add($0, $1) }, failure: { failure.add($0) })
         }
         func packet(_ byte: UInt8 = 7) -> Data {
             var p = Data(repeating: byte, count: 64); p[0] = 0x45; p[2] = 0; p[3] = 64; return p
@@ -119,9 +124,9 @@ struct PacketFlowHarness {
             catch { precondition(error as? ManagedWireGuardInputError == .unsupportedDirective && !String(reflecting: error).contains("SENSITIVE")) }
         }
         try scenario("swift-c-go-tun-roundtrip") {
-            let p = NEPacketTunnelProvider(); let errors = Failures(); let b = try start(p, failure: errors)
+            let p = NEPacketTunnelProvider(); let errors = Failures(), traffic = Traffic(); let b = try start(p, failure: errors, traffic: traffic)
             wait { p.packetFlow.readIsPending }; p.packetFlow.inject([packet()]); wait { p.packetFlow.packets.count == 1 }
-            precondition(p.packetFlow.packets == [packet()]); b.stop(); precondition(errors.values.isEmpty)
+            precondition(p.packetFlow.packets == [packet()]); wait { traffic.values == [64, 64] }; b.stop(); precondition(errors.values.isEmpty)
         }
         try scenario("stop-unblocks-c-read") {
             let p = NEPacketTunnelProvider(); let b = try start(p)
@@ -157,8 +162,9 @@ struct PacketFlowHarness {
             var refused = six; refused[39] = 9; let silent = { (p: Data) -> Data in var p = p; p[39] = 8; return p }(six)
             var answer = six; answer[39] = 7; let reply = answer
             let p = NEPacketTunnelProvider(); let errors = Failures()
-            let b = try start(p, failure: errors, refuse: { $0.last == 1 && $0[39] == 9 ? reply : $0[39] == 8 ? Data() : nil })
-            wait { p.packetFlow.readIsPending }; p.packetFlow.inject([refused, silent, six], family: 30); wait { p.packetFlow.packets.count == 2 }; b.stop()
+            let traffic = Traffic() // Only what the engine took and gave.
+            let b = try start(p, failure: errors, traffic: traffic, refuse: { $0.last == 1 && $0[39] == 9 ? reply : $0[39] == 8 ? Data() : nil })
+            wait { p.packetFlow.readIsPending }; p.packetFlow.inject([refused, silent, six], family: 30); wait { p.packetFlow.packets.count == 2 && traffic.values == [60, 60] }; b.stop()
             precondition(p.packetFlow.packets == [reply, six] && errors.values.isEmpty)
         }
         try scenario("packets-the-system-does-not-take-are-lost") {

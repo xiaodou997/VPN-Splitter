@@ -13,13 +13,15 @@ final class OpenVPNEngine: @unchecked Sendable {
     private final class Run {
         let number: Int
         let flow: NEPacketTunnelFlow
+        let count: @Sendable (Int, Int) -> Void
         let signal: @Sendable (Int, OpenVPNSignal) -> Void
-        init(number: Int, flow: NEPacketTunnelFlow, signal: @escaping @Sendable (Int, OpenVPNSignal) -> Void) {
-            self.number = number; self.flow = flow; self.signal = signal
+        init(number: Int, flow: NEPacketTunnelFlow, count: @escaping @Sendable (Int, Int) -> Void, signal: @escaping @Sendable (Int, OpenVPNSignal) -> Void) {
+            self.number = number; self.flow = flow; self.count = count; self.signal = signal
         }
         static func from(_ context: UnsafeMutableRawPointer?) -> Run { Unmanaged<Run>.fromOpaque(context!).takeUnretainedValue() }
     }
     private let flow: NEPacketTunnelFlow
+    private let count: @Sendable (Int, Int) -> Void
     private let signal: @Sendable (Int, OpenVPNSignal) -> Void
     private let control = DispatchQueue(label: "vpnsplitter.openvpn.control")
     private let input = DispatchQueue(label: "vpnsplitter.openvpn.input")
@@ -31,8 +33,10 @@ final class OpenVPNEngine: @unchecked Sendable {
     private var reading = false
     private var ended = false
 
-    init(provider: NEPacketTunnelProvider, signal: @escaping @Sendable (Int, OpenVPNSignal) -> Void) {
-        flow = provider.packetFlow; self.signal = signal
+    /// `count` gets the bytes of the packets that went into and came out of the core.
+    init(provider: NEPacketTunnelProvider, count: @escaping @Sendable (_ sent: Int, _ received: Int) -> Void,
+         signal: @escaping @Sendable (Int, OpenVPNSignal) -> Void) {
+        flow = provider.packetFlow; self.count = count; self.signal = signal
     }
 
     /// Replaces a running core, for instance when the server moved to another address.
@@ -40,7 +44,7 @@ final class OpenVPNEngine: @unchecked Sendable {
         control.async { [self] in
             close()
             guard !ended else { return }
-            let run = Unmanaged.passRetained(Run(number: number, flow: flow, signal: signal))
+            let run = Unmanaged.passRetained(Run(number: number, flow: flow, count: count, signal: signal))
             var callbacks = splitter_ovpn_callbacks(context: run.toOpaque(), network: { context, epoch, network in
                 let run = Run.from(context), value = network.pointee
                 func texts(_ list: UnsafePointer<UnsafePointer<CChar>?>?, _ count: Int32) -> [String] {
@@ -52,7 +56,9 @@ final class OpenVPNEngine: @unchecked Sendable {
                     address6: value.address6.map { String(cString: $0) }, routes6: texts(value.routes6, value.routes6_count))))
             }, packet: { context, bytes, length in
                 // A packet the system does not take is lost like on any other link.
-                _ = Run.from(context).flow.writePackets([Data(bytes: bytes, count: Int(length))], withProtocols: [NSNumber(value: bytes[0] >> 4 == 6 ? AF_INET6 : AF_INET)])
+                let run = Run.from(context)
+                run.count(0, Int(length))
+                _ = run.flow.writePackets([Data(bytes: bytes, count: Int(length))], withProtocols: [NSNumber(value: bytes[0] >> 4 == 6 ? AF_INET6 : AF_INET)])
             }, event: { context, event in
                 let run = Run.from(context)
                 run.signal(run.number, event == SPLITTER_OVPN_RECONNECTING ? .reconnecting : .ended(OpenVPNEngine.failure(event)))
@@ -123,6 +129,7 @@ final class OpenVPNEngine: @unchecked Sendable {
         var bytes = Data(capacity: packets.reduce(0) { $0 + $1.count })
         for packet in packets { bytes.append(packet) }
         let lengths = packets.map { Int32($0.count) }
+        count(bytes.count, 0)
         bytes.withUnsafeBytes { splitter_ovpn_send(core.handle, $0.bindMemory(to: UInt8.self).baseAddress!, lengths, Int32(lengths.count)) }
     }
 

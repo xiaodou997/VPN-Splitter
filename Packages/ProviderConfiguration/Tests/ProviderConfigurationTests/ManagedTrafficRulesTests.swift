@@ -138,11 +138,13 @@ final class ManagedTrafficRulesTests: XCTestCase {
         XCTAssertTrue(answers.knows("six.example.com")); XCTAssertFalse(answers.knows("gone.example.com")); XCTAssertFalse(answers.knows("new.example.com"))
     }
     func testTheReportKeepsOrderAndRefusesNonsense() throws {
-        let report = ManagedRunReport(answered: true, sites: [.looking, .used(8), .unusable, .unanswered, .used(1)])
-        XCTAssertEqual(report.data, Data([1, 0, 8, 254, 255, 1]))
-        XCTAssertEqual(try ManagedRunReport(report.data), report)
-        XCTAssertEqual(try ManagedRunReport(Data([0])), .init()) // What an extension without websites says.
-        for data in [Data(), Data([2]), Data([2, 1])] { XCTAssertThrowsError(try ManagedRunReport(data)) }
+        let report = ManagedRunReport(answered: true, server: 2, traffic: .init(sent: 258, received: 1 << 40), sites: [.looking, .used(8), .unusable, .unanswered, .used(1)])
+        XCTAssertEqual(report.data, Data([1, 3, 0, 0, 0, 0, 0, 0, 1, 2, 0, 0, 1, 0, 0, 0, 0, 0, 0, 8, 254, 255, 1]))
+        for report in [report, .init(), .init(server: 0, traffic: .init(sent: .max, received: .max))] {
+            XCTAssertEqual(try ManagedRunReport(report.data), report)
+        }
+        for data in [Data(), Data([1]), report.data.prefix(17), Data([2]) + report.data.dropFirst()] { XCTAssertThrowsError(try ManagedRunReport(data)) }
+        XCTAssertEqual(try ManagedRunReport((Data([9]) + report.data).dropFirst()), report) // A part of other data has other indices.
         XCTAssertEqual(ManagedSiteState.used(999).byte, 253); XCTAssertEqual(ManagedSiteState.used(0).byte, 1)
     }
 }

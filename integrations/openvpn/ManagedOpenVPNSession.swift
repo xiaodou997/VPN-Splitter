@@ -161,6 +161,8 @@ final class ManagedOpenVPNSession: ManagedTunnelSession {
     private(set) var reason: ManagedRunFailure?
     /// Addresses of the server names in the file, as far as they are known.
     private var names: [String: String] = [:]
+    /// The ones that the running core was given.
+    private var dialed: [String: String] = [:]
     private var run = 0
     /// Counts lost sessions. Settings that were asked for before one do not make it whole again.
     private var losses = 0
@@ -205,7 +207,7 @@ final class ManagedOpenVPNSession: ManagedTunnelSession {
                     self.reason = nil
                     guard let provider = self.provider, self.epoch.current() != nil else { throw ManagedRunFailure.unavailable }
                     // The core calls from its own thread. One queue keeps the order.
-                    let engine = OpenVPNEngine(provider: provider) { [weak self] run, signal in
+                    let engine = OpenVPNEngine(provider: provider, count: { [epoch] in epoch.authorization.count(sent: $0, received: $1) }) { [weak self] run, signal in
                         DispatchQueue.main.async { MainActor.assumeIsolated { self?.receive(run, signal) } }
                     }
                     let backend = OpenVPNPreparedBackend(provider: provider, epoch: self.epoch, engine: engine, event: self.event,
@@ -260,7 +262,7 @@ final class ManagedOpenVPNSession: ManagedTunnelSession {
     // MARK: the core
     private func connect() {
         guard let backend, epoch.current() != nil else { return }
-        run += 1; next = nil
+        run += 1; next = nil; dialed = names
         let file = input.file
         backend.engine.start(run, .init(profile: file.profile.text(addresses: names), username: file.username, password: file.password,
                                         keyPassword: file.keyPassword, allowsCBC: file.profile.allowsCBC))
@@ -272,6 +274,7 @@ final class ManagedOpenVPNSession: ManagedTunnelSession {
             // What the server proposed, for the log: numbers only.
             event("assigned routes=\(value.routes) default=\(value.defaultRoute ? 1 : 0) dns=\(value.dns.count) mtu=\(value.mtu) ipv6=\(value.address6 == nil ? 0 : 1) routes6=\(value.routes6.count)")
             epoch.authorization.recordHandshake()
+            epoch.authorization.recordServer(input.metadata.servers.firstIndex { ($0.isHostname ? dialed[$0.host] : $0.host) == value.server })
             next = (number, value)
             follow()
         case .reconnecting:

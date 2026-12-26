@@ -113,11 +113,22 @@ private func profile(_ servers: String...) -> Data {
         ManagedServerNames.become(["a.invalid": "203.0.113.9", "b.invalid": "203.0.113.10"])
         run = try await running(profile("a.invalid", "gone.invalid", "b.invalid"))
         precondition(count("engineStart 203.0.113.9,203.0.113.10") == 1)
+        // Which server of the file it is, never where. The traffic goes on over a new core.
+        var report: ManagedRunReport { run.authorization!.current }
+        engine.count(900, 0); engine.count(0, 70)
+        precondition(report.server == 0 && report.traffic == .init(sent: 900, received: 70))
         ManagedServerNames.become(["a.invalid": "203.0.113.77"])
         engine.say(.reconnecting); await wait { count("engineStart 203.0.113.77,203.0.113.10") == 1 }
         engine.say(.ended(.credentials), run: 1); engine.assign(run: 1)
         engine.assign(server: "203.0.113.77"); await wait { !run.provider.reasserting }
         precondition(count("engineOpen") == 2 && count("cancel") == 0)
+        engine.count(100, 0)
+        precondition(report.server == 0 && report.traffic == .init(sent: 1000, received: 70))
+        for (server, place) in [("203.0.113.10", 2), ("203.0.113.9", nil)] as [(String, Int?)] { // The old address is not in the file any more.
+            engine.say(.reconnecting); await wait { run.provider.reasserting }
+            engine.assign(server: server); await wait { !run.provider.reasserting }
+            precondition(report.server == place)
+        }
         run.stop(); await finished()
 
         // Websites, with the resolver that the server assigned: it answers for them alone.

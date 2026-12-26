@@ -4,17 +4,37 @@ import Foundation
 /// Explicit intent in the authenticated envelope. Legacy v1 messages are check-only.
 public enum ManagedDeliveryPurpose: String, Sendable { case check, run }
 
-/// What a running connection tells the app: whether the server has answered, and how each
-/// website of the list is doing. One byte each, in the order of the list.
-public struct ManagedRunReport: Equatable, Sendable {
-    public var answered = false
-    public var sites: [ManagedSiteState] = []
-    public init(answered: Bool = false, sites: [ManagedSiteState] = []) { self.answered = answered; self.sites = sites }
+/// Bytes of the packets that programs exchanged through the tunnel since the start.
+public struct ManagedTraffic: Equatable, Sendable {
+    public var sent: UInt64 = 0
+    public var received: UInt64 = 0
+    public init(sent: UInt64 = 0, received: UInt64 = 0) { self.sent = sent; self.received = received }
+}
 
-    var data: Data { Data([answered ? 1 : 0] + sites.map(\.byte)) }
+/// What a running connection tells the app, without any name or address (ADR-MG-INFO-01):
+/// whether the server has answered, its place in the list of the file where the run knows it,
+/// the traffic, and one byte for each website in the order of the list. The app and its
+/// extension always come from the same build, so there is one form of it.
+public struct ManagedRunReport: Equatable, Sendable {
+    public var answered: Bool
+    public var server: Int?
+    public var traffic: ManagedTraffic
+    public var sites: [ManagedSiteState]
+    public init(answered: Bool = false, server: Int? = nil, traffic: ManagedTraffic = .init(), sites: [ManagedSiteState] = []) {
+        self.answered = answered; self.server = server; self.traffic = traffic; self.sites = sites
+    }
+
+    private static let head = 18
+    var data: Data {
+        func bytes(_ value: UInt64) -> [UInt8] { withUnsafeBytes(of: value.bigEndian, Array.init) }
+        return Data([answered ? 1 : 0, server.map { UInt8(clamping: $0 + 1) } ?? 0] + bytes(traffic.sent) + bytes(traffic.received) + sites.map(\.byte))
+    }
     init(_ data: Data) throws {
-        guard let first = data.first, first <= 1 else { throw ManagedTransferError.invalidMessage }
-        self.init(answered: first == 1, sites: data.dropFirst().map(ManagedSiteState.init))
+        let bytes = [UInt8](data)
+        guard bytes.count >= Self.head, bytes[0] <= 1 else { throw ManagedTransferError.invalidMessage }
+        func number(_ start: Int) -> UInt64 { bytes[start..<start + 8].reduce(0) { $0 << 8 | UInt64($1) } }
+        self.init(answered: bytes[0] == 1, server: bytes[1] == 0 ? nil : Int(bytes[1]) - 1,
+                  traffic: .init(sent: number(2), received: number(10)), sites: bytes.dropFirst(Self.head).map(ManagedSiteState.init))
     }
 }
 
@@ -30,6 +50,15 @@ public final class ManagedRunAuthorization: @unchecked Sendable,
     public func recordHandshake() {
         lock.lock(); defer { lock.unlock() }
         if valid { report.answered = true }
+    }
+    public func recordServer(_ place: Int?) {
+        lock.lock(); defer { lock.unlock() }
+        if valid { report.server = place }
+    }
+    /// Called for every batch of packets, from the queues that carry them.
+    public func count(sent: Int, received: Int) {
+        lock.lock(); defer { lock.unlock() }
+        report.traffic.sent &+= UInt64(sent); report.traffic.received &+= UInt64(received)
     }
     public func recordSites(_ sites: [ManagedSiteState]) {
         lock.lock(); defer { lock.unlock() }

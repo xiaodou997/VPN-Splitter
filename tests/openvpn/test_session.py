@@ -86,6 +86,10 @@ class Session(unittest.TestCase):
                 # No IPv6 on this server: refused on the spot, and nothing of it leaves the Mac.
                 driver.say("six 4")
                 self.assertEqual(driver.until("RECEIVED"), "RECEIVED 4 refused=4 same=0")
+                # ADR-MG-INFO-01: whole packets that passed, and the place of the server in the file.
+                passed = 3 * 84 + 60 * 1300 + (5 * 200 if server["transport"] == "udp" else 0)
+                driver.say("traffic")
+                self.assertEqual(driver.until("TRAFFIC"), f"TRAFFIC server=0 sent={passed} received={passed}")
                 driver.say("stop")
                 self.assertEqual(driver.until("FINISHED"), "FINISHED clear=1 cancel=0")
         push = loopback.REPLY + ",ifconfig-ipv6 fd00:8::2/64 fd00:8::1,route-ipv6 2001:db8::/32"
