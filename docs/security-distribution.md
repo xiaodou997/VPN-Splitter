@@ -113,6 +113,8 @@ WireGuardKit 为优先候选；逐文件及依赖核查，不能因为 WireGuard
 
 已选 MPL-2.0 并固定版本，见 [ADR-OV-INT-01](adr/ADR-OV-INT-01-openvpn-in-the-product.md) 和 [`build-lock.json`](../third-party/openvpn/build-lock.json)。应用内的许可通知和 MPL 源码取得方式见 [ADR-DIST-LIC-01](adr/ADR-DIST-LIC-01-licenses-in-the-app.md)；升级第三方组件时要重新核对那里的清单。以下是原来的审查要求。
 
+DB-IP 的 IP to Country Lite 是数据，不是代码：2026 年 12 月版，CC BY 4.0，转换后的表随扩展打包，版本、校验值和下载地址登记在 [`third-party/dbip/build-lock.json`](../third-party/dbip/build-lock.json)，用法和署名位置见 [ADR-RULE-GEO-01](adr/ADR-RULE-GEO-01-regions.md)。构建和制作安装包时核对扩展里的表和登记的一致；应用不联网更新它，也不向任何人发送要查的地址。
+
 OpenVPN 3 当前 LICENSE.md 提供 AGPL-3.0 或 MPL-2.0 选择。计划优先审查 MPL-2.0 路径，记录覆盖文件、修改、源码提供方式和通知，并核查静态链接/桥接及其所有传递依赖。不能简单标成“项目 MIT，所以整个包 MIT”。[上游许可证](https://github.com/OpenVPN/openvpn3/blob/master/LICENSE.md)；[Mozilla 官方 FAQ](https://www.mozilla.org/en-US/MPL/2.0/FAQ/)。
 
 GPL/AGPL 或其他许可项目可研究设计；复制代码、测试、资源或把依赖并入发行物之前须记录准确许可及兼容结论。参考项目并不自动成为依赖。此处为发行审核流程，不替代正式许可文本或有需要时的法律审查。

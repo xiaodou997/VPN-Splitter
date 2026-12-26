@@ -1,0 +1,12 @@
+IP Geolocation by DB-IP
+https://db-ip.com
+
+This app uses the database "IP to Country Lite" of DB-IP to find out which country or region an IP
+address belongs to. The database is licensed under the Creative Commons Attribution 4.0
+International License (CC BY 4.0). The full text of the license is at:
+
+    https://creativecommons.org/licenses/by/4.0/legalcode
+
+Changes: only the first address and the two-letter code of each range were kept, neighbouring ranges
+with the same code were joined, and IPv6 ranges were rounded to /64. DB-IP does not endorse this app
+or these changes. The data comes without any warranty, as section 5 of the license explains.

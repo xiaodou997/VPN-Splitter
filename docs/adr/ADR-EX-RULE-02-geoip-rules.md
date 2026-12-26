@@ -1,6 +1,6 @@
 # ADR-EX-RULE-02：GEOIP 归属地规则（一键归属分流）
 
-日期：2026-10-18。状态：Proposed（用户已确认全量范围；实现、编译与真机验收均未执行，本文件不宣称任何可用能力）。关联：[ADR-EX-RULE-01](ADR-EX-RULE-01-user-friendly-rules.md)（规则类型与双执行层）、[ADR-EX-INT-10](ADR-EX-INT-10-route-domain-resolution.md)（预检展开与 sustained diff 先例）、ADR-EX-FLOW-02/03（Flow relay 数据面）、[security-distribution](../security-distribution.md) §9（第三方数据登记）。
+日期：2026-10-18。状态：Superseded，由 [ADR-RULE-GEO-01](ADR-RULE-GEO-01-regions.md)（2026-12-27）取代。下面是当时的方案，没有实现，只作历史记录。关联：[ADR-EX-RULE-01](ADR-EX-RULE-01-user-friendly-rules.md)（规则类型与双执行层）、[ADR-EX-INT-10](ADR-EX-INT-10-route-domain-resolution.md)（预检展开与 sustained diff 先例）、ADR-EX-FLOW-02/03（Flow relay 数据面）、[security-distribution](../security-distribution.md) §9（第三方数据登记）。
 
 ## 背景
 

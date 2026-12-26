@@ -1,0 +1,26 @@
+{
+  "schema": "vpn-splitter-regions-v1",
+  "name": "IP to Country Lite",
+  "owner": "DB-IP",
+  "month": "2026-12",
+  "license": "CC-BY-4.0",
+  "license_url": "https://creativecommons.org/licenses/by/4.0/",
+  "attribution": "IP Geolocation by DB-IP",
+  "attribution_url": "https://db-ip.com",
+  "page": "https://db-ip.com/db/download/ip-to-country-lite",
+  "url": "https://download.db-ip.com/free/dbip-country-lite-2026-12.csv.gz",
+  "download": {
+    "bytes": 4507360,
+    "sha256": "903c1c7f052b5a42683c5b81190b4017a1f6356de6950fe7ef6218960684792d"
+  },
+  "csv": {
+    "bytes": 31081833,
+    "sha1": "54e57bdfda449e0be2dc91c3331e1a6aa6f5d7ac",
+    "sha256": "e6737dffa9fa0b5586ae25ccfebfd8fcc3d81bcc85e842735d414495a1c50fa0"
+  },
+  "table": {
+    "file": "regions.bin",
+    "bytes": 4933377,
+    "sha256": "bf7707e530e9c8b92e5dacecda4291f29978ec51772ee0d8e2c3e9549e07b1fe"
+  }
+}
