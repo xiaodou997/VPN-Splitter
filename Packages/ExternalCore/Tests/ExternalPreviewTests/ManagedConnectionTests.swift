@@ -280,6 +280,29 @@ final class ManagedConnectionTests: XCTestCase {
         XCTAssertEqual(port.saves, 3)
     }
 
+    func testAnImportSaysWhatOfIPv6IsNotUsed() async throws {
+        _ = try await prepare(); defer { clean() }
+        func notes(_ size: String, _ last: String = "") throws -> [String] {
+            func key(_ byte: UInt8) -> String { Data(repeating: byte, count: 32).base64EncodedString() }
+            let file = root.appendingPathComponent("six.conf")
+            try Data("""
+            [Interface]
+            PrivateKey = \(key(1))
+            Address = 10.250.0.2/32, fd00::2/128
+            \(size)
+            [Peer]
+            PublicKey = \(key(2))
+            Endpoint = 198.51.100.9:51820
+            AllowedIPs = 0.0.0.0/0, ::/0
+            \(last.isEmpty ? "" : "[Peer]\nPublicKey = \(key(3))\nEndpoint = 198.51.100.10:51820\nAllowedIPs = \(last)")
+            """.utf8).write(to: file)
+            return try ConnectionImport.read(file).notes
+        }
+        XCTAssertEqual(try notes(""), []); XCTAssertEqual(try notes("MTU = 1280"), [])
+        XCTAssertTrue(try notes("MTU = 1200").first?.contains("IPv6 不能走 VPN") == true)
+        XCTAssertEqual(try notes("", "fd00:9::/64"), ["已跳过只提供 IPv6 地址的服务器。"])
+    }
+
     /// An OpenVPN file with an account, from the import to a refused and a corrected password.
     func testAnOpenVPNConnectionKeepsItsAccountInTheOwnFolderAndAsksAgain() async throws {
         let link = try await prepare(); defer { clean() }

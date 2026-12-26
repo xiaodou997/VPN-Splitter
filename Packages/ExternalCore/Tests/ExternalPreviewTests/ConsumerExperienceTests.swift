@@ -76,8 +76,8 @@ final class ConsumerExperienceTests: XCTestCase {
         let withDNS = try WireGuardImport.parse(Data(config.replacingOccurrences(
             of: "[Peer]", with: "DNS = 192.0.2.55\n[Peer]").utf8))
         try ManagedWireGuardInput.validateDraftScope(withDNS)
-        XCTAssertTrue(try ManagedIPv4Part(withDNS).ignoresDNS)
-        XCTAssertFalse(try ManagedIPv4Part(valid).ignoresDNS)
+        XCTAssertTrue(try ManagedConfigurationPart(withDNS).ignoresDNS)
+        XCTAssertFalse(try ManagedConfigurationPart(valid).ignoresDNS)
     }
 
     @MainActor

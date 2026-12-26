@@ -42,8 +42,8 @@ extension SplitRuleMode {
         switch self {
         case .external: ""
         case .wireGuard: "只有选中的网站和 IP 走 VPN，对所有应用生效，其他流量直接连接。网站的地址每分钟更新一次，同一 IP 上的其他网站也会走 VPN。VPN 提供 DNS 时，只用它来查清单里的网站。"
-        case .wireGuardBypass: "除选中的网站和 IP 外，其他 IPv4 流量都走 VPN，对所有应用生效。本地网络保持直连。网站的地址每分钟更新一次，同一 IP 上的其他网站也会直接连接。VPN 提供 DNS 时，域名解析也走 VPN。"
-        case .wireGuardApplications: "只有选中的应用走 VPN，包括它自带的组件和它启动的工具。这些应用访问任何 IPv4 地址都走 VPN，其他应用直接连接。断开后，选中的应用恢复直接连接。"
+        case .wireGuardBypass: "除选中的网站和 IP 外，其他流量都走 VPN，对所有应用生效。本地网络保持直连。网站的地址每分钟更新一次，同一 IP 上的其他网站也会直接连接。VPN 提供 DNS 时，域名解析也走 VPN。"
+        case .wireGuardApplications: "只有选中的应用走 VPN，包括它自带的组件和它启动的工具。这些应用访问任何地址都走 VPN，其他应用直接连接。断开后，选中的应用恢复直接连接。"
         }
     }
     /// The programs are the list itself.

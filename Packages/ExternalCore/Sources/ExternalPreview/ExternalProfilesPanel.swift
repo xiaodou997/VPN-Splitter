@@ -81,7 +81,7 @@ struct ExternalProfilesPanel: View {
                     if appTrial {
                         Text("开启后，打开的应用、网站和 IP \(Text("不走 VPN").foregroundStyle(SplitStyle.tint).bold())，其他流量继续走原 VPN。")
                     } else if bypass {
-                        Text("连接后，选中的网站和 IP \(Text("直接连接").foregroundStyle(SplitStyle.tint).bold())，其他 IPv4 流量都走 VPN。")
+                        Text("连接后，选中的网站和 IP \(Text("直接连接").foregroundStyle(SplitStyle.tint).bold())，其他流量都走 VPN。")
                     } else if byApplication {
                         Text("连接后，选中的应用 \(Text("走 VPN").foregroundStyle(SplitStyle.tint).bold())，其他应用直接连接。")
                     } else if managed {

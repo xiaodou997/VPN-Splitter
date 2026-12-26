@@ -68,8 +68,10 @@ struct ConnectionImport: Identifiable, Sendable {
     var notes: [String] {
         switch content {
         case .wireGuard(let metadata, _):
-            guard let part = try? ManagedIPv4Part(metadata) else { return [] }
-            return (part.ignoresDNS ? ["只让选中的网站和 IP 走 VPN 时，文件里的 DNS 只用来查这些网站的地址。"] : []) + (part.ignoresIPv6 ? ["IPv6 地址不走 VPN。"] : [])
+            guard let part = try? ManagedConfigurationPart(metadata) else { return [] }
+            return (part.ignoresDNS ? ["只让选中的网站和 IP 走 VPN 时，文件里的 DNS 只用来查这些网站的地址。"] : []) +
+                (part.ignoresIPv6 ? ["文件里的 MTU 小于 1280，IPv6 不能走 VPN。网站支持 IPv6 时，可能会直接连接。"] : []) +
+                (part.ignoresPeers ? ["已跳过只提供 IPv6 地址的服务器。"] : [])
         case .openVPN(_, _, let document):
             return document.notes.map {
                 switch $0 {

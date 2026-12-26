@@ -128,7 +128,8 @@ struct SplitScope: View {
             } else {
                 Text("网站按解析到的 IPv4 地址直接连接。共用这些 IP 的网站也可能直连。域名后缀只处理填写的域名本身，不自动包含子域名。")
             }
-            Text((mode.managed ? "" : "原有的域名解析（DNS）设置不变。") + "只处理 IPv4 连接，IPv6 不受影响。VPN 意外断开时，VPN Splitter 不会拦住流量，它们可能直接连接。")
+            Text((mode.managed ? "IPv6 也按清单处理。VPN 不支持 IPv6 时，该走 VPN 的 IPv6 连接会立刻断开，程序会改用 IPv4。" :
+                "原有的域名解析（DNS）设置不变。只处理 IPv4 连接，IPv6 不受影响。") + "VPN 意外断开时，VPN Splitter 不会拦住流量，它们可能直接连接。")
             SplitNotice(text: mode.managed && !mode.listsApplications ? "想确认是否生效，可以把一个显示公网 IP 的网站加到清单里，再打开另一个不在清单里的，对比两边的地址。" :
                 "想确认是否生效，可以分别在走 VPN 和不走 VPN 的应用里打开显示公网 IP 的网站，对比两边的地址。")
             HStack { Spacer(); Button("知道了") { dismiss() }.keyboardShortcut(.cancelAction) }

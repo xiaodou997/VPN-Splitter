@@ -495,7 +495,7 @@ struct SplitHelp: View {
             let password = ("提示账号或密码不对", "在「使用的 VPN」菜单里选「账号和密码…」，重新输入一次。仍然不对时，请向提供方确认。")
             return (account ? [password] : []) + [("连接后，走 VPN 的打不开", "看一下上方是不是「服务器没有回应」。如果是，请向提供方确认配置仍然有效，或换一个网络再试。"),
                     (mode == .wireGuardBypass ? "选中的还在走 VPN" : "选中的没有走 VPN", mode.listsApplications ? "完全退出这个应用再打开。已经建立的连接不会改变。" :
-                        "重新加载网页。子域名（如 www）要单独添加。只处理 IPv4 连接。浏览器用自己的加密 DNS 时，可能连到清单以外的地址。")] +
+                        "重新加载网页。子域名（如 www）要单独添加。浏览器用自己的加密 DNS 时，可能连到清单以外的地址。")] +
                 (mode.listsApplications ? [] : [("网站下面写着「查不到地址」", "先看网址有没有写错。VPN 提供 DNS 时由它来查，它可能不认识这个网站。去掉这个网站就能照常打开，或请提供方确认。"),
                     ("其他网站也受影响", "它们和清单里的网站用着同一个 IP。需要分开时，改用「\(SplitRuleMode.wireGuardApplications.choice)」。")]) + [off]
         }
