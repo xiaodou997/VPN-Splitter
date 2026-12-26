@@ -7,7 +7,9 @@
 1. 在原来的 VPN 应用里保持连接，或者把 .ovpn / .conf 文件拖进 VPN Splitter，由它来连接（需要编入这项功能的版本，尚未真机验证，见 [OpenVPN](docs/evidence/ov-int-01-openvpn-product.md)、[WireGuard](docs/evidence/wg-int-12-wireguard-product.md)）。用原来的应用时，在 VPN Splitter 里添加不走 VPN 的应用、网站或 IP，都在同一份清单里。由 VPN Splitter 连接时，可以选择只让选中的应用走 VPN、只让选中的网站和 IP 走 VPN，或者除选中的以外都走 VPN。
 2. 打开上方的开关。首次按系统提示允许，允许后自动继续。网站和 IP 对所有应用生效，只处理填写的域名本身，同一 IP 上的其他网站也会一起受影响。
 3. 开着时遇到睡眠、换网络或原 VPN 重连，会自动重新核对并继续，不用再点。也可以直接改清单。
-4. 需要 VPN 才能打开的网站可能无法直接连接。遇到问题先关掉开关，再看「打不开怎么办？」。系统权限在「设置 → 权限」，组件、诊断和检查残留在「设置 → 高级」。
+4. 需要 VPN 才能打开的网站可能无法直接连接。遇到问题先关掉开关，再看「打不开怎么办？」。想知道某个网站现在走 VPN 还是直接连接，点首页下方的「查网站走哪条路」。系统权限在「设置 → 权限」，组件、诊断和检查残留在「设置 → 高级」。
+
+**卸载：** 先在「设置 → 高级 → 卸载」里点「卸载…」，再把「应用程序」里的 VPN Splitter 拖到废纸篓。只拖到废纸篓，可能会留下 VPN 配置和后台服务。清单和连接默认保留，重新安装后可以接着用；不需要时打开“同时删除清单、连接和密码”。macOS 会要求输入密码，有时要重启后才移除完。原来的 VPN 应用不受影响。这项功能尚未真机验证，见 [ADR-DIST-UNINST-01](docs/adr/ADR-DIST-UNINST-01-uninstall.md)。
 
 [安装、权限和已知限制](docs/evidence/ex-flow-11-single-product.md) · [Chrome 公网对照结果](docs/evidence/ex-flow-10-direct-path.md) · [开发入口](docs/external-development.md)
 

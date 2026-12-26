@@ -2,6 +2,8 @@
 
 ## 当前交付与下一步
 
+2026-12-26 · S4/S5-04 [DIST-UNINST-01 完整卸载、DIAG-SITE-01 查网站走哪条路](evidence/dist-uninst-01-diag-site-01.md)，决策见 [ADR-DIST-UNINST-01](adr/ADR-DIST-UNINST-01-uninstall.md) 和 [ADR-DIAG-SITE-01](adr/ADR-DIAG-SITE-01-which-way-a-site-goes.md)。“设置 → 高级”里可以一次移除 VPN 配置、网络扩展和后台服务，清单和连接默认保留。首页可以查一个网站现在走 VPN 还是直接连接，和清单不一致时直接说明。离线测试和苹果 SDK 编译通过，没有在真实系统上卸载过，测试项已加进 [VPN 配置文件测试单](mac-test-vpn-file.md)和[网站与 IP 测试单](mac-test-sites.md)。
+
 2026-12-26 · S2/S3/S5 [MG-INFO-01 连接信息、DIST-LIC-01 开源许可](evidence/mg-info-01-dist-lic-01.md)，决策见 [ADR-MG-INFO-01](adr/ADR-MG-INFO-01-connection-info.md) 和 [ADR-DIST-LIC-01](adr/ADR-DIST-LIC-01-licenses-in-the-app.md)。用 .conf 或 .ovpn 连上后，首页显示服务器、时长和流量。设置里能看到编进应用的开源组件、许可全文和 OpenVPN 源码的地址。离线测试和苹果 SDK 编译通过，真机未执行，测试项已加进 [VPN 配置文件测试单](mac-test-vpn-file.md)。
 
 2026-12-26 · S2/S3 [MG-IP6-01 用配置文件连接时处理 IPv6](evidence/mg-ip6-01-ipv6-in-a-connection.md)，决策见 [ADR-MG-IP6-01](adr/ADR-MG-IP6-01-ipv6-in-a-connection.md)。该走 VPN 的 IPv6 都进隧道，不再直接出去。VPN 支持 IPv6 就用，不支持就当场拒绝，程序改用 IPv4。WireGuard 和 OpenVPN、三种走法都一样。离线测试和苹果 SDK 编译通过，真机未执行，测试项已加进 [VPN 配置文件测试单](mac-test-vpn-file.md)。
