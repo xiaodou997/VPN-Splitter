@@ -12,14 +12,14 @@ private final class Run {
     let session: ManagedPacketFlowSession
     var result: Result<Void, ProviderSessionFailure>?
 
-    init(server: String = "203.0.113.9:51820", rules: String = "10.77.0.0/24", scope: ManagedTrafficScope = .listed, dns: String = "1.1.1.1",
+    init(server: String = "203.0.113.9:51820", rules: String = "10.77.0.0/24", scope: ManagedTrafficScope = .listed, dns: String = "1.1.1.1", address: String = "10.77.0.2/24",
          separates: NETunnelProviderRoutingMethod = .destinationIP) throws {
         provider.routingMethod = separates
         let key = Data(repeating: 9, count: 32).base64EncodedString()
         let text = """
         [Interface]
         PrivateKey = \(key)
-        Address = 10.77.0.2/24
+        Address = \(address)
         DNS = \(dns)
         [Peer]
         PublicKey = \(key)
@@ -56,6 +56,8 @@ private func count(_ prefix: String) -> Int { Trace.shared.read().filter { $0.ha
 private func index(_ prefix: String) -> Int { Trace.shared.read().firstIndex { $0.hasPrefix(prefix) }! }
 
 private func applied() -> String { String(Trace.shared.read().last { $0.hasPrefix("apply") }!.dropFirst(6)) }
+
+private func applied6() -> String { String(Trace.shared.read().last { $0.hasPrefix("six ") }!.dropFirst(4)) }
 
 @main struct NativeRuntimeHarness {
     @MainActor static func main() async throws {
@@ -178,6 +180,44 @@ private func applied() -> String { String(Trace.shared.read().last { $0.hasPrefi
         run = try Run(rules: "a.invalid\ndns.invalid", scope: .unlisted); await run.connected()
         await wait { sites(run) == [.used(1), .unusable] }
         precondition(applied() == "0.0.0.0 - 192.168.1.0,198.51.100.20,203.0.113.9 dns 1.1.1.1", applied())
+        run.stop(); await finished()
+
+        // IPv6 follows the list. The file has no address for it: a private one takes it into the
+        // tunnel, the engine refuses it, and only IPv4 makes a website work.
+        let ip6 = { (last: UInt8) -> Data in
+            Data([0x60, 0, 0, 0, 0, 8, 17, 64, 0xFD] + [UInt8](repeating: 0, count: 14) + [1, 0x20, 1, 0x0D, 0xB8] + [UInt8](repeating: 0, count: 11) + [last] + [0, 1, 0, 2, 0, 8, 0, 0])
+        }
+        ManagedSiteLookup.become(vpn: ["a.invalid": ["198.51.100.20", "2001:db8::1"], "six.invalid": ["2001:db8::2"]])
+        run = try Run(rules: "a.invalid\nsix.invalid"); await run.connected()
+        precondition(Trace.shared.read().first { $0.hasPrefix("six ") } == "six none" && count("ranges 0.0.0.0/0") == 1)
+        await wait { sites(run) == [.used(1), .unusable] }
+        precondition(applied6() == "fd5b:7c1e:9a42::1 2001:db8::1/128,2001:db8::2/128 - ", applied6())
+        precondition(SplitterPacketFlowBackend.refuses!(ip6(1)))
+        // Another address of a website changes the system's routes alone.
+        ManagedSiteLookup.become(vpn: ["a.invalid": ["198.51.100.20", "2001:db8::9"], "six.invalid": ["2001:db8::2"]])
+        let before = count("apply"); await wait { applied6().contains("2001:db8::9/128") }
+        precondition(count("apply") == before + 1 && count("engineRefresh") == 0 && count("reasserting") == 0)
+        run.stop(); await finished()
+        // With an address the peers carry it, and the website that has nothing else works too.
+        ManagedSiteLookup.become(vpn: ["a.invalid": ["198.51.100.20", "2001:db8::1"], "six.invalid": ["2001:db8::2"]])
+        run = try Run(rules: "a.invalid\nsix.invalid", address: "10.77.0.2/24, fd00::2/64"); await run.connected()
+        await wait { sites(run) == [.used(2), .used(1)] }
+        precondition(applied6() == "fd00::2 2001:db8::1/128,2001:db8::2/128 - " && count("ranges 0.0.0.0/0,::/0") == 1, "\(Trace.shared.read())")
+        precondition(!SplitterPacketFlowBackend.refuses!(ip6(1)))
+        run.stop(); await finished()
+        // Everything but the websites, and selected applications.
+        run = try { ManagedSiteLookup.become(vpn: ["a.invalid": ["198.51.100.20", "2001:db8::1"]]); return try Run(rules: "a.invalid", scope: .unlisted) }(); await run.connected()
+        precondition(Trace.shared.read().first { $0.hasPrefix("six ") } == "six fd5b:7c1e:9a42::1 ::/0 - ") // From the first moment on.
+        await wait { sites(run) == [.used(2)] }
+        precondition(applied6() == "fd5b:7c1e:9a42::1 ::/0 - 2001:db8::1/128", applied6())
+        // A network with a smaller size has no IPv6 in any tunnel, and the next one has it again.
+        ManagedUnderlayMonitor.latest!.become(.success(.init(mtu: 1300))); await wait { count("network_followed") == 1 }
+        precondition(applied6() == "none" && count("cancel") == 0)
+        ManagedUnderlayMonitor.latest!.become(.success(.init())); await wait { count("network_followed") == 2 }
+        precondition(applied6() == "fd5b:7c1e:9a42::1 ::/0 - 2001:db8::1/128", applied6())
+        run.stop(); await finished()
+        run = try Run(rules: "", scope: .applications, separates: .sourceApplication); await run.connected()
+        precondition(applied6() == "fd5b:7c1e:9a42::1 ::/0 - ", applied6())
         run.stop(); await finished()
 
         // Reasons found before anything is changed.

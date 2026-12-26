@@ -9,7 +9,7 @@ import ProviderConfiguration
 /// address is decided by the plan that uses the answers.
 @MainActor
 final class ManagedSites {
-    private(set) var answers = NameAnswers()
+    private(set) var answers = ManagedSiteAnswers()
     private let names: [String]
     private weak var provider: NEPacketTunnelProvider?
     private let changed: () -> Void
@@ -43,22 +43,22 @@ final class ManagedSites {
     }
 
     /// Every name once. A slow one does not hold back the others for longer than two seconds,
-    /// and the system settings change at most twice. True when all have an address.
+    /// and the system settings change at most twice. True when nothing about any of them is open.
     private func round(_ resolvers: [PolicyCore.IPv4Address]) async -> Bool {
         guard let provider else { return false }
         let lookup = ManagedSiteLookup(provider, resolvers), names = names
-        return await withTaskGroup(of: (String, Set<PolicyCore.IPv4Address>)?.self) { group in
+        return await withTaskGroup(of: (String, ManagedSiteLookup.Answer)?.self) { group in
             group.addTask { try? await Task.sleep(for: .seconds(2)); return nil }
             var waiting = names.makeIterator(), open = names.count, complete = true
             for name in (0..<8).compactMap({ _ in waiting.next() }) { group.addTask { (name, await lookup.addresses(name)) } }
             for await result in group {
                 guard !Task.isCancelled else { break }
                 if let (name, found) = result {
-                    answers.record(name, found, at: ProcessInfo.processInfo.systemUptime)
-                    if found.isEmpty { complete = false }
+                    answers.record(name, found.addresses, at: ProcessInfo.processInfo.systemUptime)
+                    if !found.complete { complete = false }
                     open -= 1
                     if let next = waiting.next() { group.addTask { (next, await lookup.addresses(next)) } }
-                } else if names.contains(where: { answers.addresses($0)?.isEmpty == false }) { tell() }
+                } else if names.contains(where: answers.knows) { tell() }
                 if open == 0 { break }
             }
             group.cancelAll()

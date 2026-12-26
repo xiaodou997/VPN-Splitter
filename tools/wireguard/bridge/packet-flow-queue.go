@@ -8,15 +8,21 @@ import (
 	"sync"
 )
 
-// Each direction retains at most 32 MTU-sized IPv4 packets. A blocked producer
+// Each direction retains at most 32 MTU-sized IP packets. A blocked producer
 // owns at most one additional caller buffer; no per-packet goroutines are created.
 // Close discards queued plaintext and wakes all waiters. This is not zeroization.
 const packetFlowQueueCapacity = 32
 
 var errPacketFlowInput = errors.New("invalid packet flow input")
 
-func validPacketFlowIPv4(packet []byte, mtu int) bool {
-	if len(packet) < 20 || len(packet) > mtu || packet[0]>>4 != 4 {
+func validPacketFlowIP(packet []byte, mtu int) bool {
+	if len(packet) < 20 || len(packet) > mtu {
+		return false
+	}
+	if packet[0]>>4 == 6 {
+		return len(packet) >= 40 && int(binary.BigEndian.Uint16(packet[4:6])) == len(packet)-40
+	}
+	if packet[0]>>4 != 4 {
 		return false
 	}
 	header := int(packet[0]&15) * 4
@@ -45,7 +51,7 @@ func newPacketFlowQueue(mtu int) (*packetFlowQueue, error) {
 // put copies before returning, never retains a C/Swift-owned pointer. Backpressure
 // is bounded in memory, not in time: callers must close to cancel blocked I/O.
 func (q *packetFlowQueue) put(packet []byte) error {
-	if !validPacketFlowIPv4(packet, q.mtu) {
+	if !validPacketFlowIP(packet, q.mtu) {
 		return errPacketFlowInput
 	}
 	q.mu.Lock()

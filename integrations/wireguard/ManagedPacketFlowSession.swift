@@ -15,10 +15,11 @@ private final class FlowEngineWorker: @unchecked Sendable {
     private weak var provider: NEPacketTunnelProvider?
     private var backend: SplitterPacketFlowBackend?
     let mtu: Int
+    private let gate: ManagedIPv6Gate
     private let epoch: FlowEpoch
     private let failure: @Sendable () -> Void
-    init(provider: NEPacketTunnelProvider, mtu: Int, epoch: FlowEpoch, failure: @escaping @Sendable () -> Void) {
-        self.provider = provider; self.mtu = mtu; self.epoch = epoch; self.failure = failure
+    init(provider: NEPacketTunnelProvider, plan: FlowPlan, epoch: FlowEpoch, failure: @escaping @Sendable () -> Void) {
+        self.provider = provider; mtu = plan.mtu; gate = plan.gate; self.epoch = epoch; self.failure = failure
     }
     /// The box moves a configuration nobody else keeps to this queue.
     struct Configuration: @unchecked Sendable { let value: TunnelConfiguration }
@@ -28,7 +29,7 @@ private final class FlowEngineWorker: @unchecked Sendable {
             guard let provider, epoch.current() != nil else { reply(.failure(.staleIdentity)); return }
             do {
                 backend = try SplitterPacketFlowBackend.start(provider: provider, configuration: configuration.value,
-                    mtu: mtu, isCurrent: { [epoch] in epoch.current() != nil }, failure: { [failure] _ in failure() })
+                    mtu: mtu, isCurrent: { [epoch] in epoch.current() != nil }, refuse: { [gate] in gate.refusal($0) }, failure: { [failure] _ in failure() })
                 reply(.success(()))
                 watchHandshake(0)
             } catch { reply(.failure(.backendStart)) }
@@ -63,14 +64,16 @@ private struct FlowPlan {
     let draft: ManagedSettingsDraft
     let resolvers: [PolicyCore.IPv4Address]
     let sites: [ManagedSiteState]
+    let gate: ManagedIPv6Gate
     let mtu: Int
 
-    init(_ native: ManagedWireGuardNativeInput, input: CheckedManagedWireGuardInput, answers: NameAnswers, servers: [String?], network: ManagedUnderlaySnapshot,
+    init(_ native: ManagedWireGuardNativeInput, input: CheckedManagedWireGuardInput, answers: ManagedSiteAnswers, servers: [String?], network: ManagedUnderlaySnapshot,
          limit: Int?, context: PlanContext) throws {
         guard zip(native.serverNames, servers).allSatisfy({ $0 == nil || $1 != nil }) else { throw ManagedRunFailure.serverName }
         self.network = network; self.servers = servers
         // The engine's buffers keep the size of the first network.
         mtu = min(try network.resolvedMTU(input.metadata.mtu), limit ?? .max)
+        gate = ManagedIPv6Gate(mtu < minimumIPv6MTU ? [] : input.part.ranges6)
         let value: TunnelConfiguration
         do { value = try native.makeConfiguration(servers: servers) } catch { throw ManagedRunFailure.configuration }
         value.interface.mtu = UInt16(clamping: mtu)
@@ -86,14 +89,16 @@ private struct FlowPlan {
                 direct.append(.init(id: "server-\(index)", role: .vpnEndpoint, cidr: try IPv4CIDR("\(address)/32")))
             }
             let rules = native.rules, outside = direct.map(\.cidr)
-            let ranges = try value.peers.flatMap(\.allowedIPs).map { try IPv4CIDR($0.stringRepresentation) }
+            let accepted = value.peers.map { $0.allowedIPs.map(\.stringRepresentation).filter { !$0.contains(":") } }
+            let ranges = try accepted.joined().map { try IPv4CIDR($0) }
             resolvers = rules.resolvers(input.part.dnsServers, direct: outside, ranges: ranges)
-            let (policy, sites) = rules.resolved(answers, direct: outside, resolvers: resolvers, ranges: ranges)
+            let (policy, sites6, sites) = rules.resolved(answers, direct: outside, resolvers: resolvers, ranges: ranges, ranges6: gate.ranges)
             self.sites = sites
             guard policy.defaultAction == .vpn || !policy.rules.isEmpty || !resolvers.isEmpty else { throw ManagedRunFailure.siteName }
             let source = WireGuardPlanSource(addresses: value.interface.addresses.map(\.stringRepresentation),
                 dnsServers: resolvers.map(\.description), searchDomains: [], mtu: mtu,
-                peers: value.peers.map { .init(endpoint: $0.endpoint?.stringRepresentation, allowedIPs: $0.allowedIPs.map(\.stringRepresentation)) })
+                peers: zip(value.peers, accepted).map { .init(endpoint: $0.endpoint?.stringRepresentation, allowedIPs: $1) },
+                ipv6: TunnelIPv6(defaultAction: policy.defaultAction, sites: sites6, assigned: input.part.addresses6, mtu: mtu))
             draft = try PreparedWireGuardPlan.prepare(source: source, policy: ManagedWireGuardInput.keepingDirect(policy, direct),
                 context: context, underlay: underlay, dnsSelection: resolvers.isEmpty ? .keepSystemExplicitly :
                     policy.defaultAction == .vpn ? .useConfigurationAsDefault : .useConfigurationFor(rules.sites)).settings
@@ -103,7 +108,7 @@ private struct FlowPlan {
     }
     func needsSettings(after old: FlowPlan) -> Bool {
         mtu != old.mtu || draft.includedRoutes != old.draft.includedRoutes || draft.excludedRoutes != old.draft.excludedRoutes ||
-            draft.input.dns != old.draft.input.dns || draft.input.endpoints.first != old.draft.input.endpoints.first
+            draft.input.dns != old.draft.input.dns || draft.input.ipv6 != old.draft.input.ipv6 || draft.input.endpoints.first != old.draft.input.endpoints.first
     }
 }
 
@@ -119,7 +124,7 @@ private final class FlowPreparedBackend: PreparedProviderBackend {
     init(provider: NEPacketTunnelProvider, plan: FlowPlan, epoch: FlowEpoch,
          event: @escaping (String) -> Void, failed: @escaping @Sendable () -> Void) throws {
         identity = epoch.identity; self.epoch = epoch; self.provider = provider; configuration = plan.configuration
-        worker = FlowEngineWorker(provider: provider, mtu: plan.mtu, epoch: epoch, failure: failed)
+        worker = FlowEngineWorker(provider: provider, plan: plan, epoch: epoch, failure: failed)
         settings = try PacketFlowSettingsGate(apply: Self.applying(plan, provider, epoch), clear: { [weak provider] reply in
             guard let provider else { reply(false); return }
             provider.setTunnelNetworkSettings(nil) { @Sendable error in reply(error == nil) }

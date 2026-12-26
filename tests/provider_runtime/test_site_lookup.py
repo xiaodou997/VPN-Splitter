@@ -43,15 +43,23 @@ class Resolver(threading.Thread):
                 labels.append(data[at + 1:at + 1 + data[at]].decode())
                 at += data[at] + 1
             name = '.'.join(labels)
-            if (flags, questions, data[at + 1:]) != (0x0100, 1, b'\0\1\0\1'):
+            six = data[at + 1:] == b'\0\x1c\0\1'
+            if (flags, questions) != (0x0100, 1) or not (six or data[at + 1:] == b'\0\1\0\1'):
                 self.problems.append(data)
-            self.asked[name] += 1
+            self.asked[name + (' 6' if six else '')] += 1
             question = data[12:]
 
             def reply(*answers, code=0, number=number, question=question):
                 head = struct.pack('!HHHHHH', number, 0x8180 | code, 1, len(answers), 0, 0)
                 self.socket.sendto(head + question + b''.join(answers), sender)
             me, address = b'\xc0\x0c', lambda last: socket.inet_aton('198.51.100.' + str(last))
+            if six:
+                match name:
+                    case 'six.test' | 'both.test': reply(record(me, 28, socket.inet_pton(socket.AF_INET6, '2001:db8::6')))
+                    case 'silent.test' | 'half.test': pass
+                    case 'refused.test': reply(code=5)
+                    case _: reply()
+                continue
             match name:
                 case 'plain.test': reply(record(me, 1, address(1)), record(me, 1, address(2)))
                 case 'alias.test':
@@ -64,7 +72,8 @@ class Resolver(threading.Thread):
                 case 'lost.test' if self.asked[name] > 1: reply(record(me, 1, address(5)))
                 case 'missing.test': reply(code=3)
                 case 'refused.test': reply(code=5)
-                case 'six.test': reply(record(me, 28, b'\0' * 16))
+                case 'both.test' | 'half.test': reply(record(me, 1, address(6)))
+                case 'six.test': reply()
 
 
 class SiteLookupTests(unittest.TestCase):
@@ -88,15 +97,16 @@ class SiteLookupTests(unittest.TestCase):
             resolver = Resolver()
             resolver.start()
             self.addCleanup(resolver.socket.close)
-            names = ['plain.test', 'alias.test', 'forged.test', 'lost.test', 'missing.test', 'refused.test', 'six.test', 'silent.test']
+            names = ['plain.test', 'alias.test', 'forged.test', 'lost.test', 'missing.test', 'refused.test', 'six.test', 'both.test', 'half.test', 'silent.test']
             lines = dict(line.split('=', 1) for line in run([str(work / 'harness'), str(resolver.socket.getsockname()[1]), *names], 30).splitlines())
         self.assertEqual(lines, {
             'plain.test': '198.51.100.1,198.51.100.2', 'alias.test': '198.51.100.3', 'forged.test': '198.51.100.4', 'lost.test': '198.51.100.5',
-            'missing.test': '', 'refused.test': '', 'six.test': '', 'silent.test': '', 'blind': '', 'localhost': '127.0.0.1',
+            'missing.test': ' open', 'refused.test': ' open', 'six.test': '2001:db8::6', 'both.test': '198.51.100.6,2001:db8::6',
+            'half.test': '198.51.100.6 open', 'silent.test': ' open', 'blind': ' open', 'localhost': '127.0.0.1,::1',
             'pauses': '3.0 seconds,6.0 seconds,12.0 seconds,24.0 seconds,48.0 seconds,60.0 seconds,60.0 seconds 60.0 seconds'})
         self.assertEqual(resolver.problems, [])
-        self.assertEqual(resolver.asked, {'plain.test': 1, 'alias.test': 1, 'forged.test': 1, 'lost.test': 2, 'missing.test': 1,
-                                          'refused.test': 2, 'six.test': 1, 'silent.test': 2})
+        twice = {'lost.test', 'refused.test', 'refused.test 6', 'silent.test', 'silent.test 6', 'half.test 6'}
+        self.assertEqual(resolver.asked, {asked: 2 if asked in twice else 1 for name in names for asked in (name, name + ' 6')})
         print('site-lookup=PASS lookup_network_framework=ACTUAL resolver=SYNTHETIC tunnel=NOT_TESTED')
 
 

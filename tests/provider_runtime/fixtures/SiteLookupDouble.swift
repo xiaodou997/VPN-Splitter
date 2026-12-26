@@ -3,6 +3,7 @@
 import Foundation
 import NetworkExtension
 import PolicyCore
+import ProviderConfiguration
 
 struct ManagedSiteLookup: Sendable {
     /// What the VPN's resolvers know, and what the system's do.
@@ -24,8 +25,11 @@ struct ManagedSiteLookup: Sendable {
     @MainActor
     init(_ provider: NEPacketTunnelProvider, _ resolvers: [PolicyCore.IPv4Address]) { tunnel = !resolvers.isEmpty }
     private static func waits() -> Bool { lock.lock(); defer { lock.unlock() }; return silent }
-    func addresses(_ name: String) async -> Set<PolicyCore.IPv4Address> {
+    struct Answer: Sendable { var addresses = ManagedSiteAddresses(), complete = false }
+    func addresses(_ name: String) async -> Answer {
         if Self.waits() { try? await Task.sleep(for: .seconds(30)) }
-        return Set(Self.read(name, tunnel).map { try! PolicyCore.IPv4Address($0) })
+        let known = Self.read(name, tunnel)
+        return .init(addresses: .init(ipv4: Set(known.compactMap { try? PolicyCore.IPv4Address($0) }), ipv6: Set(known.compactMap { try? PolicyCore.IPv6Address($0) })),
+                     complete: !known.isEmpty)
     }
 }

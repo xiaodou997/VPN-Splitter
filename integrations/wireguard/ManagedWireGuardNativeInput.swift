@@ -11,7 +11,8 @@ public enum ManagedWireGuardNativeInputError: String, Error {
 /// Converts the exact 08D snapshot to actual WireGuardKit model objects. Secrets
 /// remain in memory; neither parser errors nor raw config are exposed as diagnostics.
 /// Every requested configuration is a fresh reference, not the retained mutable one.
-/// The whole file is compared first; only its IPv4 part then reaches the engine.
+/// The whole file is compared first; only the part that runs then reaches the engine. The
+/// interface keeps its IPv4 addresses alone, because the engine itself uses none of them.
 public final class ManagedWireGuardNativeInput: CustomStringConvertible,
     CustomDebugStringConvertible, CustomReflectable {
     public let rules: ManagedTrafficRules
@@ -43,20 +44,29 @@ public final class ManagedWireGuardNativeInput: CustomStringConvertible,
         // IPv6 text has several spellings, so only the IPv4 part is compared as text.
         let part = admitted.part
         var interface = native.interface
-        interface.addresses = interface.addresses.filter { !$0.stringRepresentation.contains(":") }
+        let addresses6 = try interface.addresses.filter(Self.isIPv6).map { try Self.network($0, single: true).networkAddress }
+        guard part.addresses6.allSatisfy(addresses6.contains) else { throw ManagedWireGuardNativeInputError.projectionChanged }
+        interface.addresses = interface.addresses.filter { !Self.isIPv6($0) }
         interface.dns = []; interface.dnsSearch = []
         guard interface.addresses.map(\.stringRepresentation) == part.addresses.map({ explicitPrefix($0.text) }) else {
             throw ManagedWireGuardNativeInputError.projectionChanged
         }
         peers = try part.peers.map { expected in
             var peer = native.peers[expected.index]
-            peer.allowedIPs = peer.allowedIPs.filter { !$0.stringRepresentation.contains(":") }
-            guard peer.allowedIPs.map(\.stringRepresentation) == expected.ranges.map({ explicitPrefix($0.text) }) else {
+            let ranges = peer.allowedIPs.filter { !Self.isIPv6($0) }, ranges6 = part.addresses6.isEmpty ? [] : peer.allowedIPs.filter(Self.isIPv6)
+            guard ranges.map(\.stringRepresentation) == expected.ranges.map({ explicitPrefix($0.text) }),
+                  try part.addresses6.isEmpty || ranges6.map({ try Self.network($0) }) == expected.ranges6 else {
                 throw ManagedWireGuardNativeInputError.projectionChanged
             }
+            peer.allowedIPs = ranges + ranges6
             return peer
         }
         self.interface = interface; rules = admitted.rules
+    }
+    private static func isIPv6(_ range: IPAddressRange) -> Bool { range.stringRepresentation.contains(":") }
+    private static func network(_ range: IPAddressRange, single: Bool = false) throws -> IPv6CIDR {
+        let text = range.stringRepresentation
+        do { return try IPv6CIDR(single ? String(text.prefix { $0 != "/" }) : text) } catch { throw ManagedWireGuardNativeInputError.projectionChanged }
     }
     /// Server names in the order of `makeConfiguration().peers`; nil where the file has an address.
     public var serverNames: [String?] { peers.map { $0.endpoint?.hostname() } }

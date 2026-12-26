@@ -61,7 +61,7 @@ class PacketFlowTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix='vpn-flow-go-') as directory:
             root = self.fixture_engine(directory)
             output = self.run_checked(['go', 'test', '-race', '-count=1', '-timeout=30s', '-v', './splitterbridge'], cwd=root, env=self.go_environment())
-            self.assertEqual(output.count('--- PASS: TestFlow'), 19)
+            self.assertEqual(output.count('--- PASS: TestFlow'), 20)
             print(output.strip())
 
     def test_swift_c_go_packet_pump_and_conversion(self):
@@ -98,7 +98,7 @@ class PacketFlowTests(unittest.TestCase):
                 str(ROOT / 'integrations/wireguard/ManagedWireGuardNativeInput.swift'), str(FIXTURE / 'PacketFlowHarness.swift'), '-o', str(executable)], cwd=root)
             env = dict(os.environ); env['DYLD_LIBRARY_PATH' if sys.platform == 'darwin' else 'LD_LIBRARY_PATH'] = str(root)
             output = self.run_checked([str(executable)], env=env, timeout=30)
-            self.assertIn('packet-flow-harness=PASS scenarios=18', output)
+            self.assertIn('packet-flow-harness=PASS scenarios=20', output)
             self.assertIn('network=NOT_APPLIED', output)
             print(output.strip())
 

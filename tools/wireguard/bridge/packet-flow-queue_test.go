@@ -73,7 +73,7 @@ func TestFlowCopiesInputAndOutput(t *testing.T) {
 func TestFlowRejectsMalformedPackets(t *testing.T) {
 	q := flowQueue(t)
 	cases := [][]byte{nil, make([]byte, 19), flowPacket(1421, 0)}
-	for _, mutate := range []func([]byte){func(p []byte) { p[0] = 0x65 }, func(p []byte) { p[0] = 0x44 }, func(p []byte) { p[0] = 0x4f }, func(p []byte) { p[3]++ }} {
+	for _, mutate := range []func([]byte){func(p []byte) { p[0] = 0x75 }, func(p []byte) { p[0] = 0x60; p[5] = 1 }, func(p []byte) { p[0] = 0x44 }, func(p []byte) { p[0] = 0x4f }, func(p []byte) { p[3]++ }} {
 		p := flowPacket(40, 1)
 		mutate(p)
 		cases = append(cases, p)
@@ -85,6 +85,21 @@ func TestFlowRejectsMalformedPackets(t *testing.T) {
 	}
 	if q.count != 0 {
 		t.Fatal("invalid input changed queue")
+	}
+}
+func TestFlowTakesIPv6(t *testing.T) {
+	q := flowQueue(t)
+	p := make([]byte, 60)
+	p[0], p[5] = 0x60, 20
+	if err := q.put(p); err != nil {
+		t.Fatal(err)
+	}
+	out := make([]byte, 60)
+	if n, err := q.read(out); err != nil || n != 60 || !bytes.Equal(out, p) {
+		t.Fatal("packet changed")
+	}
+	if q.put(p[:39]) == nil || q.put(p[:59]) == nil {
+		t.Fatal("cut packet accepted")
 	}
 }
 func TestFlowIPv4Options(t *testing.T) {

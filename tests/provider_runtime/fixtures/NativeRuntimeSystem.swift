@@ -32,7 +32,17 @@ public final class NEIPv4Settings {
     public var includedRoutes: [NEIPv4Route]?, excludedRoutes: [NEIPv4Route]?
     public init(addresses: [String], subnetMasks: [String]) { self.addresses = addresses; self.subnetMasks = subnetMasks }
 }
-public final class NEIPv6Settings {}
+public final class NEIPv6Route {
+    public let destinationAddress: String, destinationNetworkPrefixLength: NSNumber
+    public init(destinationAddress: String, networkPrefixLength: NSNumber) {
+        self.destinationAddress = destinationAddress; destinationNetworkPrefixLength = networkPrefixLength
+    }
+}
+public final class NEIPv6Settings {
+    public let addresses: [String]
+    public var includedRoutes: [NEIPv6Route]?, excludedRoutes: [NEIPv6Route]?
+    public init(addresses: [String], networkPrefixLengths: [NSNumber]) { self.addresses = addresses }
+}
 public final class NEDNSSettings {
     public var searchDomains: [String]?, matchDomains: [String]?, matchDomainsNoSearch = false
     public let servers: [String]
@@ -55,16 +65,17 @@ public final class NEPacketTunnelFlow: @unchecked Sendable {
         send([])
     }
     public func writePackets(_ packets: [Data], withProtocols protocols: [NSNumber]) -> Bool {
-        precondition(protocols.count == packets.count && protocols.allSatisfy { $0.int32Value == AF_INET })
+        precondition(protocols.count == packets.count && zip(packets, protocols).allSatisfy { $1.int32Value == Self.family($0) })
         lock.lock(); arrived += packets; lock.unlock()
         return true
     }
+    private static func family(_ packet: Data) -> Int32 { packet.first.map { $0 >> 4 } == 6 ? AF_INET6 : AF_INET }
     /// Like the system: what is sent before the extension asks for it waits.
     public func send(_ packets: [Data]) {
         lock.lock(); waiting += packets
         guard !waiting.isEmpty, let reply = reader else { lock.unlock(); return }
         let batch = waiting; waiting = []; reader = nil; lock.unlock()
-        reply(batch, batch.map { _ in NSNumber(value: AF_INET) })
+        reply(batch, batch.map { NSNumber(value: Self.family($0)) })
     }
     public var received: [Data] { lock.lock(); defer { lock.unlock() }; return arrived }
     public var pendingRead: Bool { lock.lock(); defer { lock.unlock() }; return reader != nil }
@@ -84,6 +95,10 @@ public final class NEPacketTunnelProvider: @unchecked Sendable {
         }
         Trace.shared.record(value == nil ? "clear" : "apply " + list(ip?.includedRoutes) +
             (excluded.isEmpty ? "" : " - " + excluded) + (excluded.isEmpty && dns == nil ? "" : " dns" + (dns ?? "")))
+        if let value {
+            func list(_ routes: [NEIPv6Route]?) -> String { (routes ?? []).map { "\($0.destinationAddress)/\($0.destinationNetworkPrefixLength)" }.joined(separator: ",") }
+            Trace.shared.record("six " + (value.ipv6Settings.map { "\($0.addresses.joined(separator: ",")) \(list($0.includedRoutes)) - \(list($0.excludedRoutes))" } ?? "none"))
+        }
         if let completionHandler { Trace.shared.answer(completionHandler, clearing: value == nil) }
     }
     public func cancelTunnelWithError(_ error: (any Error)?) { Trace.shared.record("cancel \((error as NSError?)?.code ?? 0)") }

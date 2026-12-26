@@ -5,11 +5,15 @@ import NetworkExtension
 
 public final class SplitterPacketFlowBackend: @unchecked Sendable {
     nonisolated(unsafe) public static var break_: (@Sendable () -> Void)?
+    /// Whether the engine would answer in place of the VPN.
+    nonisolated(unsafe) public static var refuses: (@Sendable (Data) -> Bool)?
     public static func start(provider: NEPacketTunnelProvider, configuration: TunnelConfiguration, mtu: Int,
                              isCurrent: @escaping @Sendable () -> Bool,
+                             refuse: @escaping @Sendable (Data) -> Data?,
                              failure: @escaping @Sendable (Int) -> Void) throws -> SplitterPacketFlowBackend {
         precondition(isCurrent())
-        Trace.shared.record("engineStart " + endpoints(configuration)); break_ = { failure(1) }
+        Trace.shared.record("engineStart " + endpoints(configuration)); break_ = { failure(1) }; refuses = { refuse($0) != nil }
+        Trace.shared.record("ranges " + configuration.peers.flatMap(\.allowedIPs).map(\.stringRepresentation).joined(separator: ","))
         return .init()
     }
     private static func endpoints(_ value: TunnelConfiguration) -> String {

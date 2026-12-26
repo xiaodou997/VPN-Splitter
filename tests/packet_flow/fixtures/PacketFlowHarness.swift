@@ -52,8 +52,8 @@ struct PacketFlowHarness {
             try ManagedWireGuardNativeInput(ManagedWireGuardInput.prepare(configuration: Data((text ?? config).utf8),
                 policyArchive: ManagedWireGuardInput.encodeIncludePolicy("10.99.1.0/24")))
         }
-        func start(_ provider: NEPacketTunnelProvider, live: Flag = Flag(), failure: Failures = Failures(), configuration: TunnelConfiguration? = nil, mtu: Int = 1420) throws -> SplitterPacketFlowBackend {
-            try SplitterPacketFlowBackend.start(provider: provider, configuration: configuration ?? native().makeConfiguration(servers: [nil]), mtu: mtu, isCurrent: { live.value }, failure: { failure.add($0) })
+        func start(_ provider: NEPacketTunnelProvider, live: Flag = Flag(), failure: Failures = Failures(), configuration: TunnelConfiguration? = nil, mtu: Int = 1420, refuse: @escaping @Sendable (Data) -> Data? = { _ in Data() }) throws -> SplitterPacketFlowBackend {
+            try SplitterPacketFlowBackend.start(provider: provider, configuration: configuration ?? native().makeConfiguration(servers: [nil]), mtu: mtu, isCurrent: { live.value }, refuse: refuse, failure: { failure.add($0) })
         }
         func packet(_ byte: UInt8 = 7) -> Data {
             var p = Data(repeating: byte, count: 64); p[0] = 0x45; p[2] = 0; p[3] = 64; return p
@@ -76,7 +76,7 @@ struct PacketFlowHarness {
             let again = try value.makeConfiguration(servers: [nil]); precondition(again.peers.count == 1 && again.interface.addresses.count == 1)
             precondition(Mirror(reflecting: value).children.isEmpty && !String(reflecting: value).contains(privateKey))
         }
-        try scenario("dns-ipv6-and-names-leave-the-ipv4-part") {
+        try scenario("dns-and-peers-with-ipv6-alone-are-left-out") {
             let second = Data(repeating: 4, count: 32).base64EncodedString(), third = Data(repeating: 5, count: 32).base64EncodedString()
             let value = try native("""
             [Interface]
@@ -100,12 +100,19 @@ struct PacketFlowHarness {
             do { _ = try value.makeConfiguration(servers: [nil, nil]); preconditionFailure() } catch {}
             do { _ = try value.makeConfiguration(servers: ["other.example", nil]); preconditionFailure() } catch {}
             let c = try value.makeConfiguration(servers: ["198.51.100.40", nil])
-            precondition(c.interface.addresses.map(\.stringRepresentation) == ["10.55.0.2/24"])
+            precondition(c.interface.addresses.map(\.stringRepresentation) == ["10.55.0.2/24"]) // The engine uses no address of its own.
             precondition(c.interface.dns.isEmpty && c.interface.dnsSearch.isEmpty)
             precondition(c.peers.map(\.publicKey.base64Key) == [publicKey, second])
-            precondition(c.peers.map { $0.allowedIPs.map(\.stringRepresentation) } == [["0.0.0.0/0"], ["10.77.0.0/16"]])
+            precondition(c.peers.map { $0.allowedIPs.map(\.stringRepresentation) } == [["0.0.0.0/0", "::/0"], ["10.77.0.0/16"]])
             precondition(c.peers.map { $0.endpoint?.stringRepresentation } == ["198.51.100.40:51820", "198.51.100.30:51821"])
             let b = try start(NEPacketTunnelProvider(), configuration: c); b.stop()
+        }
+        try scenario("ipv6-ranges-need-an-address") {
+            for (address, ranges) in [("10.55.0.2/24", ["10.99.0.0/16"]), ("10.55.0.2/24, FD00:0::2/64", ["10.99.0.0/16", "2001:0DB8::/32"])] {
+                let c = try native(config.replacingOccurrences(of: "10.55.0.2/24", with: address)
+                    .replacingOccurrences(of: "10.99.0.0/16, 10.88.0.7", with: "10.99.0.0/16, 2001:0DB8::/32")).makeConfiguration(servers: [nil])
+                precondition(c.peers[0].allowedIPs.map(\.stringRepresentation) == ranges)
+            }
         }
         try scenario("unknown-field-error-redaction") {
             do { _ = try native(config + "\nSENSITIVE_UNKNOWN_FIELD = SENSITIVE_SECRET"); preconditionFailure() }
@@ -144,6 +151,15 @@ struct PacketFlowHarness {
             wait { p.packetFlow.readIsPending }; p.packetFlow.inject([broken, Data(repeating: 0x45, count: 5), Data(repeating: 0x45, count: 1421)])
             wait { p.packetFlow.readIsPending }; p.packetFlow.inject([packet(3)]); wait { p.packetFlow.packets.count == 1 }; b.stop()
             precondition(p.packetFlow.packets == [packet(3)] && errors.values.isEmpty)
+        }
+        try scenario("ipv6-is-carried-or-answered") {
+            var six = Data(repeating: 1, count: 60); six[0] = 0x60; six[4] = 0; six[5] = 20
+            var refused = six; refused[39] = 9; let silent = { (p: Data) -> Data in var p = p; p[39] = 8; return p }(six)
+            var answer = six; answer[39] = 7; let reply = answer
+            let p = NEPacketTunnelProvider(); let errors = Failures()
+            let b = try start(p, failure: errors, refuse: { $0.last == 1 && $0[39] == 9 ? reply : $0[39] == 8 ? Data() : nil })
+            wait { p.packetFlow.readIsPending }; p.packetFlow.inject([refused, silent, six], family: 30); wait { p.packetFlow.packets.count == 2 }; b.stop()
+            precondition(p.packetFlow.packets == [reply, six] && errors.values.isEmpty)
         }
         try scenario("packets-the-system-does-not-take-are-lost") {
             let p = NEPacketTunnelProvider(); p.packetFlow.failWrites(true); let errors = Failures(); let b = try start(p, failure: errors)
@@ -185,7 +201,7 @@ struct PacketFlowHarness {
             let packets = (0..<300).map { packet(UInt8($0 & 255)) }; p.packetFlow.inject(packets)
             wait { p.packetFlow.packets.count == 300 }; b.stop(); precondition(p.packetFlow.packets == packets)
         }
-        precondition(scenarios == 18)
-        print("packet-flow-harness=PASS scenarios=18 queue_tun_cabi=ACTUAL upstream_parser=ACTUAL admission=ACTUAL framework_models_engine=TEST_DOUBLES network=NOT_APPLIED")
+        precondition(scenarios == 20)
+        print("packet-flow-harness=PASS scenarios=20 queue_tun_cabi=ACTUAL upstream_parser=ACTUAL admission=ACTUAL framework_models_engine=TEST_DOUBLES network=NOT_APPLIED")
     }
 }

@@ -18,7 +18,8 @@ public enum SplitterPacketFlowError: String, Error, Sendable {
 /// Protocol engine + the originating Provider's PUBLIC packetFlow, not a new utun.
 /// Does not generate/apply NE routes or DNS. The host must first obtain a current
 /// authorized plan and successful system-settings completion, then start on a worker.
-/// Only IPv4 with resolved servers and no DNS is admitted.
+/// Only resolved IPv4 servers and an interface without DNS are admitted. IPv6 packets first go
+/// to `refuse`: nil means that the peers carry it, anything else is the answer to its sender.
 public final class SplitterPacketFlowBackend: @unchecked Sendable,
     CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
     private let pump: PacketPump
@@ -26,6 +27,7 @@ public final class SplitterPacketFlowBackend: @unchecked Sendable,
 
     public static func start(provider: NEPacketTunnelProvider, configuration: TunnelConfiguration,
                              mtu: Int, isCurrent: @escaping @Sendable () -> Bool,
+                             refuse: @escaping @Sendable (Data) -> Data?,
                              failure: @escaping @Sendable (SplitterPacketFlowError) -> Void) throws -> SplitterPacketFlowBackend {
         guard (576...65535).contains(mtu) else { throw SplitterPacketFlowError.invalidMTU }
         guard isCurrent() else { throw SplitterPacketFlowError.stale }
@@ -35,7 +37,7 @@ public final class SplitterPacketFlowBackend: @unchecked Sendable,
               snapshot.interface.dns.isEmpty, snapshot.interface.dnsSearch.isEmpty,
               snapshot.peers.allSatisfy({ peer in
                   guard let endpoint = peer.endpoint, case .ipv4 = endpoint.host, endpoint.port.rawValue > 0 else { return false }
-                  return !peer.allowedIPs.isEmpty && peer.allowedIPs.allSatisfy { $0.address is Network.IPv4Address }
+                  return !peer.allowedIPs.isEmpty
               }),
               snapshot.interface.mtu.map({ Int($0) == mtu }) ?? true else {
             throw SplitterPacketFlowError.invalidConfiguration
@@ -55,7 +57,7 @@ public final class SplitterPacketFlowBackend: @unchecked Sendable,
             throw SplitterPacketFlowError.stale
         }
         let pump = PacketPump(flow: provider.packetFlow, handle: handle, mtu: mtu,
-                              isCurrent: isCurrent, failure: failure)
+                              isCurrent: isCurrent, refuse: refuse, failure: failure)
         let backend = SplitterPacketFlowBackend(pump: pump)
         pump.begin()
         return backend
@@ -85,6 +87,7 @@ private final class PacketPump: @unchecked Sendable {
     private let flow: NEPacketTunnelFlow
     private let mtu: Int
     private let current: @Sendable () -> Bool
+    private let refuse: @Sendable (Data) -> Data?
     private let failure: @Sendable (SplitterPacketFlowError) -> Void
     private let lock = NSLock()
     private let closing = DispatchGroup()
@@ -95,10 +98,10 @@ private final class PacketPump: @unchecked Sendable {
     private let shutdown = DispatchQueue(label: "vpnsplitter.packet-flow.shutdown")
 
     init(flow: NEPacketTunnelFlow, handle: Int32, mtu: Int,
-         isCurrent: @escaping @Sendable () -> Bool,
+         isCurrent: @escaping @Sendable () -> Bool, refuse: @escaping @Sendable (Data) -> Data?,
          failure: @escaping @Sendable (SplitterPacketFlowError) -> Void) {
         self.flow = flow; self.handle = handle; self.mtu = mtu
-        current = isCurrent; self.failure = failure
+        current = isCurrent; self.refuse = refuse; self.failure = failure
     }
     func begin() {
         input.async { self.readNext() }
@@ -134,8 +137,12 @@ private final class PacketPump: @unchecked Sendable {
             // one is requested only after this one is written. A packet this tunnel cannot
             // carry is lost like on any other link; it must not end the connection.
             self.input.async {
-                for (packet, family) in zip(packets, protocols) where family.int32Value == AF_INET && (20...self.mtu).contains(packet.count) {
+                for (packet, family) in zip(packets, protocols) where [AF_INET, AF_INET6].contains(family.int32Value) && (20...self.mtu).contains(packet.count) {
                     guard self.active() == expected else { return }
+                    if family.int32Value == AF_INET6, let answer = self.refuse(packet) {
+                        if !answer.isEmpty { _ = self.deliver(answer, AF_INET6, expected) }
+                        continue
+                    }
                     let written = packet.withUnsafeBytes { raw -> Int32 in
                         wgWritePacketFlow(expected, raw.bindMemory(to: UInt8.self).baseAddress, Int32(raw.count))
                     }
@@ -153,15 +160,17 @@ private final class PacketPump: @unchecked Sendable {
             }
             guard count >= 20, count <= mtu else { fail(.packetRead); return }
             guard active() == expected else { return }
-            let packet = Data(buffer.prefix(Int(count)))
-            // Serialize this synchronous write with handle revocation. Late readPackets
-            // completions have no cancellation API; their tokens are discarded instead.
-            lock.lock()
-            guard handle == expected else { lock.unlock(); return }
-            // A packet the system does not take is lost like on any other link.
-            _ = flow.writePackets([packet], withProtocols: [NSNumber(value: AF_INET)])
-            lock.unlock()
+            guard deliver(Data(buffer.prefix(Int(count))), buffer[0] >> 4 == 6 ? AF_INET6 : AF_INET, expected) else { return }
         }
+    }
+    /// Serializes this synchronous write with handle revocation. Late readPackets
+    /// completions have no cancellation API; their tokens are discarded instead.
+    private func deliver(_ packet: Data, _ family: Int32, _ expected: Int32) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        guard handle == expected else { return false }
+        // A packet the system does not take is lost like on any other link.
+        _ = flow.writePackets([packet], withProtocols: [NSNumber(value: family)])
+        return true
     }
     private func takeHandle() -> Int32? {
         lock.lock(); defer { lock.unlock() }

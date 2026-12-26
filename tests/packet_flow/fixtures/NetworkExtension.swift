@@ -16,7 +16,7 @@ public final class NEPacketTunnelFlow: @unchecked Sendable {
     public func writePackets(_ packets: [Data], withProtocols protocols: [NSNumber]) -> Bool {
         lock.lock(); defer { lock.unlock() }
         guard !rejectWrites else { refused += packets.count; return false }
-        precondition(protocols.allSatisfy { $0.int32Value == 2 })
+        precondition(zip(packets, protocols).allSatisfy { $1.int32Value == ($0[0] >> 4 == 6 ? 30 : 2) })
         written += packets; return true
     }
     public var readIsPending: Bool { lock.lock(); defer { lock.unlock() }; return reader != nil }
