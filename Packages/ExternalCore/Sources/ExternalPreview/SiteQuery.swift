@@ -123,8 +123,10 @@ struct SiteAnswer: Equatable {
             return
         }
 
-        if now.way == .only, now.rules.contains(where: { $0.enabled && $0.kind == .application }) {
-            list = "局部 VPN 现在选的是应用"
+        switch listed { case .related, .no: addable = now.editable; default: break }
+        let applications = now.rules.contains { $0.enabled && $0.kind == .application }
+        // What the list names, and an address that the VPN takes anyway, goes there for every application.
+        if now.way == .only, applications, !isListed, !now.on || path == .direct {
             if now.on {
                 path = .unclear; title = "看由哪个应用打开"
                 reason = "选中的应用打开它时走 VPN，其他应用按下面的方式连接。"
@@ -132,11 +134,9 @@ struct SiteAnswer: Equatable {
                 reason = Self.off(path, external)
                 later = "打开后，选中的应用打开它时走 VPN，其他应用直接连接。"
             }
-            notes.removeAll { $0.hasPrefix("清单里有") }
             return
         }
-        switch listed { case .related, .no: addable = now.editable; default: break }
-        if external, now.on, now.rules.contains(where: { $0.enabled && $0.kind == .application }) {
+        if now.way == .except, now.on, applications {
             notes.append("清单里的应用打开它时直接连接，和这里的结果无关。")
         }
         guard path != .unclear else {

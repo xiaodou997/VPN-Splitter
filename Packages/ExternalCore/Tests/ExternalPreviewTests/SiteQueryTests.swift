@@ -129,9 +129,19 @@ final class SiteAnswerTests: XCTestCase {
     func testApplicationsDecideOrAreMentioned() throws {
         let app = ExternalSavedRule(kind: .application, target: "Mail", applicationIdentifier: "org.example.Mail")
         let on = try answer("example.com", [("93.184.216.34", wifi)], .only, [app])
-        XCTAssertEqual(on.title, "看由哪个应用打开"); XCTAssertEqual(on.path, .unclear); XCTAssertFalse(on.addable || on.differs)
+        XCTAssertEqual(on.title, "看由哪个应用打开"); XCTAssertEqual(on.path, .unclear); XCTAssertEqual(on.list, "不在清单里"); XCTAssertTrue(on.addable); XCTAssertFalse(on.differs)
         let off = try answer("example.com", [("93.184.216.34", wifi)], .only, [app], on: false)
         XCTAssertEqual(off.title, "直接连接"); XCTAssertEqual(off.later, "打开后，选中的应用打开它时走 VPN，其他应用直接连接。")
+        // Its own entry, a block and a shared address count for every application, next to the selected ones.
+        let mixed = [app, site("example.com"), net("10.20.0.0/16")]
+        let listed = try answer("example.com", [("93.184.216.34", vpn)], .only, mixed)
+        XCTAssertEqual(listed.title, "走 VPN"); XCTAssertEqual(listed.list, "在清单里，要求走 VPN"); XCTAssertEqual(listed.reason, "它在清单里，已经生效。")
+        XCTAssertTrue(try answer("example.com", [("93.184.216.34", wifi)], .only, mixed).differs)
+        XCTAssertEqual(try answer("example.com", [("93.184.216.34", wifi)], .only, mixed, on: false).later, "打开局部 VPN 后，它会走 VPN。")
+        XCTAssertTrue(try answer("wiki.example.net", [("10.20.1.1", vpn)], .only, mixed).reason.contains("10.20.0.0/16"))
+        let below = try answer("www.example.com", [("93.184.216.34", wifi)], .only, mixed)
+        XCTAssertEqual(below.title, "看由哪个应用打开"); XCTAssertTrue(below.notes[0].contains("*.example.com"))
+        for mode in [Mode.app, .except] { XCTAssertEqual(try answer("example.net", [("203.0.114.1", vpn)], mode, [app]).notes.count, 1) }
         XCTAssertEqual(try answer("example.net", [("203.0.114.1", vpn)], .app, [app]).notes, ["清单里的应用打开它时直接连接，和这里的结果无关。"])
         XCTAssertTrue(try answer("example.net", [("203.0.114.1", vpn)], .app, [], proxy: true).notes[0].contains("系统代理"))
         XCTAssertFalse(try answer("example.net", [("203.0.114.1", vpn)], .app, [], editable: false).addable)
