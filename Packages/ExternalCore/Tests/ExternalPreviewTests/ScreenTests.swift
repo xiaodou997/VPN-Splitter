@@ -125,7 +125,7 @@ final class ScreenTests: XCTestCase {
         try await draw("13-scope", SplitScope(mode: product.mode), width: 450)
         product.press()
         for _ in 0..<400 where port.deliveries == 0 { try await Task.sleep(for: .milliseconds(5)) }
-        port.answers = true; port.become(.connected)
+        port.answers = true; port.traffic = .init(sent: 35_400_000, received: 1_234_567_890); port.become(.connected)
         for _ in 0..<400 where !tunnel.answered { try await Task.sleep(for: .milliseconds(5)) }
         try await home("14-connected")
         product.press(); port.become(.idle)

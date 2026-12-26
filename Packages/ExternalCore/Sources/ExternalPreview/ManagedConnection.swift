@@ -86,6 +86,11 @@ final class ManagedConnection: ObservableObject {
     /// How the websites of the list are doing in this connection, by name.
     @Published private(set) var sites: [String: ManagedSiteState] = [:]
     private var names: [String] = []
+    /// From the first answer of the server to the end of the connection.
+    @Published private(set) var details: ConnectionDetails?
+    private var draft: ProfileDraft?
+    /// Set while the details are on the screen: only then are they kept up to date.
+    var watched = false { didSet { if watched, !oldValue { observe() } } }
     @Published private(set) var needs: Need?
     @Published private(set) var feedback: String?
     @Published private(set) var failed = false
@@ -198,7 +203,7 @@ final class ManagedConnection: ObservableObject {
     func connect(_ source: ConnectionSelection) {
         guard enabled, phase == .idle, source.canReview else { return }
         dismiss(); phase = .preparing; answered = false; silent = false; ending = false; connected = false
-        sites = [:]; names = []
+        sites = [:]; names = []; details = nil
         job = Task {
             defer { job = nil }
             do {
@@ -230,7 +235,7 @@ final class ManagedConnection: ObservableObject {
                 }
                 saveAgain = true
                 before = applications.isEmpty ? nil : network()
-                names = document.binding.rules.sites
+                names = document.binding.rules.sites; draft = document.choice.draft
                 resolvers = document.choice.draft.wireGuard?.dnsServers // OpenVPN learns them from the server.
                 _ = try await port.deliver(.run, binding: document.binding) { [self] in
                     // Starting ours would make the system end another VPN.
@@ -325,7 +330,7 @@ final class ManagedConnection: ObservableObject {
         case .waiting: if !ending { phase = .waiting }
         case .stopping: phase = .stopping
         case .idle:
-            watch?.cancel(); watch = nil; sites = [:]
+            watch?.cancel(); watch = nil; sites = [:]; details = nil
             let asked = ending
             phase = holdsApplications ? .stopping : .idle
             ending = false
@@ -343,22 +348,29 @@ final class ManagedConnection: ObservableObject {
         }
     }
 
-    /// Until the server has answered, and with websites as long as the connection exists.
+    /// Until the server has answered; with websites, or while the details can be seen, as long
+    /// as the connection exists.
     private func observe() {
-        guard !answered || !names.isEmpty, watch == nil, let port else { return }
+        guard running, !answered || !names.isEmpty || watched, watch == nil, let port else { return }
         watch = Task {
             defer { watch = nil }
             for round in 0... {
                 if let report = try? await port.report(), !Task.isCancelled {
                     if report.answered, !answered { answered = true; silent = false }
+                    if answered, let draft {
+                        let now = ConnectionDetails(server: ConnectionDetails.server(draft, place: report.server),
+                                                    since: details?.since ?? .now, traffic: report.traffic)
+                        if now != details { details = now }
+                    }
                     if report.sites.count == names.count {
                         let now = Dictionary(uniqueKeysWithValues: zip(names, report.sites))
                         if now != sites { sites = now }
                     }
-                    if answered, names.isEmpty { return }
                 }
+                if answered, names.isEmpty, !watched { return }
                 if round == 12, !answered { silent = true }
-                do { try await Task.sleep(for: .seconds(round < 20 ? 1 : 5)) } catch { return }
+                let soon = round < 20 && (!answered || !names.isEmpty)
+                do { try await Task.sleep(for: .seconds(soon ? 1 : watched ? 2 : 5)) } catch { return }
             }
         }
     }

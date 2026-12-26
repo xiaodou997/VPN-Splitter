@@ -24,7 +24,7 @@ final class ConnectionPort: ManagedConnectionPort {
     var refreshError: ManagedTransferError?
     var deliveryError: ManagedTransferError?
     var beforeCommit: (() -> Void)?
-    var answers = false, sites: [ManagedSiteState] = []
+    var answers = false, sites: [ManagedSiteState] = [], server: Int?, traffic = ManagedTraffic(), reports = 0
     var reason: ManagedRunFailure?
     var applications: [ManagedApplicationRule] = [], selected: [ManagedApplicationRule] = []
     var releases = 0
@@ -55,7 +55,11 @@ final class ConnectionPort: ManagedConnectionPort {
         deliveries += 1; state = .connecting
         return UUID()
     }
-    func report() async throws -> ManagedRunReport { .init(answered: answers, sites: sites) }
+    func report() async throws -> ManagedRunReport {
+        reports += 1
+        guard state == .connected else { throw ManagedTransferError.connectionClosed }
+        return .init(answered: answers, server: server, traffic: traffic, sites: sites)
+    }
     func lastFailure() async -> ManagedRunFailure? { reason }
     func cancel() { cancels += 1; if state != .idle { become(.stopping) } }
     func become(_ next: ManagedTunnelState) { state = next; changed?() }
@@ -160,6 +164,70 @@ final class ManagedConnectionTests: XCTestCase {
         try await addRule("10.20.2.0/24")
         link.connect(source); try await wait { link.phase == .connecting }
         XCTAssertEqual(port.saves, 2); XCTAssertEqual(port.deliveries, 3)
+    }
+
+    func testTheDetailsStartWithTheFirstAnswerAndAreOnlyFollowedWhileSeen() async throws {
+        let link = try await prepare(); defer { clean() }
+        link.connect(source); try await wait { link.phase == .connecting }
+        port.traffic = .init(sent: 148); port.become(.connected)
+        try await wait { self.port.reports > 0 }
+        XCTAssertNil(link.details) // Not connected before the server has answered.
+        port.answers = true; port.traffic = .init(sent: 300, received: 92)
+        try await wait { link.details != nil }
+        let first = try XCTUnwrap(link.details)
+        XCTAssertEqual(first.server, "vpn.example.com"); XCTAssertEqual(first.traffic, .init(sent: 300, received: 92))
+        // Nobody looks: nothing is asked.
+        port.traffic = .init(sent: 500, received: 5000); let asked = port.reports
+        try await Task.sleep(for: .milliseconds(1200)); XCTAssertEqual(port.reports, asked); XCTAssertEqual(link.details, first)
+        link.watched = true
+        try await wait { link.details?.traffic.received == 5000 }
+        // Lost and back: the numbers stay meanwhile, and the time goes on.
+        port.become(.waiting); XCTAssertEqual(link.details?.traffic.sent, 500)
+        port.traffic = .init(sent: 501, received: 5001); port.become(.connected)
+        try await wait { link.details?.traffic.received == 5001 }
+        XCTAssertEqual(link.details?.since, first.since)
+        link.watched = false; try await Task.sleep(for: .milliseconds(2200))
+        let last = port.reports
+        try await Task.sleep(for: .milliseconds(2200)); XCTAssertEqual(port.reports, last)
+        link.stop(); port.become(.idle); XCTAssertNil(link.details)
+        link.watched = true; try await Task.sleep(for: .milliseconds(50)); XCTAssertEqual(port.reports, last)
+        // The next one starts again.
+        port.traffic = .init(); link.connect(source); try await wait { link.phase == .connecting }
+        port.become(.connected); try await wait { link.details != nil }
+        XCTAssertGreaterThan(try XCTUnwrap(link.details).since, first.since); XCTAssertEqual(link.details?.traffic, .init())
+    }
+    func testTheServerIsNamedOnlyWhereItIsKnown() throws {
+        func openVPN(_ hosts: String...) throws -> ProfileDraft {
+            let text = "client\nauth-user-pass\n<ca>\n-----BEGIN CERTIFICATE-----\nU1lOVEhFVElD\n-----END CERTIFICATE-----\n</ca>\n" +
+                hosts.map { "remote \($0) 1194\n" }.joined()
+            var draft = ProfileDraft(name: "x"); draft.openVPN = try XCTUnwrap(OpenVPNImport.read(Data(text.utf8)).profile).metadata
+            return draft
+        }
+        let several = try openVPN("a.example.com", "b.example.com")
+        XCTAssertEqual(ConnectionDetails.server(several, place: 1), "b.example.com")
+        XCTAssertNil(ConnectionDetails.server(several, place: 2)); XCTAssertNil(ConnectionDetails.server(several, place: nil))
+        XCTAssertEqual(ConnectionDetails.server(try openVPN("a.example.com"), place: nil), "a.example.com")
+        var draft = ProfileDraft(name: "x")
+        XCTAssertNil(ConnectionDetails.server(draft, place: nil))
+        func peer(_ byte: UInt8, _ host: String, _ range: String) -> String {
+            "[Peer]\nPublicKey = \(Data(repeating: byte, count: 32).base64EncodedString())\nEndpoint = \(host):51820\nAllowedIPs = \(range)\n"
+        }
+        func wireGuard(_ peers: String...) throws -> ProfileDraft {
+            draft.wireGuard = try ManagedWireGuardInput.inspectConfiguration(Data((config.components(separatedBy: "[Peer]")[0] + peers.joined()).utf8))
+            return draft
+        }
+        let one = peer(2, "a.example.com", "10.1.0.0/16")
+        XCTAssertEqual(ConnectionDetails.server(try wireGuard(one, peer(3, "b.example.com", "fd00::/64")), place: nil), "a.example.com") // The other is not used.
+        XCTAssertEqual(ConnectionDetails.server(try wireGuard(one, peer(3, "b.example.com", "10.2.0.0/16")), place: nil), "a.example.com 等 2 台")
+    }
+    func testTheDetailsReadLikeASentence() {
+        for (seconds, text) in [(-5, "不到 1 分钟"), (59, "不到 1 分钟"), (60, "1 分钟"), (3599, "59 分钟"), (3600, "1 小时"), (3900, "1 小时 5 分钟"),
+                                (86_399, "23 小时 59 分钟"), (86_400, "1 天"), (270_000, "3 天 3 小时")] as [(TimeInterval, String)] {
+            XCTAssertEqual(ConnectionDetails.duration(seconds), text)
+        }
+        let details = ConnectionDetails(server: nil, since: .init(timeIntervalSince1970: 0), traffic: .init(sent: 35_400_000, received: 1_234_567_890))
+        XCTAssertEqual(details.summary(at: .init(timeIntervalSince1970: 3900)), "1 小时 5 分钟 · 下载 1.23 GB · 上传 35.4 MB")
+        XCTAssertTrue(ConnectionDetails(server: nil, since: .now, traffic: .init(sent: .max)).summary(at: .now).contains("下载 0"))
     }
 
     func testWebsitesOfTheListSayHowTheyAreDoing() async throws {

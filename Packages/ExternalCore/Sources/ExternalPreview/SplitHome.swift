@@ -122,6 +122,7 @@ struct SplitHome: View {
                     }
                 } label: { Text(product.mode.choice) }.fixedSize().accessibilityLabel("哪些流量走 VPN")
             }
+            if product.tunnel.running, let details = product.tunnel.details { ConnectionDetailsLines(tunnel: product.tunnel, details: details) }
         }
     }
     private func line(_ title: String, now: String, @ViewBuilder _ menu: () -> some View) -> some View {
