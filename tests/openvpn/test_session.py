@@ -15,10 +15,10 @@ import loopback  # noqa: E402
 import runtime_modules  # noqa: E402
 
 ENGINE, TOOLS = os.environ.get("OPENVPN_ENGINE"), os.environ.get("OPENVPN_TOOLS")
-SESSION = [ROOT / "integrations/wireguard/ManagedTunnelSession.swift", ROOT / "integrations/wireguard/ManagedSites.swift",
+SESSION = [ROOT / "integrations/wireguard/ManagedTunnelSession.swift", ROOT / "integrations/wireguard/ManagedSites.swift", ROOT / "integrations/wireguard/ManagedNames.swift",
            ROOT / "integrations/openvpn/ManagedOpenVPNSession.swift"]
 FIXTURES = HERE / "fixtures"
-DOUBLES = [runtime_modules.FIXTURES / "NativeRuntimeDoubles.swift", runtime_modules.FIXTURES / "SiteLookupDouble.swift",
+DOUBLES = [runtime_modules.FIXTURES / "NativeRuntimeDoubles.swift", runtime_modules.FIXTURES / "SiteLookupDouble.swift", runtime_modules.FIXTURES / "WildcardPackets.swift",
            FIXTURES / "OpenVPNSystemDoubles.swift", FIXTURES / "OpenVPNSessionRun.swift"]
 LIBRARIES = ["-lc++", "-framework", "CoreFoundation", "-framework", "SystemConfiguration", "-framework", "IOKit", "-framework", "CoreServices"]
 
@@ -51,7 +51,7 @@ class Session(unittest.TestCase):
 
     def test_scenarios_with_a_double_of_the_engine(self):
         result = self.run_tool([str(self.scenarios.result())])
-        self.assertIn("openvpn-session=PASS scenarios=37", result)
+        self.assertIn("openvpn-session=PASS scenarios=39", result)
         print(result.strip())
 
     @unittest.skipUnless(ENGINE and TOOLS, "NOT RUN: needs the built engine")

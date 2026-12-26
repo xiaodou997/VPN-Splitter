@@ -21,6 +21,30 @@ public struct ManagedSiteAnswers: Equatable, Sendable {
     public func knows(_ name: String) -> Bool { ipv4.addresses(name)?.isEmpty == false || ipv6.addresses(name)?.isEmpty == false }
 }
 
+/// What programs were given for the names below the wildcards of a list.
+public struct ManagedWildcardAnswers: Equatable, Sendable {
+    private(set) var ipv4 = WildcardAnswers<IPv4Address>()
+    private(set) var ipv6 = WildcardAnswers<IPv6Address>()
+    /// Wildcards whose last name had no address that can go the way the list says.
+    private(set) public var blocked: Set<String> = []
+    public init() {}
+
+    /// The name already stands for all of these.
+    public func holds(_ name: String, _ addresses: ManagedSiteAddresses) -> Bool {
+        (ipv4.knows(name) || ipv6.knows(name)) && addresses.ipv4.isSubset(of: ipv4.addresses) && addresses.ipv6.isSubset(of: ipv6.addresses)
+    }
+
+    /// What the program gets. When nothing can go the way of the list it gets the real answer.
+    public mutating func give(_ name: String, _ found: ManagedSiteAddresses, _ filter: ManagedTrafficRules.Filter,
+                              wildcards: [String], at now: Double) -> ManagedSiteAddresses {
+        let usable = found.ipv4.filter(filter.accepts), usable6 = found.ipv6.filter(filter.accepts)
+        guard let base = Wildcard.base(of: name, in: wildcards), !found.isEmpty else { return found }
+        guard !usable.isEmpty || !usable6.isEmpty else { blocked.insert(base); return found }
+        blocked.remove(base)
+        return .init(ipv4: Set(ipv4.record(name, usable, at: now)), ipv6: Set(ipv6.record(name, usable6, at: now)))
+    }
+}
+
 /// IPv6 for the VPN always enters the tunnel, also when the VPN has none: outside, it would go
 /// around the VPN unseen. What the VPN does not carry is refused at once, like by a host without
 /// that service, and the program goes on with IPv4 (ADR-MG-IP6-01).

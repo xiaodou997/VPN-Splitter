@@ -12,12 +12,14 @@ public struct OpenVPNPlanSource: Equatable, Sendable {
     public let dnsServers: [String]
     /// The names they answer for. Empty: every name.
     public let domains: [String]
+    /// Without any such server: the names that the provider answers for itself.
+    public let answered: [String]
     public let mtu: Int
     /// Everything above is IPv4.
     public let ipv6: TunnelIPv6?
-    public init(address: String, prefix: Int, servers: [String], dnsServers: [String], domains: [String] = [], mtu: Int, ipv6: TunnelIPv6? = nil) {
+    public init(address: String, prefix: Int, servers: [String], dnsServers: [String], domains: [String] = [], answered: [String] = [], mtu: Int, ipv6: TunnelIPv6? = nil) {
         self.address = address; self.prefix = prefix; self.servers = servers
-        self.dnsServers = dnsServers; self.domains = domains; self.mtu = mtu; self.ipv6 = ipv6
+        self.dnsServers = dnsServers; self.domains = domains; self.answered = answered; self.mtu = mtu; self.ipv6 = ipv6
     }
 }
 
@@ -49,7 +51,7 @@ public enum PreparedOpenVPNPlan {
         }
         let plan = try IPv4ConstrainedPolicyCompiler.compile(policy, capabilities: .openVPN, context: context,
             constraints: .init(context: context, infrastructure: requirements), limits: limits)
-        let dns: ManagedDNSChoice = resolvers.isEmpty ? .keepSystemExplicitly :
+        let dns: ManagedDNSChoice = resolvers.isEmpty ? source.answered.isEmpty ? .keepSystemExplicitly : .answeredHere(domains: source.answered) :
             source.domains.isEmpty ? .tunnelDefault(servers: resolvers) : .tunnelMatching(servers: resolvers, domains: source.domains)
         return try ManagedSettingsDraft.prepare(plan, input: SettingsInput(context: context, addresses: [address], endpoints: servers,
             protocolPeers: [], dns: dns, mtu: .explicit(source.mtu), ipv6: source.ipv6),

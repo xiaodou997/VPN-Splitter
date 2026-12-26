@@ -23,7 +23,7 @@ struct ManagedSiteLookup: Sendable {
 
     private let tunnel: Bool
     @MainActor
-    init(_ provider: NEPacketTunnelProvider, _ resolvers: [PolicyCore.IPv4Address]) { tunnel = !resolvers.isEmpty }
+    init(_ provider: NEPacketTunnelProvider, _ resolvers: [PolicyCore.IPv4Address], own: OwnQuestions? = nil) { tunnel = !resolvers.isEmpty }
     private static func waits() -> Bool { lock.lock(); defer { lock.unlock() }; return silent }
     struct Answer: Sendable { var addresses = ManagedSiteAddresses(), complete = false }
     func addresses(_ name: String) async -> Answer {
@@ -32,4 +32,10 @@ struct ManagedSiteLookup: Sendable {
         return .init(addresses: .init(ipv4: Set(known.compactMap { try? PolicyCore.IPv4Address($0) }), ipv6: Set(known.compactMap { try? PolicyCore.IPv6Address($0) })),
                      complete: !known.isEmpty)
     }
+    /// For a program that waits: also a name without any address is an answer.
+    func answer(_ name: String) async -> NameAnswer {
+        let found = await addresses(name).addresses
+        return .init(ipv4: found.ipv4, ipv6: found.ipv6)
+    }
+    func forward(_ query: NameQuery) async -> Data? { query.name.hasPrefix("mail.") ? query.answer(.init()) : nil }
 }

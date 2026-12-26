@@ -23,6 +23,7 @@ TUNNEL_SOURCES = ("apps/macos/PacketTunnel/PacketTunnelProvider.swift",
                   "integrations/wireguard/ManagedTunnelSession.swift",
                   "integrations/wireguard/ManagedSites.swift",
                   "integrations/wireguard/ManagedSiteLookup.swift",
+                  "integrations/wireguard/ManagedNames.swift",
                   "integrations/wireguard/ManagedPacketFlowSession.swift")
 OPENVPN_SOURCES = ("integrations/openvpn/OpenVPNEngine.swift", "integrations/openvpn/ManagedOpenVPNSession.swift")
 

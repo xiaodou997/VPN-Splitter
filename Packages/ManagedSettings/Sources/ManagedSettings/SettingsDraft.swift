@@ -78,24 +78,35 @@ public struct ManagedSettingsDraft: Equatable, Sendable {
             let declaredDNS = Set(declared.filter { $0.role == .vpnDNS }.map { $0.cidr.networkAddress })
             guard declaredDNS == Set(servers), servers.allSatisfy({ plan.decision(for: $0).action == .vpn }) else { throw SettingsError.dnsRoute }
         }
+        // The empty domain means every name, and that is not what a list of names says.
+        func check(_ domains: [String]) throws {
+            guard (1...64).contains(domains.count), Set(domains).count == domains.count,
+                  domains.allSatisfy({ (1...253).contains($0.utf8.count) && $0.contains(".") }) else { throw SettingsError.dnsChoice }
+        }
+        var here: [IPv4CIDR] = []
         switch input.dns {
         case .keepSystemExplicitly: break
+        case .answeredHere(let domains):
+            try check(domains)
+            here = [try IPv4CIDR(address: TunnelNameServer.address, prefixLength: 32)]
         case .tunnelDefault(let servers):
             // Bypass has an explicit default route; Include must not accidentally take all DNS.
             guard mode == .bypass else { throw SettingsError.dnsChoice }
             try check(servers)
         case .tunnelMatching(let servers, let domains):
-            // The empty domain means every name, and that is not what a list of names says.
-            guard mode == .include, (1...64).contains(domains.count), Set(domains).count == domains.count,
-                  domains.allSatisfy({ (1...253).contains($0.utf8.count) && $0.contains(".") }) else { throw SettingsError.dnsChoice }
+            guard mode == .include else { throw SettingsError.dnsChoice }
+            try check(domains)
             try check(servers)
         }
         let vpn = plan.routes.filter { $0.action == .vpn }.map(\.cidr)
         let direct = plan.routes.filter { $0.action == .direct }.map(\.cidr)
-        guard !vpn.isEmpty else { throw SettingsError.emptyVPN }
+        guard !vpn.isEmpty || !here.isEmpty else { throw SettingsError.emptyVPN }
         // Include uses the compiler's VPN partition, never peer AllowedIPs or interface CIDRs.
         // Bypass uses /0 plus the compiler's disjoint DIRECT partition as explicit exclusions.
-        let included = try mode == .include ? vpn : [IPv4CIDR("0.0.0.0/0")]
+        // The provider's own server needs its route also where a rule excludes its network.
+        let included = try ((mode == .include ? vpn : [IPv4CIDR("0.0.0.0/0")]) + here.filter { server in
+            mode == .bypass || !vpn.contains { $0.contains(server.networkAddress) }
+        }).sorted()
         // Include installs nothing for the rest: it never enters the tunnel, and a list of
         // exclusions would become routes of its own over the user's other networks.
         // Bypass leaves out what never uses a default route: the interface's own address and

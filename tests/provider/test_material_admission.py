@@ -73,7 +73,7 @@ class MaterialAdmissionTests(unittest.TestCase):
             # Entire PolicyCore/importer, complete material and planning declarations.
             # Exclude unrelated workspace/vault/UI declarations at unique source boundaries.
             core = ROOT / 'Packages/PolicyCore/Sources/PolicyCore'
-            library('PolicyCore', [core / n for n in ['IPv4.swift', 'IPv6.swift', 'Policy.swift', 'Compiler.swift', 'Constraints.swift', 'NameAnswers.swift']])
+            library('PolicyCore', [core / n for n in ['IPv4.swift', 'IPv6.swift', 'Policy.swift', 'Compiler.swift', 'Constraints.swift', 'NameAnswers.swift', 'Wildcards.swift']])
             app = ROOT / 'Packages/AppCore/Sources/AppCore'
             for name, marker in [('Credentials.swift', '/// Only this internal envelope'), ('WireGuardPlanning.swift', '/// Confirmation creates a NEW profile')]:
                 source = (app / name).read_text()

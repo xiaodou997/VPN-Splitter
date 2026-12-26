@@ -103,19 +103,19 @@ final class ManagedTrafficRulesTests: XCTestCase {
         answers.record("gone.example.com", .init(ipv4: []), at: 0)
         let names = "a.example.com\nshared.example.com\nserver.example.com\nfake.example.com\ngone.example.com\nnew.example.com\n10.0.0.0/24"
         let direct = [net("203.0.113.9/32")]
-        var (policy, _, states) = try rules(names).resolved(answers, direct: direct, resolvers: [], ranges6: [])
+        var (policy, _, states) = try rules(names).resolved(answers, filter: rules(names).filter(direct: direct, resolvers: []), ranges6: [])
         XCTAssertEqual(states, [.used(2), .used(1), .unusable, .unusable, .unanswered, .looking])
         XCTAssertEqual(written(policy), ["vpn 10.0.0.0/24", "vpn 198.51.100.1/32"]) // Once each, and nothing that is covered already.
         XCTAssertEqual(Set(policy.rules.map(\.id)).count, policy.rules.count)
         // A peer that accepts less.
-        (policy, _, states) = try rules(names).resolved(answers, direct: direct, resolvers: [], ranges: [net("10.0.0.0/8")], ranges6: [])
+        (policy, _, states) = try rules(names).resolved(answers, filter: rules(names).filter(direct: direct, resolvers: [], ranges: [net("10.0.0.0/8")]), ranges6: [])
         XCTAssertEqual(states.prefix(2), [.used(1), .unusable]); XCTAssertEqual(written(policy), ["vpn 10.0.0.0/24"])
         // The other way round the server is direct anyway, and the resolver in use stays on the VPN.
-        (policy, _, states) = try rules(names, .unlisted).resolved(answers, direct: direct, resolvers: [ip("198.51.100.1")], ranges6: [])
+        (policy, _, states) = try rules(names, .unlisted).resolved(answers, filter: rules(names, .unlisted).filter(direct: direct, resolvers: [ip("198.51.100.1")]), ranges6: [])
         XCTAssertEqual(states, [.used(1), .unusable, .used(1), .unusable, .unanswered, .looking])
         XCTAssertEqual(written(policy), ["direct 10.0.0.0/24", "direct 203.0.113.9/32"])
         let plain = try rules("10.0.0.0/8")
-        XCTAssertEqual(plain.resolved(answers, direct: direct, resolvers: [], ranges6: []).policy, plain.policy)
+        XCTAssertEqual(plain.resolved(answers, filter: plain.filter(direct: direct, resolvers: []), ranges6: []).policy, plain.policy)
     }
     func testIPv6OfWebsitesIsRoutedWhetherTheVPNCarriesItOrNot() throws {
         func ip6(_ text: String) -> IPv6Address { try! IPv6Address(text) }
@@ -126,16 +126,45 @@ final class ManagedTrafficRulesTests: XCTestCase {
         answers.record("gone.example.com", .init(), at: 0)
         let names = "both.example.com\nsix.example.com\nodd.example.com\ngone.example.com\nnew.example.com"
         // The VPN has no IPv6: the addresses are routed to it all the same, but only IPv4 works.
-        var result = try rules(names).resolved(answers, direct: [], resolvers: [], ranges6: [])
+        var result = try rules(names).resolved(answers, filter: rules(names).filter(direct: [], resolvers: []), ranges6: [])
         XCTAssertEqual(result.sites, [.used(1), .unusable, .unusable, .unanswered, .looking])
         XCTAssertEqual(result.sites6, [ip6("64:ff9b::1"), ip6("2001:db8::1"), ip6("2001:db8::2")]) // In order and once each.
         XCTAssertEqual(written(result.policy), ["vpn 198.51.100.1/32"])
-        result = try rules(names).resolved(answers, direct: [], resolvers: [], ranges6: [IPv6CIDR("2001:db8::/32")])
+        result = try rules(names).resolved(answers, filter: rules(names).filter(direct: [], resolvers: []), ranges6: [IPv6CIDR("2001:db8::/32")])
         XCTAssertEqual(result.sites, [.used(3), .used(1), .unusable, .unanswered, .looking]); XCTAssertEqual(result.sites6.count, 3)
         // The other way round they are reached directly, whatever the VPN carries.
-        result = try rules(names, .unlisted).resolved(answers, direct: [], resolvers: [], ranges6: [])
+        result = try rules(names, .unlisted).resolved(answers, filter: rules(names, .unlisted).filter(direct: [], resolvers: []), ranges6: [])
         XCTAssertEqual(result.sites, [.used(3), .used(2), .unusable, .unanswered, .looking]); XCTAssertEqual(result.sites6.count, 3)
         XCTAssertTrue(answers.knows("six.example.com")); XCTAssertFalse(answers.knows("gone.example.com")); XCTAssertFalse(answers.knows("new.example.com"))
+    }
+    func testNamesBelowAWildcard() throws {
+        func ip6(_ text: String) -> IPv6Address { try! IPv6Address(text) }
+        let value = try rules("a.example.org\n*.example.com\n*.cdn.example.com\n10.0.0.0/24")
+        XCTAssertEqual(value.sites, ["a.example.org"]); XCTAssertEqual(value.wildcards, ["example.com", "cdn.example.com"])
+        XCTAssertEqual(value.entries, ["a.example.org", "*.example.com", "*.cdn.example.com"]); XCTAssertEqual(value.domains, ["a.example.org", "example.com", "cdn.example.com"])
+        for wrong in ["*.com", "*example.com", "www.*.com", "*.*.example.com", "*", "*.", "*.10.0.0.1", "*.Example.com"] { reject(.policy) { _ = try rules(wrong) } }
+        reject(.wildcardLimit) { _ = try rules((0...16).map { "*.n\($0).example.com" }.joined(separator: "\n")) }
+        XCTAssertNoThrow(try rules(((0..<16).map { "*.n\($0).example.com" } + (0..<32).map { "n\($0).example.com" }).joined(separator: "\n")))
+        XCTAssertEqual(try rules("*.example.com").resolvers(["10.0.0.53"], direct: []), [ip("10.0.0.53")])
+
+        let filter = value.filter(direct: [net("192.168.1.0/24")], resolvers: [])
+        var wild = ManagedWildcardAnswers()
+        func give(_ name: String, _ found: ManagedSiteAddresses) -> ManagedSiteAddresses { wild.give(name, found, filter, wildcards: value.wildcards, at: 1) }
+        let both = ManagedSiteAddresses(ipv4: [ip("198.51.100.1"), ip("192.168.1.5")], ipv6: [ip6("2001:db8::1"), ip6("fe80::1")])
+        XCTAssertEqual(give("www.example.com", both), .init(ipv4: [ip("198.51.100.1")], ipv6: [ip6("2001:db8::1")]))
+        XCTAssertEqual(give("x.cdn.example.com", .init(ipv4: [ip("192.168.1.5")])), .init(ipv4: [ip("192.168.1.5")])) // As it is.
+        XCTAssertEqual(give("www.example.net", both), both)
+        XCTAssertTrue(wild.holds("www.example.com", .init(ipv4: [ip("198.51.100.1")]))); XCTAssertFalse(wild.holds("m.example.com", .init(ipv4: [ip("198.51.100.1")])))
+        var result = value.resolved(.init(), wild: wild, filter: filter, ranges6: [])
+        XCTAssertEqual(result.sites, [.looking, .used(1), .unusable]); XCTAssertEqual(result.sites6, [ip6("2001:db8::1")])
+        XCTAssertEqual(written(result.policy), ["vpn 10.0.0.0/24", "vpn 198.51.100.1/32"])
+        // The same address for two names, one of them below the closer entry.
+        _ = give("m.example.com", .init(ipv4: [ip("198.51.100.1")])); _ = give("y.cdn.example.com", .init(ipv4: [ip("10.0.0.9")]))
+        result = value.resolved(.init(), wild: wild, filter: filter, ranges6: [])
+        XCTAssertEqual(result.sites, [.looking, .used(2), .used(1)]); XCTAssertEqual(written(result.policy), ["vpn 10.0.0.0/24", "vpn 198.51.100.1/32"])
+        // On a network where it cannot be used any more it is left out, and the names with it.
+        result = value.resolved(.init(), wild: wild, filter: value.filter(direct: [net("198.51.100.0/24")], resolvers: []), ranges6: [])
+        XCTAssertEqual(result.sites, [.looking, .looking, .used(1)]); XCTAssertEqual(written(result.policy), ["vpn 10.0.0.0/24"])
     }
     func testTheReportKeepsOrderAndRefusesNonsense() throws {
         let report = ManagedRunReport(answered: true, server: 2, traffic: .init(sent: 258, received: 1 << 40), sites: [.looking, .used(8), .unusable, .unanswered, .used(1)])

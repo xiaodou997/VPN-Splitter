@@ -80,3 +80,22 @@ private func prepare(_ source: OpenVPNPlanSource = source(), _ policy: IPv4Polic
     let twice = try #require(TunnelIPv6(defaultAction: .direct, sites: site, assigned: site + site, mtu: 1400))
     #expect(throws: SettingsError.invalidAddress) { try draft(twice, list) }
 }
+@Test func namesBelowWildcardsAreAnsweredInsideTheTunnel() throws {
+    func source(_ answered: [String]) -> OpenVPNPlanSource {
+        .init(address: "10.8.0.6", prefix: 24, servers: ["198.51.100.20"], dnsServers: [], answered: answered, mtu: 1400)
+    }
+    // Nothing is known yet, and still there is something to connect for.
+    var draft = try prepare(source(["example.com"]), IPv4Policy(defaultAction: .direct, rules: []))
+    #expect(draft.input.dns == .answeredHere(domains: ["example.com"]))
+    #expect(draft.includedRoutes.map(\.cidr.description) == ["192.0.2.53/32"])
+    // Once, also where the list already has its network, and never left out by it.
+    draft = try prepare(source(["example.com"]), policy("192.0.2.0/24", .vpn, other: .direct))
+    #expect(draft.includedRoutes.map(\.cidr.description) == ["192.0.2.0/24"])
+    draft = try prepare(source(["example.com"]), policy("192.0.2.0/24", .direct, other: .vpn))
+    #expect(draft.includedRoutes.map(\.cidr.description) == ["0.0.0.0/0", "192.0.2.53/32"])
+    #expect(draft.excludedRoutes.contains { $0.cidr.description == "192.0.2.0/24" })
+    // The empty domain would be every name of this Mac.
+    for wrong in [[""], ["example.com", "example.com"], ["com"], (0...64).map { "n\($0).example.com" }] {
+        #expect(throws: SettingsError.dnsChoice) { try prepare(source(wrong), policy("10.9.0.0/16", .vpn, other: .direct)) }
+    }
+}

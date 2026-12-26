@@ -87,7 +87,7 @@ class SiteLookupTests(unittest.TestCase):
                 done = subprocess.run(arguments, capture_output=True, text=True, cwd=work, timeout=timeout)
                 self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
                 return done.stdout
-            for name in ['PolicyCore', 'AppCore', 'ProviderConfiguration']:
+            for name in ['PolicyCore', 'AppCore', 'ProviderConfiguration', 'ManagedSettings']:
                 run([*swift, '-D', 'SWIFT_PACKAGE', '-emit-library', '-emit-module', '-module-name', name, *['-l' + n for n in built],
                      *map(str, sorted((ROOT / 'Packages' / name / 'Sources' / name).glob('*.swift'))), '-o', str(work / f'lib{name}.dylib')])
                 built.append(name)

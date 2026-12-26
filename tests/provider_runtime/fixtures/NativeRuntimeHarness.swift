@@ -224,6 +224,49 @@ private func applied6() -> String { String(Trace.shared.read().last { $0.hasPref
         precondition(applied6() == "fd5b:7c1e:9a42::1 ::/0 - ", applied6())
         run.stop(); await finished()
 
+        // Everything below a name. Its addresses are only known once a program asks, and the program
+        // hears of them after the system has their routes. Nothing else of the VPN's resolver is touched.
+        func ask(_ name: String, _ kind: UInt8 = 1, to server: String = "1.1.1.1", id: UInt16 = 77) -> Bool {
+            SplitterPacketFlowBackend.refuses!(Asking.packet(name, kind, to: server, id: id))
+        }
+        ManagedSiteLookup.become(vpn: ["www.e.invalid": ["198.51.100.20", "198.51.100.40", "198.51.100.60", "198.51.100.80", "198.51.100.90"], "lan.e.invalid": ["192.168.1.7"],
+                                       "e.invalid": ["198.51.100.20"], "six.e.invalid": ["2001:db8::1"]])
+        run = try Run(rules: "*.e.invalid"); await run.connected()
+        precondition(applied() == "1.1.1.1 dns 1.1.1.1 for e.invalid" && sites(run) == [.looking], "\(Trace.shared.read())")
+        precondition(!ask("www.other.invalid") && !ask("www.e.invalid", 15) && !ask("www.e.invalid", to: "1.0.0.1")) // Not for here.
+        precondition(ask("www.e.invalid") && ask("www.e.invalid", 28, id: 78))
+        await wait { run.provider.packetFlow.received.count == 2 }
+        precondition(Asking.replies(run.provider, "www.e.invalid") == ["198.51.100.20,198.51.100.40,198.51.100.60,198.51.100.80"]) // A few are enough.
+        precondition(Asking.replies(run.provider, "www.e.invalid", .ipv6, id: 78) == [""])
+        precondition(applied() == "1.1.1.1,198.51.100.20,198.51.100.40,198.51.100.60,198.51.100.80 dns 1.1.1.1 for e.invalid" && count("apply") == 2, "\(Trace.shared.read())")
+        precondition(sites(run) == [.used(1)] && count("reasserting") == 0 && count("engineRefresh") == 0)
+        // Known addresses need no new settings. One that cannot use the VPN is told as it is.
+        precondition(ask("www.e.invalid", id: 79) && ask("lan.e.invalid")); await wait { run.provider.packetFlow.received.count == 4 }
+        precondition(Asking.replies(run.provider, "lan.e.invalid") == ["192.168.1.7"] && !applied().contains("192.168.1.7"), applied())
+        precondition(ask("e.invalid") && ask("six.e.invalid", 28)); await wait { run.provider.packetFlow.received.count == 6 }
+        // Refused by the engine, because the file has no IPv6, and so it does not count.
+        precondition(Asking.replies(run.provider, "six.e.invalid", .ipv6) == ["2001:db8::1"] && applied6().contains("2001:db8::1/128") && sites(run) == [.used(2)], "\(sites(run)!)")
+        // Another network keeps what programs use.
+        ManagedUnderlayMonitor.latest!.become(.success(.init(gateway: "10.1.2.1", lan: "10.1.2.0/24"))); await wait { count("network_followed") == 1 }
+        precondition(applied().contains("198.51.100.20") && sites(run) == [.used(2)])
+        run.stop(); await wait { run.provider.packetFlow.received.count == 6 }; await finished()
+        // The VPN has no resolver: this program is the server for these names, and for nothing else.
+        for (scope, first, second) in [
+            (.listed, "192.0.2.53 dns 192.0.2.53 for e.invalid", "192.0.2.53,198.51.100.20 dns 192.0.2.53 for e.invalid"),
+            (.unlisted, "0.0.0.0,192.0.2.53 - 192.168.1.0,203.0.113.9 dns 192.0.2.53 for e.invalid", "0.0.0.0,192.0.2.53 - 192.168.1.0,198.51.100.20,203.0.113.9 dns 192.0.2.53 for e.invalid")
+        ] as [(ManagedTrafficScope, String, String)] {
+            ManagedSiteLookup.become(vpn: ["www.e.invalid": ["198.51.100.66"]], system: ["www.e.invalid": ["198.51.100.20"], "fake.e.invalid": ["198.18.0.9"]])
+            run = try Run(rules: "*.e.invalid", scope: scope, dns: "192.168.1.1"); await run.connected()
+            precondition(applied() == first, applied())
+            precondition(ask("fake.e.invalid", to: "192.0.2.53", id: 80)); await wait { sites(run) == [.unusable] }
+            await wait { Asking.replies(run.provider, "fake.e.invalid", id: 80) == ["198.18.0.9"] }
+            precondition(ask("www.e.invalid", to: "192.0.2.53")); await wait { run.provider.packetFlow.received.count == 2 }
+            precondition(applied() == second && Asking.replies(run.provider, "www.e.invalid") == ["198.51.100.20"] && sites(run) == [.used(1)], applied())
+            precondition(ask("mail.e.invalid", 15, to: "192.0.2.53") && ask("www.other.invalid", to: "192.0.2.53")); await wait { run.provider.packetFlow.received.count == 4 }
+            precondition(Asking.replies(run.provider, "www.other.invalid") == ["refused"])
+            run.stop(); await finished()
+        }
+
         // Reasons found before anything is changed.
         for (first, server, rules, reason) in [
             (.failure(.network), "203.0.113.9:51820", "10.77.0.0/24", .network),

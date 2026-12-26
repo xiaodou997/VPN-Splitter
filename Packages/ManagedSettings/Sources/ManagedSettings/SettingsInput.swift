@@ -35,12 +35,21 @@ public struct TunnelIPv4Address: Equatable, Sendable {
     }
 }
 
+/// The server for the names below wildcards when the VPN has none of its own. It exists only
+/// inside the tunnel, where the provider answers for it. An address for examples (RFC 5737), so
+/// it is in nobody's way (ADR-RULE-WILD-01).
+public enum TunnelNameServer {
+    public static let address = IPv4Address(rawValue: 0xC000_0235)
+}
+
 /// No implicit DNS fallback. Keeping system DNS requires a caller's explicit choice.
 public enum ManagedDNSChoice: Equatable, Sendable {
     case keepSystemExplicitly
     case tunnelDefault(servers: [IPv4Address])
     /// Only these names, and what is below them, are looked up through the tunnel.
     case tunnelMatching(servers: [IPv4Address], domains: [String])
+    /// The same for `TunnelNameServer`. The rest keeps the system's resolvers.
+    case answeredHere(domains: [String])
 }
 
 /// Explicit IPv4 MTU or the upstream macOS overhead candidate, not path discovery.

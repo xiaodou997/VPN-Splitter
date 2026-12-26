@@ -21,6 +21,8 @@ final class OpenVPNEngine: @unchecked Sendable {
         static func from(_ context: UnsafeMutableRawPointer?) -> Run { Unmanaged<Run>.fromOpaque(context!).takeUnretainedValue() }
     }
     private let flow: NEPacketTunnelFlow
+    /// Whether a packet is answered here instead of going into the core.
+    private let takes: @Sendable (Data) -> Bool
     private let count: @Sendable (Int, Int) -> Void
     private let signal: @Sendable (Int, OpenVPNSignal) -> Void
     private let control = DispatchQueue(label: "vpnsplitter.openvpn.control")
@@ -34,9 +36,9 @@ final class OpenVPNEngine: @unchecked Sendable {
     private var ended = false
 
     /// `count` gets the bytes of the packets that went into and came out of the core.
-    init(provider: NEPacketTunnelProvider, count: @escaping @Sendable (_ sent: Int, _ received: Int) -> Void,
+    init(provider: NEPacketTunnelProvider, takes: @escaping @Sendable (Data) -> Bool, count: @escaping @Sendable (_ sent: Int, _ received: Int) -> Void,
          signal: @escaping @Sendable (Int, OpenVPNSignal) -> Void) {
-        flow = provider.packetFlow; self.count = count; self.signal = signal
+        flow = provider.packetFlow; self.takes = takes; self.count = count; self.signal = signal
     }
 
     /// Replaces a running core, for instance when the server moved to another address.
@@ -103,7 +105,7 @@ final class OpenVPNEngine: @unchecked Sendable {
                 lazy var stopped: Bool = { self.lock.lock(); defer { self.lock.unlock() }; return self.ended }()
                 self.send(zip(packets, protocols).compactMap { packet, family in
                     switch family.int32Value {
-                    case AF_INET: return packet
+                    case AF_INET: return self.takes(packet) ? nil : packet
                     case AF_INET6: return self.admit(packet)
                     default: return nil
                     }

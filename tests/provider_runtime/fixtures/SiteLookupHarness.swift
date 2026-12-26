@@ -3,6 +3,7 @@
 import Foundation
 import Network
 import PolicyCore
+import ProviderConfiguration
 
 @main struct SiteLookupHarness {
     static func loopback() async -> NWInterface {
@@ -20,8 +21,8 @@ import PolicyCore
         (found.addresses.ipv4.sorted().map(\.description) + found.addresses.ipv6.sorted().map(\.description)).joined(separator: ",") + (found.complete ? "" : " open")
     }
     static func main() async {
-        let port = NWEndpoint.Port(CommandLine.arguments[1])!, interface = await loopback()
-        let lookup = ManagedSiteLookup(resolvers: ["127.0.0.1"], interface: interface, port: port)
+        let server = NameServer("127.0.0.1", port: UInt16(CommandLine.arguments[1])!), interface = await loopback()
+        let lookup = ManagedSiteLookup(resolvers: [server], interface: interface)
         await withTaskGroup(of: String.self) { group in
             for name in CommandLine.arguments.dropFirst(2) {
                 group.addTask { name + "=" + text(await lookup.addresses(name)) }
@@ -29,7 +30,7 @@ import PolicyCore
             for await line in group { print(line) }
         }
         // Without the tunnel's interface nothing is asked on the open network.
-        let blind = ManagedSiteLookup(resolvers: ["127.0.0.1"], interface: nil, port: port)
+        let blind = ManagedSiteLookup(resolvers: [server], interface: nil)
         print("blind=" + text(await blind.addresses("plain.test")))
         // Without resolvers the system answers; this name never leaves the Mac.
         let system = ManagedSiteLookup(resolvers: [], interface: nil)

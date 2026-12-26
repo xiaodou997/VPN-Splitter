@@ -12,14 +12,15 @@ final class ManagedSites {
     private(set) var answers = ManagedSiteAnswers()
     private let names: [String]
     private weak var provider: NEPacketTunnelProvider?
+    private let own: OwnQuestions
     private let changed: () -> Void
     private var asked: [PolicyCore.IPv4Address]?
     private var task: Task<Void, Never>?
     /// The first answers are there, or nobody waits for them any more.
     private var told = false
 
-    init(_ names: [String], _ provider: NEPacketTunnelProvider, changed: @escaping () -> Void) {
-        self.names = names; self.provider = provider; self.changed = changed
+    init(_ names: [String], _ provider: NEPacketTunnelProvider, own: OwnQuestions, changed: @escaping () -> Void) {
+        self.names = names; self.provider = provider; self.own = own; self.changed = changed
     }
 
     /// `resolvers` are the VPN's and are asked through the tunnel. None: the system's own.
@@ -46,7 +47,7 @@ final class ManagedSites {
     /// and the system settings change at most twice. True when nothing about any of them is open.
     private func round(_ resolvers: [PolicyCore.IPv4Address]) async -> Bool {
         guard let provider else { return false }
-        let lookup = ManagedSiteLookup(provider, resolvers), names = names
+        let lookup = ManagedSiteLookup(provider, resolvers, own: own), names = names
         return await withTaskGroup(of: (String, ManagedSiteLookup.Answer)?.self) { group in
             group.addTask { try? await Task.sleep(for: .seconds(2)); return nil }
             var waiting = names.makeIterator(), open = names.count, complete = true

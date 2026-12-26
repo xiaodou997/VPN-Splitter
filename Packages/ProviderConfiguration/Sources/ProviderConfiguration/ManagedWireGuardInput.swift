@@ -21,6 +21,7 @@ public enum ManagedWireGuardInputError: String, Error, Equatable, Sendable {
     case policy = "E_MANAGED_WG_POLICY"
     case policyLimit = "E_MANAGED_WG_POLICY_LIMIT"
     case siteLimit = "E_MANAGED_WG_SITE_LIMIT"
+    case wildcardLimit = "E_MANAGED_WG_WILDCARD_LIMIT"
     case infrastructureConflict = "E_MANAGED_WG_INFRASTRUCTURE"
     case outsideAllowedIPs = "E_MANAGED_WG_RANGE"
     case partialAllowedIPs = "E_MANAGED_WG_PARTIAL"
@@ -40,6 +41,7 @@ public enum ManagedWireGuardInputError: String, Error, Equatable, Sendable {
         case .policy: return "清单里有无法识别的内容；未应用任何规则。"
         case .policyLimit: return "请输入 1–256 条 IPv4 CIDR 或网站，规则文本及归档各不超过 64 KiB。"
         case .siteLimit: return "一份清单最多打开 32 个网站。"
+        case .wildcardLimit: return "以 *. 开头的项目最多同时打开 16 个。"
         case .infrastructureConflict: return "VPN 规则与端点、接口自身或保留地址冲突；不会改写明确规则来绕过冲突。"
         case .outsideAllowedIPs: return "指定 VPN 网段超出 Peer 的 AllowedIPs；请核对规则和原配置，不会自动扩大协议权限。"
         case .partialAllowedIPs: return "Peer 的 AllowedIPs 没有覆盖全部地址，不能默认走 VPN；不会自动扩大协议权限。"
@@ -193,7 +195,7 @@ public enum ManagedWireGuardInput {
                 context: context, constraints: .init(context: context, infrastructure: fixed, wireGuardPeers: peers),
                 limits: .init(maxRules: maximumRules + fixed.count))
             let count = checked.routes.filter { $0.action == .vpn }.count
-            guard count > 0 || !list.sites.isEmpty else { throw ManagedWireGuardInputError.policy }
+            guard count > 0 || !list.entries.isEmpty else { throw ManagedWireGuardInputError.policy }
             return count
         } catch let error as PolicyCompilationError { throw reason(error, list.policy) }
         catch let error as ManagedWireGuardInputError { throw error }

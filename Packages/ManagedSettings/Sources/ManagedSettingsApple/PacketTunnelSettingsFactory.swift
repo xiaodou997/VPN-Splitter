@@ -35,6 +35,7 @@ public enum PacketTunnelSettingsFactory {
         switch draft.input.dns {
         case .keepSystemExplicitly: result.dnsSettings = nil
         case .tunnelDefault(let servers): result.dnsSettings = resolvers(servers.map(\.description), for: [""])
+        case .answeredHere(let domains): result.dnsSettings = resolvers([TunnelNameServer.address.description], for: domains)
         case .tunnelMatching(let servers, let domains): result.dnsSettings = resolvers(servers.map(\.description), for: domains)
         }
         switch draft.input.mtu {

@@ -18,8 +18,9 @@ public enum SplitterPacketFlowError: String, Error, Sendable {
 /// Protocol engine + the originating Provider's PUBLIC packetFlow, not a new utun.
 /// Does not generate/apply NE routes or DNS. The host must first obtain a current
 /// authorized plan and successful system-settings completion, then start on a worker.
-/// Only resolved IPv4 servers and an interface without DNS are admitted. IPv6 packets first go
-/// to `refuse`: nil means that the peers carry it, anything else is the answer to its sender.
+/// Only resolved IPv4 servers and an interface without DNS are admitted. Every packet first goes
+/// to `refuse`: nil means that the peers get it, anything else is the answer to its sender, and
+/// an empty one means that there is none or that it follows later.
 /// `count` gets the bytes of the packets that went into and came out of the engine.
 public final class SplitterPacketFlowBackend: @unchecked Sendable,
     CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
@@ -144,8 +145,8 @@ private final class PacketPump: @unchecked Sendable {
                 var sent = 0
                 for (packet, family) in zip(packets, protocols) where [AF_INET, AF_INET6].contains(family.int32Value) && (20...self.mtu).contains(packet.count) {
                     guard self.active() == expected else { return }
-                    if family.int32Value == AF_INET6, let answer = self.refuse(packet) {
-                        if !answer.isEmpty { _ = self.deliver(answer, AF_INET6, expected) }
+                    if let answer = self.refuse(packet) {
+                        if !answer.isEmpty { _ = self.deliver(answer, family.int32Value, expected) }
                         continue
                     }
                     let written = packet.withUnsafeBytes { raw -> Int32 in

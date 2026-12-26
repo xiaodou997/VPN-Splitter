@@ -16,10 +16,11 @@ private final class FlowEngineWorker: @unchecked Sendable {
     private var backend: SplitterPacketFlowBackend?
     let mtu: Int
     private let gate: ManagedIPv6Gate
+    private let tap: ManagedNameTap
     private let epoch: FlowEpoch
     private let failure: @Sendable () -> Void
-    init(provider: NEPacketTunnelProvider, plan: FlowPlan, epoch: FlowEpoch, failure: @escaping @Sendable () -> Void) {
-        self.provider = provider; mtu = plan.mtu; gate = plan.gate; self.epoch = epoch; self.failure = failure
+    init(provider: NEPacketTunnelProvider, plan: FlowPlan, tap: ManagedNameTap, epoch: FlowEpoch, failure: @escaping @Sendable () -> Void) {
+        self.provider = provider; mtu = plan.mtu; gate = plan.gate; self.tap = tap; self.epoch = epoch; self.failure = failure
     }
     /// The box moves a configuration nobody else keeps to this queue.
     struct Configuration: @unchecked Sendable { let value: TunnelConfiguration }
@@ -29,7 +30,9 @@ private final class FlowEngineWorker: @unchecked Sendable {
             guard let provider, epoch.current() != nil else { reply(.failure(.staleIdentity)); return }
             do {
                 backend = try SplitterPacketFlowBackend.start(provider: provider, configuration: configuration.value,
-                    mtu: mtu, isCurrent: { [epoch] in epoch.current() != nil }, refuse: { [gate] in gate.refusal($0) },
+                    mtu: mtu, isCurrent: { [epoch] in epoch.current() != nil }, refuse: { [gate, tap] packet in
+                        packet.first.map { $0 >> 4 } == 4 ? tap.takes(packet) ? Data() : nil : gate.refusal(packet)
+                    },
                     count: { [epoch] in epoch.authorization.count(sent: $0, received: $1) }, failure: { [failure] _ in failure() })
                 reply(.success(()))
                 watchHandshake(0)
@@ -66,9 +69,10 @@ private struct FlowPlan {
     let resolvers: [PolicyCore.IPv4Address]
     let sites: [ManagedSiteState]
     let gate: ManagedIPv6Gate
+    let filter: ManagedTrafficRules.Filter
     let mtu: Int
 
-    init(_ native: ManagedWireGuardNativeInput, input: CheckedManagedWireGuardInput, answers: ManagedSiteAnswers, servers: [String?], network: ManagedUnderlaySnapshot,
+    init(_ native: ManagedWireGuardNativeInput, input: CheckedManagedWireGuardInput, answers: ManagedSiteAnswers, wild: ManagedWildcardAnswers, servers: [String?], network: ManagedUnderlaySnapshot,
          limit: Int?, context: PlanContext) throws {
         guard zip(native.serverNames, servers).allSatisfy({ $0 == nil || $1 != nil }) else { throw ManagedRunFailure.serverName }
         self.network = network; self.servers = servers
@@ -93,16 +97,17 @@ private struct FlowPlan {
             let accepted = value.peers.map { $0.allowedIPs.map(\.stringRepresentation).filter { !$0.contains(":") } }
             let ranges = try accepted.joined().map { try IPv4CIDR($0) }
             resolvers = rules.resolvers(input.part.dnsServers, direct: outside, ranges: ranges)
-            let (policy, sites6, sites) = rules.resolved(answers, direct: outside, resolvers: resolvers, ranges: ranges, ranges6: gate.ranges)
+            filter = rules.filter(direct: outside, resolvers: resolvers, ranges: ranges)
+            let (policy, sites6, sites) = rules.resolved(answers, wild: wild, filter: filter, ranges6: gate.ranges)
             self.sites = sites
-            guard policy.defaultAction == .vpn || !policy.rules.isEmpty || !resolvers.isEmpty else { throw ManagedRunFailure.siteName }
+            guard policy.defaultAction == .vpn || !policy.rules.isEmpty || !resolvers.isEmpty || !rules.wildcards.isEmpty else { throw ManagedRunFailure.siteName }
             let source = WireGuardPlanSource(addresses: value.interface.addresses.map(\.stringRepresentation),
                 dnsServers: resolvers.map(\.description), searchDomains: [], mtu: mtu,
                 peers: zip(value.peers, accepted).map { .init(endpoint: $0.endpoint?.stringRepresentation, allowedIPs: $1) },
                 ipv6: TunnelIPv6(defaultAction: policy.defaultAction, sites: sites6, assigned: input.part.addresses6, mtu: mtu))
             draft = try PreparedWireGuardPlan.prepare(source: source, policy: ManagedWireGuardInput.keepingDirect(policy, direct),
-                context: context, underlay: underlay, dnsSelection: resolvers.isEmpty ? .keepSystemExplicitly :
-                    policy.defaultAction == .vpn ? .useConfigurationAsDefault : .useConfigurationFor(rules.sites)).settings
+                context: context, underlay: underlay, dnsSelection: resolvers.isEmpty ? rules.wildcards.isEmpty ? .keepSystemExplicitly : .answerHere(rules.wildcards) :
+                    policy.defaultAction == .vpn ? .useConfigurationAsDefault : .useConfigurationFor(rules.domains)).settings
         } catch let error as ManagedRunFailure { throw error } catch let error as PolicyCompilationError {
             throw error.diagnostics.contains { $0.code == .infrastructureConflict } ? ManagedRunFailure.ruleConflict : .configuration
         } catch { throw ManagedRunFailure.configuration }
@@ -122,10 +127,10 @@ private final class FlowPreparedBackend: PreparedProviderBackend {
     private(set) var settingsApplied = false
     private let configuration: FlowEngineWorker.Configuration
     private weak var provider: NEPacketTunnelProvider?
-    init(provider: NEPacketTunnelProvider, plan: FlowPlan, epoch: FlowEpoch,
+    init(provider: NEPacketTunnelProvider, plan: FlowPlan, tap: ManagedNameTap, epoch: FlowEpoch,
          event: @escaping (String) -> Void, failed: @escaping @Sendable () -> Void) throws {
         identity = epoch.identity; self.epoch = epoch; self.provider = provider; configuration = plan.configuration
-        worker = FlowEngineWorker(provider: provider, plan: plan, epoch: epoch, failure: failed)
+        worker = FlowEngineWorker(provider: provider, plan: plan, tap: tap, epoch: epoch, failure: failed)
         settings = try PacketFlowSettingsGate(apply: Self.applying(plan, provider, epoch), clear: { [weak provider] reply in
             guard let provider else { reply(false); return }
             provider.setTunnelNetworkSettings(nil) { @Sendable error in reply(error == nil) }
@@ -184,6 +189,7 @@ final class ManagedPacketFlowSession: ManagedTunnelSession {
     private var changed = false
     private var found: [String?]?
     private var sites: ManagedSites!
+    private var names: ManagedNames!
     private var moved = false
     private var controller: ProviderSessionController!
     private(set) var reason: ManagedRunFailure?
@@ -197,7 +203,8 @@ final class ManagedPacketFlowSession: ManagedTunnelSession {
         controller = ProviderSessionController(identity: id, currentIdentity: { [epoch] in epoch.current() },
             timeouts: try .init(load: .seconds(20), start: .seconds(15), stop: .seconds(10)),
             event: { [weak self] in self?.handle($0) })
-        sites = ManagedSites(input.rules.sites, provider) { [weak self] in self?.moved = true; self?.follow() }
+        names = ManagedNames(input.rules.wildcards, provider) { [weak self] in await self?.followNames() }
+        sites = ManagedSites(input.rules.sites, provider, own: names.own) { [weak self] in self?.moved = true; self?.follow() }
     }
     static func make(provider: NEPacketTunnelProvider, input: CheckedManagedWireGuardInput,
                      received: ManagedReceivedConfiguration, event: @escaping (String) -> Void) throws -> ManagedPacketFlowSession {
@@ -219,9 +226,10 @@ final class ManagedPacketFlowSession: ManagedTunnelSession {
                     self.reason = nil
                     let plan = try await self.first(native, servers)
                     guard let provider = self.provider, self.epoch.current() != nil else { throw ManagedRunFailure.unavailable }
-                    let backend = try FlowPreparedBackend(provider: provider, plan: plan, epoch: self.epoch, event: self.event,
+                    let backend = try FlowPreparedBackend(provider: provider, plan: plan, tap: self.names.tap, epoch: self.epoch, event: self.event,
                         failed: { [weak self] in Task { @MainActor in self?.end(.engine) } })
                     self.plan = plan; self.backend = backend
+                    self.names.use(plan.resolvers, plan.filter, mtu: plan.mtu)
                     ready(.success(backend))
                 } catch {
                     self.reason = error as? ManagedRunFailure ?? .configuration
@@ -232,7 +240,7 @@ final class ManagedPacketFlowSession: ManagedTunnelSession {
     }
     private func first(_ native: ManagedWireGuardNativeInput, _ servers: [String?]) async throws -> FlowPlan {
         func plan() throws -> FlowPlan {
-            try FlowPlan(native, input: input, answers: sites.answers, servers: servers, network: monitor.state.get(), limit: nil, context: context)
+            try FlowPlan(native, input: input, answers: sites.answers, wild: names.answers, servers: servers, network: monitor.state.get(), limit: nil, context: context)
         }
         do { return try plan() } catch ManagedRunFailure.siteName {
             // Only websites, and nothing of the VPN to ask: their addresses have to come first.
@@ -243,7 +251,7 @@ final class ManagedPacketFlowSession: ManagedTunnelSession {
         }
     }
     func stop(completion: @escaping ProviderSessionController.Completion) {
-        epoch.invalidate(); monitor.stop(); lookup?.cancel(); sites.stop()
+        epoch.invalidate(); monitor.stop(); lookup?.cancel(); sites.stop(); names.stop()
         controller.stop(completion: completion)
     }
     /// Also without a changed network: the sockets and the server's view are old.
@@ -260,6 +268,11 @@ final class ManagedPacketFlowSession: ManagedTunnelSession {
             }
             self?.following = nil
         }
+    }
+    /// Ends when the system has the routes for the names that were just answered.
+    private func followNames() async {
+        moved = true; follow()
+        while let task = following, epoch.current() != nil { await task.value }
     }
     private func useNetwork() async {
         guard let provider, let native, let old = plan else { return }
@@ -295,7 +308,7 @@ final class ManagedPacketFlowSession: ManagedTunnelSession {
     private func use(_ native: ManagedWireGuardNativeInput, servers: [String?], network: ManagedUnderlaySnapshot, refresh: Bool = true) async {
         guard let provider, let backend, let old = plan else { return }
         do {
-            let next = try FlowPlan(native, input: input, answers: sites.answers, servers: servers, network: network, limit: backend.worker.mtu, context: context)
+            let next = try FlowPlan(native, input: input, answers: sites.answers, wild: names.answers, servers: servers, network: network, limit: backend.worker.mtu, context: context)
             if next.needsSettings(after: old) {
                 if refresh { provider.reasserting = true }
                 do { try await backend.replace(with: next) } catch { throw ManagedRunFailure.settings }
@@ -303,6 +316,7 @@ final class ManagedPacketFlowSession: ManagedTunnelSession {
             }
             guard epoch.current() != nil else { return }
             plan = next
+            names.use(next.resolvers, next.filter, mtu: next.mtu)
             epoch.authorization.recordSites(next.sites)
             guard refresh else { return }
             backend.worker.refresh(next.configuration)
@@ -311,7 +325,7 @@ final class ManagedPacketFlowSession: ManagedTunnelSession {
     }
     private func end(_ failure: ManagedRunFailure?) {
         if reason == nil { reason = failure }
-        epoch.invalidate(); monitor.stop(); lookup?.cancel(); sites.stop()
+        epoch.invalidate(); monitor.stop(); lookup?.cancel(); sites.stop(); names.stop()
         controller.contextChanged()
     }
     private func handle(_ value: ProviderSessionEvent) {
@@ -334,7 +348,7 @@ final class ManagedPacketFlowSession: ManagedTunnelSession {
             }
             if started || failure == .cleanupUnconfirmed { provider?.cancelTunnelWithError((reason ?? .unavailable).error) }
         case .backendQuiescent:
-            epoch.invalidate(); monitor.stop(); sites.stop()
+            epoch.invalidate(); monitor.stop(); sites.stop(); names.stop()
             ManagedExtensionRuntime.shared?.finishRun(epoch.identity.session)
             event("backend_quiescent_network_restore_NOT_OBSERVED")
             ManagedSessionSlot.release(self)

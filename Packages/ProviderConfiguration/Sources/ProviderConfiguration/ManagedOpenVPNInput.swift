@@ -92,7 +92,7 @@ public enum ManagedOpenVPNInput {
                 context: context, constraints: .init(context: context, infrastructure: fixed),
                 limits: .init(maxRules: ManagedWireGuardInput.maximumRules + fixed.count))
             let count = plan.routes.filter { $0.action == .vpn }.count
-            guard count > 0 || !list.sites.isEmpty else { throw ManagedWireGuardInputError.policy }
+            guard count > 0 || !list.entries.isEmpty else { throw ManagedWireGuardInputError.policy }
             return count
         } catch let error as PolicyCompilationError { throw ManagedWireGuardInput.reason(error, list.policy) }
     }

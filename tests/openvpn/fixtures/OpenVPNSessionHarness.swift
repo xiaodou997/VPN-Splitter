@@ -167,6 +167,30 @@ private func profile(_ servers: String...) -> Data {
         precondition(applied() == "0.0.0.0 - 192.168.1.0,198.51.100.20,203.0.113.9 dns 10.8.0.1", applied())
         run.stop(); await finished()
 
+        // Everything below a name, asked for by programs. After a lost session they go on with
+        // the same addresses, and the next resolver is asked.
+        ManagedSiteLookup.become(vpn: ["www.e.invalid": ["198.51.100.20"], "cdn.e.invalid": ["198.51.100.40"]])
+        run = try await running(rules: "*.e.invalid", dns: ["10.8.0.1"])
+        precondition(applied() == "10.8.0.1 dns 10.8.0.1 for e.invalid" && sites(run) == [.looking], applied())
+        precondition(engine.takes(Asking.packet("www.e.invalid", to: "10.8.0.1")) && !engine.takes(Asking.packet("www.e.invalid", to: "10.8.0.2")))
+        await wait { Asking.replies(run.provider, "www.e.invalid") == ["198.51.100.20"] }
+        precondition(applied() == "10.8.0.1,198.51.100.20 dns 10.8.0.1 for e.invalid" && sites(run) == [.used(1)] && count("reasserting") == 0, applied())
+        engine.say(.reconnecting); await wait { run.provider.reasserting }
+        engine.assign(dns: ["10.8.0.2"]); await wait { !run.provider.reasserting }
+        precondition(applied() == "10.8.0.2,198.51.100.20 dns 10.8.0.2 for e.invalid", applied())
+        precondition(engine.takes(Asking.packet("cdn.e.invalid", to: "10.8.0.2")))
+        await wait { Asking.replies(run.provider, "cdn.e.invalid") == ["198.51.100.40"] }
+        precondition(sites(run) == [.used(2)] && applied().contains("198.51.100.40"), applied())
+        run.stop(); await finished()
+        // The server assigned no resolver, and everything but the list uses the VPN.
+        ManagedSiteLookup.become(system: ["www.e.invalid": ["198.51.100.20"]])
+        run = try await running(rules: "*.e.invalid", scope: .unlisted)
+        precondition(applied() == "0.0.0.0,192.0.2.53 - 192.168.1.0,203.0.113.9 dns 192.0.2.53 for e.invalid", applied())
+        precondition(engine.takes(Asking.packet("www.e.invalid", to: "192.0.2.53")))
+        await wait { Asking.replies(run.provider, "www.e.invalid") == ["198.51.100.20"] }
+        precondition(applied().contains("- 192.168.1.0,198.51.100.20,203.0.113.9"), applied())
+        run.stop(); await finished()
+
         // IPv6 follows the list, whether the server carries it or not.
         ManagedSiteLookup.become(vpn: ["a.invalid": ["198.51.100.20", "2001:db8::1"]])
         run = try await running(rules: "a.invalid", dns: ["10.8.0.1"])

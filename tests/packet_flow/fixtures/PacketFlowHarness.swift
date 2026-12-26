@@ -57,7 +57,7 @@ struct PacketFlowHarness {
             try ManagedWireGuardNativeInput(ManagedWireGuardInput.prepare(configuration: Data((text ?? config).utf8),
                 policyArchive: ManagedWireGuardInput.encodeIncludePolicy("10.99.1.0/24")))
         }
-        func start(_ provider: NEPacketTunnelProvider, live: Flag = Flag(), failure: Failures = Failures(), configuration: TunnelConfiguration? = nil, mtu: Int = 1420, traffic: Traffic = Traffic(), refuse: @escaping @Sendable (Data) -> Data? = { _ in Data() }) throws -> SplitterPacketFlowBackend {
+        func start(_ provider: NEPacketTunnelProvider, live: Flag = Flag(), failure: Failures = Failures(), configuration: TunnelConfiguration? = nil, mtu: Int = 1420, traffic: Traffic = Traffic(), refuse: @escaping @Sendable (Data) -> Data? = { $0[0] >> 4 == 6 ? Data() : nil }) throws -> SplitterPacketFlowBackend {
             try SplitterPacketFlowBackend.start(provider: provider, configuration: configuration ?? native().makeConfiguration(servers: [nil]), mtu: mtu, isCurrent: { live.value }, refuse: refuse, count: { traffic.add($0, $1) }, failure: { failure.add($0) })
         }
         func packet(_ byte: UInt8 = 7) -> Data {
@@ -151,7 +151,7 @@ struct PacketFlowHarness {
         }
         try scenario("packets-the-tunnel-cannot-carry-are-dropped") {
             let p = NEPacketTunnelProvider(); let errors = Failures(); let b = try start(p, failure: errors)
-            wait { p.packetFlow.readIsPending }; p.packetFlow.inject([packet(1)], family: 30)
+            wait { p.packetFlow.readIsPending }; p.packetFlow.inject([{ var p = packet(1); p[0] = 0x60; return p }()], family: 30)
             var broken = packet(2); broken[3] = 63
             wait { p.packetFlow.readIsPending }; p.packetFlow.inject([broken, Data(repeating: 0x45, count: 5), Data(repeating: 0x45, count: 1421)])
             wait { p.packetFlow.readIsPending }; p.packetFlow.inject([packet(3)]); wait { p.packetFlow.packets.count == 1 }; b.stop()
@@ -166,6 +166,13 @@ struct PacketFlowHarness {
             let b = try start(p, failure: errors, traffic: traffic, refuse: { $0.last == 1 && $0[39] == 9 ? reply : $0[39] == 8 ? Data() : nil })
             wait { p.packetFlow.readIsPending }; p.packetFlow.inject([refused, silent, six], family: 30); wait { p.packetFlow.packets.count == 2 && traffic.values == [60, 60] }; b.stop()
             precondition(p.packetFlow.packets == [reply, six] && errors.values.isEmpty)
+        }
+        try scenario("ipv4-can-be-answered-too") {
+            let p = NEPacketTunnelProvider(); let errors = Failures(), traffic = Traffic()
+            let own = packet(1), silent = packet(2), other = packet(3), reply = packet(4)
+            let b = try start(p, failure: errors, traffic: traffic, refuse: { $0 == own ? reply : $0 == silent ? Data() : nil })
+            wait { p.packetFlow.readIsPending }; p.packetFlow.inject([own, silent, other]); wait { p.packetFlow.packets.count == 2 && traffic.values == [64, 64] }; b.stop()
+            precondition(p.packetFlow.packets == [reply, other] && errors.values.isEmpty)
         }
         try scenario("packets-the-system-does-not-take-are-lost") {
             let p = NEPacketTunnelProvider(); p.packetFlow.failWrites(true); let errors = Failures(); let b = try start(p, failure: errors)
@@ -207,7 +214,7 @@ struct PacketFlowHarness {
             let packets = (0..<300).map { packet(UInt8($0 & 255)) }; p.packetFlow.inject(packets)
             wait { p.packetFlow.packets.count == 300 }; b.stop(); precondition(p.packetFlow.packets == packets)
         }
-        precondition(scenarios == 20)
-        print("packet-flow-harness=PASS scenarios=20 queue_tun_cabi=ACTUAL upstream_parser=ACTUAL admission=ACTUAL framework_models_engine=TEST_DOUBLES network=NOT_APPLIED")
+        precondition(scenarios == 21)
+        print("packet-flow-harness=PASS scenarios=21 queue_tun_cabi=ACTUAL upstream_parser=ACTUAL admission=ACTUAL framework_models_engine=TEST_DOUBLES network=NOT_APPLIED")
     }
 }
