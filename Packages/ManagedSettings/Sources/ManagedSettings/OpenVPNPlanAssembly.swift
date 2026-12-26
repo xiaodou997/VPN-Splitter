@@ -13,9 +13,11 @@ public struct OpenVPNPlanSource: Equatable, Sendable {
     /// The names they answer for. Empty: every name.
     public let domains: [String]
     public let mtu: Int
-    public init(address: String, prefix: Int, servers: [String], dnsServers: [String], domains: [String] = [], mtu: Int) {
+    /// Everything above is IPv4.
+    public let ipv6: TunnelIPv6?
+    public init(address: String, prefix: Int, servers: [String], dnsServers: [String], domains: [String] = [], mtu: Int, ipv6: TunnelIPv6? = nil) {
         self.address = address; self.prefix = prefix; self.servers = servers
-        self.dnsServers = dnsServers; self.domains = domains; self.mtu = mtu
+        self.dnsServers = dnsServers; self.domains = domains; self.mtu = mtu; self.ipv6 = ipv6
     }
 }
 
@@ -50,7 +52,7 @@ public enum PreparedOpenVPNPlan {
         let dns: ManagedDNSChoice = resolvers.isEmpty ? .keepSystemExplicitly :
             source.domains.isEmpty ? .tunnelDefault(servers: resolvers) : .tunnelMatching(servers: resolvers, domains: source.domains)
         return try ManagedSettingsDraft.prepare(plan, input: SettingsInput(context: context, addresses: [address], endpoints: servers,
-            protocolPeers: [], dns: dns, mtu: .explicit(source.mtu)),
+            protocolPeers: [], dns: dns, mtu: .explicit(source.mtu), ipv6: source.ipv6),
             maxRoutes: limits.maxRoutes)
     }
 }

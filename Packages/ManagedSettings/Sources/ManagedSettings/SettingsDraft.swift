@@ -10,7 +10,7 @@ public struct IPv4RouteDescriptor: Equatable, Sendable {
 
 public enum SettingsLimitation: String, Sendable, CaseIterable {
     case inspectionOnly, suppliedTopologyOnly, nativeRoutingUnverified
-    case protocolEngineNotLinked, ipv6Unmanaged, noSystemKillSwitch
+    case protocolEngineNotLinked, noSystemKillSwitch
 }
 
 /// An inspectable object recipe, not permission or a transaction to apply it.
@@ -52,6 +52,13 @@ public struct ManagedSettingsDraft: Equatable, Sendable {
               peers.contains(input.protocolPeers.count) else { throw SettingsError.inputLimit }
         guard Set(input.addresses.map(\.address)).count == input.addresses.count else { throw SettingsError.invalidAddress }
         if case .explicit(let value) = input.mtu, !(576...65535).contains(value) { throw SettingsError.invalidMTU }
+        if let ipv6 = input.ipv6 {
+            // The system enables no IPv6 on a smaller link, and does not say so.
+            if case .explicit(let value) = input.mtu, value < minimumIPv6MTU { throw SettingsError.invalidMTU }
+            guard (1...64).contains(ipv6.addresses.count), ipv6.included.count + ipv6.excluded.count <= CompilationLimits.routeCeiling else { throw SettingsError.inputLimit }
+            guard Set(ipv6.addresses).count == ipv6.addresses.count else { throw SettingsError.invalidAddress }
+            guard (ipv6.included == [.all]) == (plan.userIntent.defaultAction == .vpn) else { throw SettingsError.infrastructureMismatch }
+        }
         guard plan.input.wireGuardPeers ?? [] == input.protocolPeers else { throw SettingsError.peerMismatch }
         // Reject unprotected endpoints/addresses AND stale extra entries of these roles.
         let declared = plan.input.infrastructure

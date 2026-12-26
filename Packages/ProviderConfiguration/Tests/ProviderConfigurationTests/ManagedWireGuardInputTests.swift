@@ -198,12 +198,19 @@ final class ManagedWireGuardInputTests: XCTestCase {
         config.append(Data("\n[Peer]\nPublicKey = \(Data(repeating: 5, count: 32).base64EncodedString())\nAllowedIPs = 10.21.0.0/16\nEndpoint = 203.0.113.1:51820\n".utf8))
         reject(.policy) { _ = try prepare(config) }
     }
-    func testIPv6IsLeftOutAndReported() throws {
+    func testIPv6IsCarriedWhenTheFileHasAnAddressAndARangeForIt() throws {
+        var part = try prepare(source(address: "10.250.0.2/32, fd00::2/64, FD00::2, fe80::2/64", allowed: "10.20.0.0/16, ::/0, 2001:db8::1/32")).part
+        XCTAssertEqual(part.addresses6.map(\.description), ["fd00::2"]) // One address, and nothing that never leaves the link.
+        XCTAssertEqual(part.ranges6.map(\.description), ["::/0", "2001:db8::/32"])
+        XCTAssertEqual(part.addresses.map(\.text), ["10.250.0.2/32"]); XCTAssertEqual(part.peers[0].ranges.map(\.text), ["10.20.0.0/16"])
+        XCTAssertFalse(part.ignoresIPv6); XCTAssertFalse(part.ignoresPeers)
+        // One without the other carries nothing.
         for config in [source(address: "10.250.0.2/32, fd00::2/128"), source(allowed: "10.20.0.0/16, ::/0")] {
-            let part = try prepare(config).part
-            XCTAssertTrue(part.ignoresIPv6); XCTAssertFalse(part.ignoresDNS)
-            XCTAssertEqual(part.addresses.map(\.text), ["10.250.0.2/32"])
-            XCTAssertEqual(part.peers[0].ranges.map(\.text), ["10.20.0.0/16"])
+            part = try prepare(config).part
+            XCTAssertEqual(part.addresses6, []); XCTAssertEqual(part.ranges6, []); XCTAssertEqual(part.peers.count, 1)
+        }
+        for (mtu, small) in [("1279", true), ("1280", false)] {
+            XCTAssertEqual(try prepare(source(extra: "MTU = \(mtu)")).part.ignoresIPv6, small)
         }
         reject(.ipv6) { _ = try prepare(source(address: "fd00::2/128")) }
         reject(.ipv6) { _ = try prepare(source(allowed: "::/0")) }

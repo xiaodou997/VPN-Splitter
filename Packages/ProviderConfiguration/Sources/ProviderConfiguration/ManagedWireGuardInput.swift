@@ -33,7 +33,7 @@ public enum ManagedWireGuardInputError: String, Error, Equatable, Sendable {
         case .script: return "配置包含脚本钩子，已拒绝；不会执行或自动删除脚本。"
         case .unsupportedDirective: return "配置包含尚未支持的指令，已拒绝；不会静默忽略。"
         case .key: return "WireGuard 密钥格式不合法；只检查格式，不证明握手或认证成功。"
-        case .ipv6: return "配置里没有 IPv4 地址或范围；IPv6 尚不支持，原文件未修改。"
+        case .ipv6: return "配置里没有 IPv4 地址或范围；只有 IPv6 的配置尚不支持，原文件未修改。"
         case .interfaceAddress: return "接口需要有效且不重复的 IPv4 单播地址，不能与端点相同。"
         case .endpoint: return "每个 Peer 都需要域名或 IPv4 单播端点；IPv6 端点尚不支持。"
         case .allowedIPs: return "Peer 的 AllowedIPs 不能为空；协议范围不会被用户规则扩大。"
@@ -49,32 +49,45 @@ public enum ManagedWireGuardInputError: String, Error, Equatable, Sendable {
     }
 }
 
-/// The IPv4 part of a configuration, which is what runs. DNS settings stay with the
-/// system and IPv6 is left out; the app says so. The saved file is never rewritten.
-public struct ManagedIPv4Part: Equatable, Sendable {
+/// The part of a configuration that runs: its IPv4, and the IPv6 of the same peers. The app
+/// says what is left out. The saved file is never rewritten.
+public struct ManagedConfigurationPart: Equatable, Sendable {
     /// A peer with at least one IPv4 range. `index` is its position in the file.
     public struct Peer: Equatable, Sendable {
         public let index: Int
         public let metadata: WGPeerMetadata
         public let ranges: [WGAddressRange]
+        public let ranges6: [IPv6CIDR]
     }
     public let addresses: [WGAddressRange]
+    /// Empty, and so are the peers' IPv6 ranges, unless the file has both.
+    public let addresses6: [IPv6Address]
     public let peers: [Peer]
+    public var ranges6: [IPv6CIDR] { peers.flatMap(\.ranges6) }
     /// The file's own resolvers, used only when everything goes through the VPN.
     public let dnsServers: [String]
     public let ignoresDNS: Bool
+    /// Peers that only have IPv6 ranges.
+    public let ignoresPeers: Bool
+    /// The system has no IPv6 on a link this small, so it stays outside the tunnel.
     public let ignoresIPv6: Bool
 
     public init(_ metadata: WGMetadata) throws {
         addresses = metadata.addresses.filter { !$0.isIPv6 }
         guard metadata.peers.allSatisfy({ !$0.allowedIPs.isEmpty }) else { throw ManagedWireGuardInputError.allowedIPs }
-        peers = metadata.peers.enumerated().compactMap { index, peer in
+        let own = try metadata.addresses.filter(\.isIPv6).map { try IPv6Address($0.address) }
+            .filter(ManagedIPv6Gate.isRoutable).reduce(into: [IPv6Address]()) { if !$0.contains($1) { $0.append($1) } }
+        let found = try metadata.peers.enumerated().compactMap { index, peer -> Peer? in
             let ranges = peer.allowedIPs.filter { !$0.isIPv6 }
-            return ranges.isEmpty ? nil : Peer(index: index, metadata: peer, ranges: ranges)
+            let ranges6 = try own.isEmpty ? [] : peer.allowedIPs.filter(\.isIPv6).map { try IPv6CIDR($0.text) }
+            return ranges.isEmpty ? nil : Peer(index: index, metadata: peer, ranges: ranges, ranges6: ranges6)
         }
+        peers = found
+        addresses6 = found.contains { !$0.ranges6.isEmpty } ? own : []
         dnsServers = metadata.dnsServers.filter(ManagedWireGuardInput.isUnicast).reduce(into: []) { if !$0.contains($1) { $0.append($1) } }
         ignoresDNS = !metadata.dnsServers.isEmpty || !metadata.searchDomains.isEmpty
-        ignoresIPv6 = metadata.addresses.contains(where: \.isIPv6) || metadata.peers.contains { $0.allowedIPs.contains(where: \.isIPv6) }
+        ignoresPeers = peers.count < metadata.peers.count
+        ignoresIPv6 = metadata.mtu.map { $0 < minimumIPv6MTU } ?? false
         guard !peers.isEmpty, metadata.addresses.isEmpty || !addresses.isEmpty else { throw ManagedWireGuardInputError.ipv6 }
     }
 }
@@ -85,14 +98,14 @@ public struct ManagedIPv4Part: Equatable, Sendable {
 public struct CheckedManagedWireGuardInput: Sendable, CustomStringConvertible,
     CustomDebugStringConvertible, CustomReflectable {
     public let metadata: WGMetadata
-    public let part: ManagedIPv4Part
+    public let part: ManagedConfigurationPart
     public let rules: ManagedTrafficRules
     /// What the written addresses alone send through the VPN.
     public let vpnRouteCount: Int
     private let configuration: Data
     private let policyArchive: Data
 
-    fileprivate init(configuration: Data, policyArchive: Data, metadata: WGMetadata, part: ManagedIPv4Part,
+    fileprivate init(configuration: Data, policyArchive: Data, metadata: WGMetadata, part: ManagedConfigurationPart,
                      rules: ManagedTrafficRules, vpnRouteCount: Int) {
         self.configuration = configuration; self.policyArchive = policyArchive
         self.metadata = metadata; self.part = part; self.rules = rules; self.vpnRouteCount = vpnRouteCount
@@ -110,7 +123,7 @@ public struct CheckedManagedWireGuardInput: Sendable, CustomStringConvertible,
 public enum ManagedWireGuardInput {
     public static let maximumBytes = 65_536
     public static let maximumRules = 256
-    public static let boundary = "配置与规则检查通过不等于运行授权；尚未观察物理网络、应用系统设置、握手或验证出口。IPv6 未管理，无系统级 Kill Switch。"
+    public static let boundary = "配置与规则检查通过不等于运行授权；尚未观察物理网络、应用系统设置、握手或验证出口。无系统级 Kill Switch。"
 
     /// Same admission path before formal save, before XPC stage, and after Provider consume.
     /// Reuses the full existing parser (including keys/scripts/unknown fields), not regex
@@ -123,7 +136,7 @@ public enum ManagedWireGuardInput {
         let source = configuration.withUnsafeBytes { Data($0) }
         let archive = policyArchive.withUnsafeBytes { Data($0) }
         let metadata = try inspectConfiguration(source)
-        let part = try ManagedIPv4Part(metadata)
+        let part = try ManagedConfigurationPart(metadata)
         let rules = try decode(archive)
         let count = try routeCount(part, rules)
         return .init(configuration: source, policyArchive: archive, metadata: metadata, part: part,
@@ -135,7 +148,7 @@ public enum ManagedWireGuardInput {
     /// quietly widening an address when a user intended a single host.
     public static func reviewDraft(_ metadata: WGMetadata, targets: String, scope: ManagedTrafficScope = .listed) throws -> Int {
         try validateDraftScope(metadata)
-        return try routeCount(ManagedIPv4Part(metadata), draftRules(targets, scope: scope))
+        return try routeCount(ManagedConfigurationPart(metadata), draftRules(targets, scope: scope))
     }
     /// Keeps the tunnel's own addresses, servers, gateway and the local network direct
     /// when a wider rule contains them, as every VPN client does. A rule inside one of
@@ -157,7 +170,7 @@ public enum ManagedWireGuardInput {
         } + policy.rules)
     }
 
-    private static func routeCount(_ part: ManagedIPv4Part, _ list: ManagedTrafficRules) throws -> Int {
+    private static func routeCount(_ part: ManagedConfigurationPart, _ list: ManagedTrafficRules) throws -> Int {
         // This context is deliberately private and NEVER returned as a runtime epoch.
         let context = PlanContext(sessionID: "material-validation-only", backendID: "wireguard",
                                   generation: 0, networkEpoch: 0)
@@ -224,7 +237,7 @@ public enum ManagedWireGuardInput {
     }
 
     private static func checkScope(_ metadata: WGMetadata) throws {
-        let part = try ManagedIPv4Part(metadata)
+        let part = try ManagedConfigurationPart(metadata)
         guard !part.addresses.isEmpty,
               Set(part.addresses.map(\.address)).count == part.addresses.count,
               part.addresses.allSatisfy({ isUnicast($0.address) && ($0.ipv4CIDR?.prefixLength ?? 0) > 0 }) else {

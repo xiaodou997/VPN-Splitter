@@ -23,7 +23,7 @@ class SettingsContracts(unittest.TestCase):
         self.assertIn('.package(path: "../PolicyCore")', package)
         self.assertNotIn('.package(url:', package)
         native = (PACKAGE / "Tests/ManagedSettingsAppleTests/PacketTunnelSettingsFactoryTests.swift").read_text()
-        self.assertEqual(native.count('@Test func '), 5)
+        self.assertEqual(native.count('@Test func '), 7)
         self.assertIn('PacketTunnelSettingsFactory.makeForInspection', native)
         self.assertNotIn('setTunnelNetworkSettings', native)
 
@@ -33,7 +33,7 @@ class SettingsContracts(unittest.TestCase):
         self.assertIn('draft.includedRoutes.map', native)
         self.assertIn('draft.excludedRoutes.map', native)
         self.assertNotIn('allowedIPs', native)
-        self.assertIn('result.ipv6Settings = nil', native)
+        self.assertIn('if let ipv6 = draft.input.ipv6 {', native) # Without a reason the system's IPv6 stays as it is.
         self.assertIn('dns.matchDomainsNoSearch = true', native)
         for path in (PACKAGE / 'Sources').rglob('*.swift'):
             for forbidden in ['setTunnelNetworkSettings(', 'NETunnelProviderManager', 'NEVPNManager',

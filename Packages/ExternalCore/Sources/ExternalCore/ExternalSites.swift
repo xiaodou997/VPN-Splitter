@@ -78,9 +78,9 @@ public struct ExternalSites: Equatable, Sendable {
 
 /// The addresses of a session: what is written, and what its names currently stand for.
 public struct ExternalSiteAnswers: Sendable {
-    public static let interval: TimeInterval = NameAnswers.interval
-    public static let retention: TimeInterval = NameAnswers.retention
-    public static let perName = NameAnswers.perName
+    public static let interval: TimeInterval = NameAnswerLimits.interval
+    public static let retention: TimeInterval = NameAnswerLimits.retention
+    public static let perName = NameAnswerLimits.perName
 
     /// One reviewed set of targets. `direct` ones already leave through the physical
     /// interface; they need no route and are not owned by the session.
@@ -94,7 +94,7 @@ public struct ExternalSiteAnswers: Sendable {
     }
 
     public let sites: ExternalSites
-    private var seen = NameAnswers()
+    private var seen = NameAnswers<IPv4Address>()
 
     public init(_ sites: ExternalSites) { self.sites = sites }
 

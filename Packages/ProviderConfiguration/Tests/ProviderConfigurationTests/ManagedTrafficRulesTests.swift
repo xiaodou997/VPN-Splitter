@@ -95,27 +95,47 @@ final class ManagedTrafficRulesTests: XCTestCase {
         XCTAssertEqual(try rules("", .applications).resolvers(offered, direct: direct), [ip("10.0.0.53"), ip("1.1.1.1")])
     }
     func testAddressesOfWebsitesJoinTheWrittenOnes() throws {
-        var answers = NameAnswers()
-        answers.record("a.example.com", [ip("198.51.100.1"), ip("10.0.0.7")], at: 0)
-        answers.record("shared.example.com", [ip("198.51.100.1")], at: 0)
-        answers.record("server.example.com", [ip("203.0.113.9")], at: 0)
-        answers.record("fake.example.com", [ip("198.18.0.4"), ip("127.0.0.1")], at: 0)
-        answers.record("gone.example.com", [], at: 0)
+        var answers = ManagedSiteAnswers()
+        answers.record("a.example.com", .init(ipv4: [ip("198.51.100.1"), ip("10.0.0.7")]), at: 0)
+        answers.record("shared.example.com", .init(ipv4: [ip("198.51.100.1")]), at: 0)
+        answers.record("server.example.com", .init(ipv4: [ip("203.0.113.9")]), at: 0)
+        answers.record("fake.example.com", .init(ipv4: [ip("198.18.0.4"), ip("127.0.0.1")]), at: 0)
+        answers.record("gone.example.com", .init(ipv4: []), at: 0)
         let names = "a.example.com\nshared.example.com\nserver.example.com\nfake.example.com\ngone.example.com\nnew.example.com\n10.0.0.0/24"
         let direct = [net("203.0.113.9/32")]
-        var (policy, states) = try rules(names).resolved(answers, direct: direct, resolvers: [])
+        var (policy, _, states) = try rules(names).resolved(answers, direct: direct, resolvers: [], ranges6: [])
         XCTAssertEqual(states, [.used(2), .used(1), .unusable, .unusable, .unanswered, .looking])
         XCTAssertEqual(written(policy), ["vpn 10.0.0.0/24", "vpn 198.51.100.1/32"]) // Once each, and nothing that is covered already.
         XCTAssertEqual(Set(policy.rules.map(\.id)).count, policy.rules.count)
         // A peer that accepts less.
-        (policy, states) = try rules(names).resolved(answers, direct: direct, resolvers: [], ranges: [net("10.0.0.0/8")])
+        (policy, _, states) = try rules(names).resolved(answers, direct: direct, resolvers: [], ranges: [net("10.0.0.0/8")], ranges6: [])
         XCTAssertEqual(states.prefix(2), [.used(1), .unusable]); XCTAssertEqual(written(policy), ["vpn 10.0.0.0/24"])
         // The other way round the server is direct anyway, and the resolver in use stays on the VPN.
-        (policy, states) = try rules(names, .unlisted).resolved(answers, direct: direct, resolvers: [ip("198.51.100.1")])
+        (policy, _, states) = try rules(names, .unlisted).resolved(answers, direct: direct, resolvers: [ip("198.51.100.1")], ranges6: [])
         XCTAssertEqual(states, [.used(1), .unusable, .used(1), .unusable, .unanswered, .looking])
         XCTAssertEqual(written(policy), ["direct 10.0.0.0/24", "direct 203.0.113.9/32"])
         let plain = try rules("10.0.0.0/8")
-        XCTAssertEqual(plain.resolved(answers, direct: direct, resolvers: []).policy, plain.policy)
+        XCTAssertEqual(plain.resolved(answers, direct: direct, resolvers: [], ranges6: []).policy, plain.policy)
+    }
+    func testIPv6OfWebsitesIsRoutedWhetherTheVPNCarriesItOrNot() throws {
+        func ip6(_ text: String) -> IPv6Address { try! IPv6Address(text) }
+        var answers = ManagedSiteAnswers()
+        answers.record("both.example.com", .init(ipv4: [ip("198.51.100.1")], ipv6: [ip6("2001:db8::1"), ip6("2001:db8::2")]), at: 0)
+        answers.record("six.example.com", .init(ipv6: [ip6("2001:db8::2"), ip6("64:ff9b::1")]), at: 0)
+        answers.record("odd.example.com", .init(ipv6: [ip6("::1"), ip6("::"), ip6("fe80::1"), ip6("ff02::1"), ip6("::ffff:10.0.0.1")]), at: 0)
+        answers.record("gone.example.com", .init(), at: 0)
+        let names = "both.example.com\nsix.example.com\nodd.example.com\ngone.example.com\nnew.example.com"
+        // The VPN has no IPv6: the addresses are routed to it all the same, but only IPv4 works.
+        var result = try rules(names).resolved(answers, direct: [], resolvers: [], ranges6: [])
+        XCTAssertEqual(result.sites, [.used(1), .unusable, .unusable, .unanswered, .looking])
+        XCTAssertEqual(result.sites6, [ip6("64:ff9b::1"), ip6("2001:db8::1"), ip6("2001:db8::2")]) // In order and once each.
+        XCTAssertEqual(written(result.policy), ["vpn 198.51.100.1/32"])
+        result = try rules(names).resolved(answers, direct: [], resolvers: [], ranges6: [IPv6CIDR("2001:db8::/32")])
+        XCTAssertEqual(result.sites, [.used(3), .used(1), .unusable, .unanswered, .looking]); XCTAssertEqual(result.sites6.count, 3)
+        // The other way round they are reached directly, whatever the VPN carries.
+        result = try rules(names, .unlisted).resolved(answers, direct: [], resolvers: [], ranges6: [])
+        XCTAssertEqual(result.sites, [.used(3), .used(2), .unusable, .unanswered, .looking]); XCTAssertEqual(result.sites6.count, 3)
+        XCTAssertTrue(answers.knows("six.example.com")); XCTAssertFalse(answers.knows("gone.example.com")); XCTAssertFalse(answers.knows("new.example.com"))
     }
     func testTheReportKeepsOrderAndRefusesNonsense() throws {
         let report = ManagedRunReport(answered: true, sites: [.looking, .used(8), .unusable, .unanswered, .used(1)])
@@ -134,15 +154,24 @@ final class ManagedDNSMessageTests: XCTestCase {
     private func record(_ owner: [UInt8], _ type: Int, _ content: [UInt8], family: Int = 1) -> [UInt8] {
         owner + word(type) + word(family) + [0, 0, 0, 60] + word(content.count) + content
     }
-    private func reply(_ records: [[UInt8]], id: Int = 7, flags: Int = 0x8180, name asked: String = "a.test", count: Int? = nil) -> Data {
-        Data(word(id) + word(flags) + word(1) + word(count ?? records.count) + [0, 0, 0, 0] + name(asked) + [0, 1, 0, 1] + records.flatMap { $0 })
+    private func reply(_ records: [[UInt8]], id: Int = 7, flags: Int = 0x8180, name asked: String = "a.test", kind: Int = 1, count: Int? = nil) -> Data {
+        Data(word(id) + word(flags) + word(1) + word(count ?? records.count) + [0, 0, 0, 0] + name(asked) + word(kind) + [0, 1] + records.flatMap { $0 })
     }
-    private func read(_ data: Data) -> ManagedDNSMessage.Reply { ManagedDNSMessage.reply(data, to: "a.test", id: 7) }
-    private func found(_ last: UInt8...) -> ManagedDNSMessage.Reply { .addresses(Set(last.map { try! IPv4Address("198.51.100.\($0)") })) }
+    private func read(_ data: Data, _ family: ManagedDNSMessage.Family = .ipv4) -> ManagedDNSMessage.Reply { ManagedDNSMessage.reply(data, to: "a.test", family, id: 7) }
+    private func found(_ last: UInt8...) -> ManagedDNSMessage.Reply { .addresses(.init(ipv4: Set(last.map { try! IPv4Address("198.51.100.\($0)") }))) }
     private func address(_ last: UInt8) -> [UInt8] { [198, 51, 100, last] }
 
     func testTheQuestion() {
-        XCTAssertEqual([UInt8](ManagedDNSMessage.question("a.test", id: 0x1234)), [0x12, 0x34, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 1, 97, 4, 116, 101, 115, 116, 0, 0, 1, 0, 1])
+        XCTAssertEqual([UInt8](ManagedDNSMessage.question("a.test", .ipv4, id: 0x1234)), [0x12, 0x34, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 1, 97, 4, 116, 101, 115, 116, 0, 0, 1, 0, 1])
+        XCTAssertEqual([UInt8](ManagedDNSMessage.question("a.test", .ipv6, id: 1).suffix(5)), [0, 0, 28, 0, 1])
+    }
+    func testOneQuestionTakesTheAddressesOfItsFamilyOnly() {
+        let address6 = [0x20, 1, 0x0D, 0xB8] + [UInt8](repeating: 0, count: 11) + [7]
+        let records = [record(me, 5, name("b.test")), record(name("b.test"), 1, address(1)), record(name("b.test"), 28, address6), record(name("b.test"), 28, address(2))]
+        XCTAssertEqual(read(reply(records)), found(1))
+        XCTAssertEqual(read(reply(records, kind: 28), .ipv6), .addresses(.init(ipv6: [try! IPv6Address("2001:db8::7")])))
+        XCTAssertEqual(read(reply([record(me, 1, address(1))], kind: 28), .ipv6), found())
+        XCTAssertEqual(read(reply(records), .ipv6), .unrelated); XCTAssertEqual(read(reply(records, kind: 28)), .unrelated)
     }
     func testAnswersBelongToTheNameOrTheEndOfItsChain() {
         XCTAssertEqual(read(reply([record(me, 1, address(1)), record(me, 1, address(2))])), found(1, 2))
@@ -157,7 +186,7 @@ final class ManagedDNSMessageTests: XCTestCase {
     func testOtherRepliesAreNotMistakenForThisOne() {
         XCTAssertEqual(read(reply([record(me, 1, address(1))], id: 8)), .unrelated)
         XCTAssertEqual(read(reply([record(me, 1, address(1))], name: "b.test")), .unrelated)
-        XCTAssertEqual(read(ManagedDNSMessage.question("a.test", id: 7)), .unrelated)
+        XCTAssertEqual(read(ManagedDNSMessage.question("a.test", .ipv4, id: 7)), .unrelated)
         XCTAssertEqual(read(reply([], flags: 0x8183)), found())
         for code in [1, 2, 4, 5] { XCTAssertEqual(read(reply([], flags: 0x8180 | code)), .refused) }
     }

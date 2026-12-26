@@ -53,3 +53,30 @@ private func prepare(_ source: OpenVPNPlanSource = source(), _ policy: IPv4Polic
     // A connection for everything asks its resolvers about everything.
     #expect(throws: SettingsError.dnsChoice) { try prepare(named, policy("192.0.2.0/24", .direct, other: .vpn)) }
 }
+@Test func iPv6FollowsTheListAndNotWhatTheVPNHas() throws {
+    let sites = try ["2001:db8::9", "2001:db8::1", "2001:db8::9"].map { try IPv6Address($0) }, own = try [IPv6Address("fd00::2")]
+    // The websites alone, once each and in order.
+    var value = try #require(TunnelIPv6(defaultAction: .direct, sites: sites, assigned: own, mtu: 1280))
+    #expect(value.included.map(\.description) == ["2001:db8::1/128", "2001:db8::9/128"] && value.excluded.isEmpty && value.addresses == own)
+    // Everything but the websites. Without an address of the VPN a private one stands in.
+    value = try #require(TunnelIPv6(defaultAction: .vpn, sites: sites, assigned: [], mtu: 1420))
+    #expect(value.included.map(\.description) == ["::/0"] && value.excluded.count == 2 && value.addresses.map(\.description) == ["fd5b:7c1e:9a42::1"])
+    #expect(TunnelIPv6(defaultAction: .vpn, sites: [], assigned: own, mtu: 1280)?.excluded == [])
+    // Nothing for the VPN, or a link too small for IPv6.
+    #expect(TunnelIPv6(defaultAction: .direct, sites: [], assigned: own, mtu: 1420) == nil)
+    #expect(TunnelIPv6(defaultAction: .vpn, sites: sites, assigned: own, mtu: 1279) == nil)
+}
+@Test func iPv6HasToMatchTheRestOfThePlan() throws {
+    func draft(_ ipv6: TunnelIPv6?, _ policy: IPv4Policy, mtu: Int = 1400) throws -> ManagedSettingsDraft {
+        try prepare(.init(address: "10.8.0.6", prefix: 24, servers: ["198.51.100.20"], dnsServers: [], mtu: mtu, ipv6: ipv6), policy)
+    }
+    let site = try [IPv6Address("2001:db8::1")], list = try policy("10.9.0.0/16", .vpn, other: .direct), rest = try policy("192.0.2.0/24", .direct, other: .vpn)
+    let some = try #require(TunnelIPv6(defaultAction: .direct, sites: site, assigned: [], mtu: 1400))
+    let all = try #require(TunnelIPv6(defaultAction: .vpn, sites: site, assigned: [], mtu: 1400))
+    #expect(try draft(some, list).input.ipv6 == some && draft(all, rest).input.ipv6 == all && draft(nil, rest).input.ipv6 == nil)
+    #expect(throws: SettingsError.infrastructureMismatch) { try draft(all, list) }
+    #expect(throws: SettingsError.infrastructureMismatch) { try draft(some, rest) }
+    #expect(throws: SettingsError.invalidMTU) { try draft(some, list, mtu: 1279) }
+    let twice = try #require(TunnelIPv6(defaultAction: .direct, sites: site, assigned: site + site, mtu: 1400))
+    #expect(throws: SettingsError.invalidAddress) { try draft(twice, list) }
+}

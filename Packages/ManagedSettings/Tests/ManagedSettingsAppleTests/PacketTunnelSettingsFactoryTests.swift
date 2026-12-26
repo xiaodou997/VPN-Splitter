@@ -81,3 +81,29 @@ private func specimen(bypass: Bool = false, dns: Bool = false, automaticMTU: Boo
     #expect(dns.servers == ["10.8.0.1"] && dns.matchDomains == ["example.com"])
     #expect(dns.matchDomainsNoSearch && dns.searchDomains == [])
 }
+
+private func withIPv6(_ action: PolicyAction, assigned: [String]) throws -> NEPacketTunnelNetworkSettings {
+    let context = PlanContext(sessionID: "native-object-test", backendID: BackendCapabilities.openVPN.backendID, generation: 1, networkEpoch: 1)
+    let ipv6 = try TunnelIPv6(defaultAction: action, sites: [IPv6Address("2001:db8::1")], assigned: assigned.map { try IPv6Address($0) }, mtu: 1400)
+    let rule = try PolicyRule(id: "rule", match: .ipv4(IPv4CIDR("10.9.0.0/16")), action: action == .vpn ? .direct : .vpn)
+    let draft = try PreparedOpenVPNPlan.prepare(
+        source: .init(address: "10.8.0.6", prefix: 24, servers: ["198.51.100.20"], dnsServers: [], mtu: 1400, ipv6: ipv6),
+        policy: IPv4Policy(defaultAction: action, rules: [rule]), context: context, underlay: .init(context: context, infrastructure: []))
+    return try PacketTunnelSettingsFactory.makeForInspection(draft, current: draft.input)
+}
+
+@Test func nativeIPv6TakesTheWebsitesOfTheList() throws {
+    let ipv6 = try #require(try withIPv6(.direct, assigned: []).ipv6Settings)
+    #expect(ipv6.addresses == ["fd5b:7c1e:9a42::1"] && ipv6.networkPrefixLengths == [120])
+    let route = try #require(ipv6.includedRoutes?.first)
+    #expect(ipv6.includedRoutes?.count == 1 && route.destinationAddress == "2001:db8::1" && route.destinationNetworkPrefixLength == 128)
+    #expect(route.gatewayAddress == nil && ipv6.excludedRoutes == [])
+}
+
+@Test func nativeIPv6TakesEverythingButTheWebsites() throws {
+    let ipv6 = try #require(try withIPv6(.vpn, assigned: ["fd00::2", "fd00::3"]).ipv6Settings)
+    #expect(ipv6.addresses == ["fd00::2", "fd00::3"] && ipv6.networkPrefixLengths == [120, 120])
+    let all = try #require(ipv6.includedRoutes?.first), direct = try #require(ipv6.excludedRoutes?.first)
+    #expect(ipv6.includedRoutes?.count == 1 && all.destinationAddress == NEIPv6Route.default().destinationAddress && all.destinationNetworkPrefixLength == 0)
+    #expect(ipv6.excludedRoutes?.count == 1 && direct.destinationAddress == "2001:db8::1" && direct.destinationNetworkPrefixLength == 128)
+}

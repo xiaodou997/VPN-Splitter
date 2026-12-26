@@ -16,11 +16,13 @@ public struct WireGuardPlanSource: Equatable, Sendable {
     public let searchDomains: [String]
     public let mtu: Int?
     public let peers: [Peer]
+    /// Everything above is IPv4.
+    public let ipv6: TunnelIPv6?
 
     public init(addresses: [String], dnsServers: [String], searchDomains: [String],
-                mtu: Int?, peers: [Peer]) {
+                mtu: Int?, peers: [Peer], ipv6: TunnelIPv6? = nil) {
         self.addresses = addresses; self.dnsServers = dnsServers
-        self.searchDomains = searchDomains; self.mtu = mtu; self.peers = peers
+        self.searchDomains = searchDomains; self.mtu = mtu; self.peers = peers; self.ipv6 = ipv6
     }
 }
 
@@ -133,7 +135,7 @@ public struct PreparedWireGuardPlan: Equatable, Sendable {
             InfrastructureRequirement(id: "underlay-\(index + 1)", role: requirement.role, cidr: requirement.cidr)
         }
         let input = SettingsInput(context: context, addresses: addresses, endpoints: endpoints,
-                                  protocolPeers: peers, dns: dns, mtu: mtu)
+                                  protocolPeers: peers, dns: dns, mtu: mtu, ipv6: source.ipv6)
         let constrained = try IPv4ConstrainedPolicyCompiler.compile(policy, capabilities: .wireGuard,
             context: context, constraints: .init(context: context, infrastructure: requirements, wireGuardPeers: peers),
             limits: limits)

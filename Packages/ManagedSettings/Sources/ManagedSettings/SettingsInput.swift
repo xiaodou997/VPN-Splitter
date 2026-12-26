@@ -49,8 +49,28 @@ public enum ManagedMTU: Equatable, Sendable {
     case automaticOverhead80
 }
 
-/// Complete key-free IPv4 projection supplied by the future protocol adapter.
-/// Callers must reject unsupported IPv6/hostname projections before construction.
+/// What of IPv6 enters the tunnel. It follows the same list as IPv4 and does not depend on what
+/// the VPN carries, because IPv6 beside the tunnel goes around the VPN unseen (ADR-MG-IP6-01).
+public struct TunnelIPv6: Equatable, Sendable {
+    /// Lets the system hand over IPv6 when the VPN assigned no address. Random, private, never sent anywhere.
+    public static let placeholder = IPv6Address(rawValue: 0xFD5B_7C1E_9A42_0000_0000_0000_0000_0001)
+    public let addresses: [IPv6Address]
+    public let included: [IPv6CIDR]
+    public let excluded: [IPv6CIDR]
+
+    /// `sites` are the addresses of the list's websites. Nil: IPv6 stays as it is, either because
+    /// nothing of it is for the VPN, or because the link is too small for it.
+    public init?(defaultAction: PolicyAction, sites: [IPv6Address], assigned: [IPv6Address], mtu: Int) {
+        guard mtu >= minimumIPv6MTU, defaultAction == .vpn || !sites.isEmpty else { return nil }
+        let hosts = Set(sites).sorted().compactMap { try? IPv6CIDR(address: $0, prefixLength: 128) }
+        addresses = assigned.isEmpty ? [Self.placeholder] : assigned
+        included = defaultAction == .vpn ? [.all] : hosts
+        excluded = defaultAction == .vpn ? hosts : []
+    }
+}
+
+/// Complete key-free projection supplied by the future protocol adapter.
+/// Callers must reject unsupported hostname projections before construction.
 /// No endpoint resolution, credential access, or network discovery occurs here.
 public struct SettingsInput: Equatable, Sendable {
     public let context: PlanContext
@@ -59,10 +79,11 @@ public struct SettingsInput: Equatable, Sendable {
     public let protocolPeers: [WireGuardPeerRange]
     public let dns: ManagedDNSChoice
     public let mtu: ManagedMTU
+    public let ipv6: TunnelIPv6?
 
     public init(context: PlanContext, addresses: [TunnelIPv4Address], endpoints: [IPv4Address],
-                protocolPeers: [WireGuardPeerRange], dns: ManagedDNSChoice, mtu: ManagedMTU) {
+                protocolPeers: [WireGuardPeerRange], dns: ManagedDNSChoice, mtu: ManagedMTU, ipv6: TunnelIPv6? = nil) {
         self.context = context; self.addresses = addresses; self.endpoints = endpoints
-        self.protocolPeers = protocolPeers; self.dns = dns; self.mtu = mtu
+        self.protocolPeers = protocolPeers; self.dns = dns; self.mtu = mtu; self.ipv6 = ipv6
     }
 }

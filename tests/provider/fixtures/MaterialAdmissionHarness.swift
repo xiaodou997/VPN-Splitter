@@ -87,7 +87,7 @@ struct MaterialAdmissionHarness {
         // T-MAI05: every policy archive is re-decoded at the formal entry.
         stage(source, policy: Data("SYNTHETIC-SENTINEL".utf8))
         let badPolicy = await result(provider(), options: options); precondition(badPolicy.code == 2004)
-        // T-MAI06: a DNS line does not refuse the file. ManagedIPv4Part reports it to the app.
+        // T-MAI06: a DNS line does not refuse the file. ManagedConfigurationPart reports it to the app.
         stage(source.replacingOccurrences(of: "Address =", with: "DNS = 10.20.0.53\nAddress ="))
         let dns = await result(provider(), options: options); precondition(dns.code == 2001)
         // T-MAI07: mixed/wrong metadata fails BEFORE accessing the source.
