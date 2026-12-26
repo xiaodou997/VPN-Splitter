@@ -172,12 +172,7 @@ public enum RouteServiceIdentity {
         guard status == .enabled, try registeredCode != bundledCode() else { return }
         // Not cancelled with the caller: never stop between the two steps.
         try await Task { @MainActor in
-            do { try await unregister() }
-            catch let error as RouteServiceError where [.identity, .unavailable, .timedOut].contains(error) {
-                // The replaced service may be unable to answer. It restores its
-                // own routes when macOS ends it.
-                try await service.unregister()
-            }
+            try await unregisterEvenIfSilent()
             // macOS can refuse a registration for a moment after the removal.
             for delay in [0, 500, 1000, 2000] {
                 try await Task.sleep(for: .milliseconds(delay))
@@ -186,6 +181,26 @@ public enum RouteServiceIdentity {
             }
         }.value
     }
+
+    private static func unregisterEvenIfSilent() async throws {
+        do { try await unregister() }
+        catch let error as RouteServiceError where [.identity, .unavailable, .timedOut].contains(error) {
+            // The replaced service may be unable to answer. It restores its
+            // own routes when macOS ends it.
+            try await service.unregister()
+        }
+    }
+
+    /// For an uninstall. The caller has checked that no recovery record exists.
+    public static func removeIfRegistered() async throws {
+        if isRegistered(status) { // macOS reports removing nothing as an error.
+            do { try await unregisterEvenIfSilent() }
+            catch let error as RouteServiceError { throw error } catch { throw RouteServiceError.registration }
+            guard !isRegistered(status) else { throw RouteServiceError.registration }
+        }
+        registeredCode = nil
+    }
+    static func isRegistered(_ status: SMAppService.Status) -> Bool { status == .enabled || status == .requiresApproval }
 
     public static func checkConnection() async throws {
         let client = RouteServiceClient(session: UUID(), index: 0)

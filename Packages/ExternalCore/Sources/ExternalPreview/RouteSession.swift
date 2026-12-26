@@ -42,6 +42,8 @@ import PolicyCore
     var audit: @MainActor () async throws -> Void
     var markerAbsent: @MainActor () -> Bool
     var needsScopedHosts: @MainActor (UInt32, [IPv4CIDR]) -> Bool
+    /// Takes the service itself out of the system, for an uninstall.
+    var remove: @MainActor () async throws -> Void = {}
 
     nonisolated static var recoveryMarkerAbsent: Bool {
         var info = stat()
@@ -57,7 +59,8 @@ import PolicyCore
                   try await client.send(.audit)
               },
               markerAbsent: { recoveryMarkerAbsent },
-              needsScopedHosts: { ExternalIPv4PathProbe.needsScopedHosts($0, sites: $1) })
+              needsScopedHosts: { ExternalIPv4PathProbe.needsScopedHosts($0, sites: $1) },
+              remove: { try await RouteServiceClient.removeIfRegistered() })
     }
 }
 
@@ -227,6 +230,17 @@ import PolicyCore
         try await serially {
             guard self.port == nil, !self.environment.markerAbsent() else { return }
             try await self.environment.audit()
+        }
+    }
+
+    /// Nothing of a session is left, as far as the system shows.
+    var isClean: Bool { port == nil && environment.markerAbsent() }
+
+    /// Only the service can undo a row that is still there, so it stays as long as one is.
+    func removeService() async throws {
+        try await serially {
+            guard self.isClean else { throw ApplicationSplitFailure.scopeRecovery }
+            try await self.environment.remove()
         }
     }
 

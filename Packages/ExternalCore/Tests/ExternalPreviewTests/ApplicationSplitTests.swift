@@ -30,6 +30,12 @@ final class FakeApplicationPort: ApplicationProxyPort {
     var onActivate: (() async throws -> Void)?
     func extensionStatus() async throws -> ApplicationExtensionStatus { systemStatus }
     func activate() async throws { try await onActivate?() }
+    var onDeactivate: (() async throws -> Bool)?
+    func deactivate() async throws -> Bool {
+        let later = try await onDeactivate?() ?? false
+        systemStatus = .missing
+        return later
+    }
     func inspect() async throws -> UUID? { owner }
     func start(_ id: UUID) async throws {
         starts += 1

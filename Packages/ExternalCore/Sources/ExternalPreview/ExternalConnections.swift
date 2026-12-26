@@ -9,7 +9,7 @@ import ExternalCore
 
 /// A separate metadata-only workspace. Never open or upgrade LocalDev data.
 actor ConnectionDrafts {
-    let directory: URL?
+    nonisolated let directory: URL?
     init(directory: URL? = nil) {
         self.directory = directory ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)
             .first?.appendingPathComponent("io.github.xiaodou997.VPNSplitter.ConnectionDrafts", isDirectory: true)

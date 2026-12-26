@@ -12,7 +12,7 @@ import ProviderConfiguration
 @MainActor
 final class NativeApplicationProxy: NSObject, ApplicationProxyPort, @preconcurrency OSSystemExtensionRequestDelegate {
     private static let providerID = "io.github.xiaodou997.VPNSplitter.FlowProbeExtension"
-    private var pending: OSSystemExtensionRequest?
+    private var pending: (request: OSSystemExtensionRequest, removes: Bool)?
     private var approval: (id: UUID, continuation: CheckedContinuation<Void, Error>)?
     private var statusQuery: (request: OSSystemExtensionRequest, version: String,
                               continuation: CheckedContinuation<ApplicationExtensionStatus, Error>)?
@@ -88,6 +88,26 @@ final class NativeApplicationProxy: NSObject, ApplicationProxyPort, @preconcurre
 
     func activate() async throws {
         guard try await inspect() == nil else { throw ApplicationSplitFailure.ownership }
+        try await submit(removing: false)
+    }
+
+    /// macOS asks the user for a password. True when it finishes only after a restart.
+    func deactivate() async throws -> Bool {
+        try requireInstall()
+        let work = Task { try await submit(removing: true) }
+        let limit = Task {
+            try await Task.sleep(for: .seconds(600))
+            work.cancel()
+        }
+        defer { limit.cancel() }
+        do {
+            try await work.value
+            return false
+        } catch ApplicationSplitFailure.restart { return true }
+        catch is CancellationError { throw ApplicationSplitFailure.timeout }
+    }
+
+    private func submit(removing: Bool) async throws {
         try Task.checkCancellation()
         let id = UUID()
         try await withTaskCancellationHandler {
@@ -97,9 +117,10 @@ final class NativeApplicationProxy: NSObject, ApplicationProxyPort, @preconcurre
                 // handler. Replace only the waiter, keeping the OS request.
                 approval?.continuation.resume(throwing: CancellationError())
                 approval = (id, continuation)
-                guard pending == nil else { return }
-                let request = OSSystemExtensionRequest.activationRequest(forExtensionWithIdentifier: Self.providerID, queue: .main)
-                pending = request
+                guard pending?.removes != removing else { return }
+                let request = removing ? OSSystemExtensionRequest.deactivationRequest(forExtensionWithIdentifier: Self.providerID, queue: .main)
+                    : OSSystemExtensionRequest.activationRequest(forExtensionWithIdentifier: Self.providerID, queue: .main)
+                pending = (request, removing)
                 request.delegate = self
                 OSSystemExtensionManager.shared.submitRequest(request)
             }
@@ -116,7 +137,7 @@ final class NativeApplicationProxy: NSObject, ApplicationProxyPort, @preconcurre
     func requestNeedsUserApproval(_ request: OSSystemExtensionRequest) {}
     func request(_ request: OSSystemExtensionRequest, actionForReplacingExtension old: OSSystemExtensionProperties,
                  withExtension next: OSSystemExtensionProperties) -> OSSystemExtensionRequest.ReplacementAction {
-        guard pending === request, old.bundleIdentifier == Self.providerID, next.bundleIdentifier == Self.providerID,
+        guard pending?.request === request, old.bundleIdentifier == Self.providerID, next.bundleIdentifier == Self.providerID,
               next.bundleVersion.compare(old.bundleVersion, options: .numeric) == .orderedDescending else { return .cancel }
         return .replace
     }
@@ -129,6 +150,17 @@ final class NativeApplicationProxy: NSObject, ApplicationProxyPort, @preconcurre
             return
         }
         let code = (error as NSError).code
+        if pending?.request === request, pending?.removes == true {
+            // 4: there is none, for instance because it was never allowed.
+            let failure: ApplicationSplitFailure? = switch code {
+            case 4: nil
+            case 3: .install
+            case 10: .restricted
+            case 11, 12, 13: .cancelled
+            default: .removal
+            }
+            return complete(request, failure: failure)
+        }
         let failure: ApplicationSplitFailure
         switch code {
         case 3: failure = .install
@@ -140,7 +172,7 @@ final class NativeApplicationProxy: NSObject, ApplicationProxyPort, @preconcurre
         complete(request, failure: failure)
     }
     private func complete(_ request: OSSystemExtensionRequest, failure: ApplicationSplitFailure?) {
-        guard request === pending else { return }
+        guard request === pending?.request else { return }
         let continuation = approval?.continuation
         pending = nil
         approval = nil

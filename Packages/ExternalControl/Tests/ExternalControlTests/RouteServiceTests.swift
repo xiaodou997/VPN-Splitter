@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MIT
 import Foundation
 import XCTest
+#if os(macOS)
+import ServiceManagement
+#endif
 @testable import ExternalControl
 
 final class RouteServiceTests: XCTestCase {
@@ -77,6 +80,12 @@ final class RouteServiceTests: XCTestCase {
         XCTAssertFalse(service.contains("ScopeAgent"))
         XCTAssertThrowsError(try RouteServiceIdentity.requirement("invalid", service: false))
         XCTAssertThrowsError(try RouteServiceIdentity.team(service: false))
+    }
+
+    /// macOS reports removing nothing as an error, so an uninstall does not ask for it.
+    @MainActor func testOnlyAServiceThatIsThereIsRemoved() {
+        for status in [SMAppService.Status.enabled, .requiresApproval] { XCTAssertTrue(RouteServiceClient.isRegistered(status)) }
+        for status in [SMAppService.Status.notRegistered, .notFound] { XCTAssertFalse(RouteServiceClient.isRegistered(status)) }
     }
     #endif
 }

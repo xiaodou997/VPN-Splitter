@@ -16,6 +16,7 @@ import PolicyCore
     var updateError: RouteServiceError?
     var refusesSites = false
     var keepsRowsAtTheEnd = false
+    var auditFails = false
     var foreign: Set<ExternalRoute> = []
     /// The original VPN is connected.
     var vpn = true
@@ -55,7 +56,11 @@ import PolicyCore
         .init(capture: { [unowned self] in captures += 1; return try observation() }, now: { 7.1 },
               connect: { [unowned self] _ in FakeRoutePort(self) },
               prepare: { [unowned self] in messages.append("prepare") },
-              audit: { [unowned self] in messages.append("audit"); end() },
+              audit: { [unowned self] in
+                  messages.append("audit")
+                  if auditFails { throw RouteServiceError.cleanup }
+                  end()
+              },
               markerAbsent: { [unowned self] in !marker },
               needsScopedHosts: { [unowned self] _, _ in needsService })
     }

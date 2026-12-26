@@ -12,9 +12,10 @@ import ExternalFlowWire
 enum ApplicationSplitFailure: Error {
     case conflict, unsupported, missing, changed, network, ownership, approval, install, response, timeout, capacity, bindings
     case vpnMissing, ambiguous, restart, cancelled, invalidExtension, interfaceMissing, restricted
-    case originalRoute, noDirectRoute, handshake, repeatedFailures, scopeRecovery, signer
+    case originalRoute, noDirectRoute, handshake, repeatedFailures, scopeRecovery, signer, removal
     var message: String {
         switch self {
+        case .removal: "macOS 没有移除网络扩展。请重试；仍不行时重启这台 Mac 再试。"
         case .signer: "有应用换了开发者签名。请先从清单移除它，确认来源后再重新添加。"
         case .scopeRecovery: "上次的临时路由还没有确认清理。请检查网络后再试。"
         case .originalRoute: "无法确认其他流量仍走原来的 VPN，所以没有继续。请检查原来的 VPN。"
@@ -123,6 +124,8 @@ enum ApplicationExtensionStatus {
 protocol ApplicationProxyPort: AnyObject {
     func extensionStatus() async throws -> ApplicationExtensionStatus
     func activate() async throws
+    /// True when the system finishes the removal only after a restart.
+    func deactivate() async throws -> Bool
     func inspect() async throws -> UUID?
     /// `sites` already leave directly, so they say nothing about the original path.
     func checkDirectPath(_ path: ApplicationPath, scoped: Bool, sites: [IPv4CIDR], handshake: Bool) async throws
@@ -575,6 +578,33 @@ final class ApplicationSplit: ObservableObject {
     func recover() {
         guard phase == .recovery || phase == .idle, port != nil else { return }
         finish(failure: nil, audit: true)
+    }
+
+    // MARK: Uninstall. The caller has ended everything before (ADR-DIST-UNINST-01).
+
+    /// The system lists the configurations of this app only, so one that no session
+    /// remembers is still ours to remove.
+    func removeConfiguration() async throws {
+        guard let port, phase == .idle || phase == .recovery else { throw ApplicationSplitFailure.install }
+        if let id = try await port.inspect() { try await port.remove(id) }
+        guard try await port.inspect() == nil else { throw ApplicationSplitFailure.ownership }
+    }
+    /// True when the system finishes it only after a restart.
+    func removeExtension() async throws -> Bool {
+        guard let port else { throw ApplicationSplitFailure.install }
+        let later = try await port.deactivate()
+        extensionStatus = later ? .unknown : .missing
+        authorized = false
+        return later
+    }
+    func removeService() async throws {
+        changingService = true
+        defer {
+            if Self.available { serviceStatus = RouteServiceClient.status }
+            authorized = false
+            changingService = false
+        }
+        try await routes.removeService()
     }
 
     private func finish(failure: (any Error)?, audit: Bool = false) {

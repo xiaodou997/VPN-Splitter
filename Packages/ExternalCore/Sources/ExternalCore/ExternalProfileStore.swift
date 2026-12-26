@@ -10,7 +10,7 @@ import Glibc
 /// writers share a non-unlinked lock; expectedRevision prevents stale editors replacing newer data.
 public actor ExternalProfileStore {
     public static let maximumBytes = 262_144
-    private let directory: URL
+    public nonisolated let directory: URL
     // Reuse the private directory, locking, bounds and atomic writer, never
     // the External document identity. The UUID is generated on .conf import.
     private struct IncludeDocument: Codable {

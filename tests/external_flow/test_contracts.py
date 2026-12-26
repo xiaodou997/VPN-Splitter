@@ -316,7 +316,7 @@ class ExternalFlowContracts(unittest.TestCase):
         self.assertIn('prepare: { try await RouteServiceClient.registerAgainIfUpdated() }', session)
         client = (ROOT / 'Packages/ExternalControl/Sources/ExternalControl/RouteService.swift').read_text()
         update = client.split('func registerAgainIfUpdated()')[1].split('public static func checkConnection')[0]
-        self.assertLess(update.index('unregister()'), update.index('return try register()'))
+        self.assertLess(update.index('unregisterEvenIfSilent()'), update.index('return try register()'))
         self.assertIn('kSecCodeInfoUnique', client)
 
     def test_sites_and_applications_share_one_bounded_service_session(self):

@@ -22,6 +22,8 @@ protocol ManagedConnectionPort: AnyObject {
     func report() async throws -> ManagedRunReport
     func lastFailure() async -> ManagedRunFailure?
     func cancel()
+    /// Takes the configuration out of the system. The saved connections stay.
+    func remove() async throws
 }
 extension ManagedAppWorkflow: ManagedConnectionPort {}
 
@@ -279,6 +281,14 @@ final class ManagedConnection: ObservableObject {
         phase = .stopping
         port.cancel()
         update()
+    }
+
+    /// For an uninstall, after the connection has ended (ADR-DIST-UNINST-01).
+    func removeConfiguration() async throws {
+        guard enabled else { return }
+        guard phase == .idle else { throw ManagedTransferError.busy }
+        try await control().remove()
+        defaults.removeObject(forKey: holding)
     }
 
     private func control() throws -> any ManagedConnectionPort {
