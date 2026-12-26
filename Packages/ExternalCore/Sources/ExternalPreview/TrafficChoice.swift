@@ -34,19 +34,21 @@ enum SplitKind: String, CaseIterable {
 
 /// What of a list a VPN can carry out now. The rest stays in the list and is shown as such.
 struct SplitEffect: Equatable {
-    var rules: [ExternalSavedRule]
-    /// Applications that a VPN from a file cannot leave out yet. They go on using it.
-    var left: [ExternalSavedRule] = []
+    let rules: [ExternalSavedRule]
+    /// The applications go around the tunnel of a file or into it (ADR-MG-APP-01). Otherwise the
+    /// system or the split next to another VPN decides about them.
+    let relays: Bool
 
     init(_ list: [ExternalSavedRule], _ way: SplitWay, _ source: SplitSource) {
-        let on = list.filter(\.enabled)
-        if source != .app, way == .except { rules = on.filter { $0.kind != .application }; left = on.filter { $0.kind == .application } }
-        else { rules = on }
+        rules = list.filter(\.enabled)
+        relays = source != .app && (way == .except || rules.contains { $0.kind != .application })
     }
     var applications: Bool { rules.contains { $0.kind == .application } }
     var targets: Bool { rules.contains { $0.kind != .application } }
-    /// The same entries in another order, or as other entries, change nothing.
-    var key: Set<[String]> { Set(rules.map { [$0.kind.rawValue, $0.applicationIdentifier ?? $0.target] }) }
+    /// What a connection is made for. The same entries in another order, or as other entries,
+    /// change nothing, and neither do applications that follow the list by themselves.
+    var key: Set<[String]> { Set(rules.filter { !relays || $0.kind != .application }.map(Self.key)) }
+    static func key(_ rule: ExternalSavedRule) -> [String] { [rule.kind.rawValue, rule.applicationIdentifier ?? rule.target] }
 }
 
 /// The words for what a list means, in one place: every screen says it the same way.

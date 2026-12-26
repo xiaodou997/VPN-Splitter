@@ -46,8 +46,11 @@ final class FakeApplicationPort: ApplicationProxyPort {
         return later
     }
     func inspect() async throws -> UUID? { owner }
-    func start(_ id: UUID) async throws {
-        starts += 1
+    var answers = 0
+    /// Which of the two the last session belongs to.
+    private(set) var beside = false
+    func start(_ id: UUID, beside tunnel: Bool) async throws {
+        starts += 1; beside = tunnel
         try await question?()
         configured = true
         owner = id
@@ -62,6 +65,7 @@ final class FakeApplicationPort: ApplicationProxyPort {
         var report = ExternalFlowProbeReport()
         report.rulesLoaded = lease?.plan?.applications.count ?? 0
         report.record(transport: .tcp, category: .other, hasSource: true, hasHostname: false, applicationMatched: true)
+        report.relayStarted = min(answers, 1)
         if trip {
             for _ in 1..<5 {
                 report.record(transport: .tcp, category: .other, hasSource: true, hasHostname: false, applicationMatched: true)
@@ -69,8 +73,10 @@ final class FakeApplicationPort: ApplicationProxyPort {
             report.relayStarted = 5
             report.relayFailed = 5
         }
+        var hits = Array(repeating: 0, count: lease?.plan?.sourceCount ?? 1)
+        hits[0] = trip ? 5 : 1
         return .init(request: wrongReply ? .init(session: UUID(), sequence: request.sequence) : request,
-                     report: report, sourceHits: [trip ? 5 : 1], respondingFlows: [0], stoppedForFailures: trip,
+                     report: report, sourceHits: hits, respondingFlows: hits.map { min($0, answers) }, stoppedForFailures: trip,
                      requested: asks.isEmpty ? [] : asks.removeFirst())
     }
     func end(_ id: UUID) async throws {

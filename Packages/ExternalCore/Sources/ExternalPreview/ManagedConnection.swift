@@ -63,13 +63,12 @@ struct ManagedRun {
     init(_ draft: ProfileDraft, _ way: SplitWay, _ lists: SplitLists) throws {
         guard let metadata = ManagedConnectionMetadata(draft) else { throw Failure.changed }
         effect = SplitEffect(lists[way].rules, way, .init(metadata.kind))
-        guard way == .except || !effect.applications || !effect.targets else { throw RuleInputError.mixed }
         guard way == .except || !effect.rules.isEmpty else { throw RuleInputError.empty }
-        scope = ManagedTrafficScope(way, applications: effect.applications)
+        scope = ManagedTrafficScope(way, applications: effect.applications && !effect.targets)
         self.draft = draft; self.way = way; list = lists.saved(way)
         // Without any saved entry, everything uses the VPN; the connection stands for that list.
         binding = try ManagedDraftBinding(draft: draft.id, revision: Self.revision(lists.revision ?? draft.id, scope), metadata: metadata,
-                                          targets: scope == .applications ? "" : effect.rules.map(\.text).joined(separator: "\n"), scope: scope)
+                                          targets: effect.rules.filter { $0.kind != .application }.map(\.text).joined(separator: "\n"), scope: scope)
     }
     /// Both lists are one document with one revision. What the system keeps for one of them
     /// must not pass for the other.
@@ -131,12 +130,15 @@ final class ManagedConnection: ObservableObject {
     @Published private(set) var failed = false
     /// The last failure came from the network or its timing, and can pass without the user.
     private(set) var passing = false
+    /// The selected applications, where the tunnel cannot tell them apart itself.
+    let programs: TunnelApplications
+    private var list: TunnelApplications.List = { nil }
     let enabled: Bool
     private let files: ManagedConfigurationFiles?
     private let openPort: @MainActor () throws -> any ManagedConnectionPort
     private let otherVPN: @MainActor () async throws -> Bool
     private let allowExtension: @MainActor (_ asking: @MainActor () -> Void) async throws -> Void
-    private let programs: @Sendable (SavedSplitList) async throws -> [ManagedApplicationRule]
+    private let installed: @Sendable (SavedSplitList) async throws -> [ManagedApplicationRule]
     private let network: @MainActor () -> NetworkDefaults
     private let defaults: UserDefaults
     /// Set while the system holds a switched-on configuration for programs, also after a crash.
@@ -157,11 +159,13 @@ final class ManagedConnection: ObservableObject {
          openPort: @escaping @MainActor () throws -> any ManagedConnectionPort,
          otherVPN: @escaping @MainActor () async throws -> Bool,
          allowExtension: @escaping @MainActor (_ asking: @MainActor () -> Void) async throws -> Void,
-         programs: @escaping @Sendable (SavedSplitList) async throws -> [ManagedApplicationRule] = ManagedConnection.installed,
+         installed: @escaping @Sendable (SavedSplitList) async throws -> [ManagedApplicationRule] = ManagedConnection.installed,
+         programs: TunnelApplications? = nil,
          network: @escaping @MainActor () -> NetworkDefaults = NetworkDefaults.current, defaults: UserDefaults = .standard) {
         self.enabled = enabled; self.files = files; self.openPort = openPort
         self.otherVPN = otherVPN; self.allowExtension = allowExtension
-        self.programs = programs; self.network = network; self.defaults = defaults
+        self.installed = installed; self.network = network; self.defaults = defaults
+        self.programs = programs ?? TunnelApplications(port: nil)
         guard enabled, holdsApplications else { return }
         // The last run ended without this app. Its programs may still wait for the tunnel.
         phase = .stopping
@@ -191,7 +195,8 @@ final class ManagedConnection: ObservableObject {
             return try ManagedAppWorkflow.open()
         }, otherVPN: {
             try await reader.capture().interfaces.contains { $0.isUp && $0.isTunnelCandidate && !$0.addresses.isEmpty }
-        }, allowExtension: { asking in try await split.requireExtension(asking) })
+        }, allowExtension: { asking in try await split.requireExtension(asking) },
+           programs: TunnelApplications(port: Self.available ? split.port : nil))
     }
 
     /// The Keychain is not touched before the first import or connection.
@@ -207,7 +212,7 @@ final class ManagedConnection: ObservableObject {
     /// True when the app has to stay a moment: only it can release the programs. It calls
     /// back when that is done. Asked a second time, it does not wait any longer.
     func stop(beforeQuitting done: @escaping () -> Void) -> Bool {
-        let waits = holdsApplications && !quitting
+        let waits = (holdsApplications || programs.locked) && !quitting
         stop()
         guard waits, locked else { return false }
         quitting = true; whenIdle = done
@@ -217,10 +222,12 @@ final class ManagedConnection: ObservableObject {
     var running: Bool { phase == .connected || phase == .waiting }
     func dismiss() { feedback = nil; failed = false; passing = false; needs = nil }
 
-    /// `verify` throws when what `run` was made from is not the same any more.
-    func connect(_ run: ManagedRun, verify: @escaping @MainActor () async throws -> Void) {
+    /// `verify` throws when what `run` was made from is not the same any more. `list` is the list on
+    /// the disk: applications next to the tunnel follow it while the connection goes on.
+    func connect(_ run: ManagedRun, list: TunnelApplications.List? = nil, verify: @escaping @MainActor () async throws -> Void) {
         guard enabled, phase == .idle else { return }
         self.run = run
+        self.list = list ?? { run.list }
         dismiss(); phase = .preparing; answered = false; silent = false; ending = false; connected = false
         sites = [:]; names = []; details = nil
         job = Task {
@@ -295,6 +302,7 @@ final class ManagedConnection: ObservableObject {
         guard phase != .idle, phase != .stopping else { return }
         ending = true
         job?.cancel()
+        programs.stop()
         guard let port, port.state != .idle else { return } // The cancelled job goes back to idle.
         phase = .stopping
         port.cancel()
@@ -320,7 +328,7 @@ final class ManagedConnection: ObservableObject {
     private func applications(_ list: SavedSplitList?) async throws -> [ManagedApplicationRule] {
         guard let list else { throw Failure.applications }
         do {
-            let rules = try await programs(list)
+            let rules = try await installed(list)
             guard !rules.isEmpty else { throw Failure.applications }
             return rules
         } catch let error as Failure { throw error } catch is CancellationError { throw CancellationError() }
@@ -336,6 +344,11 @@ final class ManagedConnection: ObservableObject {
                 try await control().releaseApplications()
                 defaults.removeObject(forKey: holding)
             } catch { fail(Failure.held.message) }
+        }
+        if programs.locked {
+            phase = .stopping
+            programs.stop()
+            await programs.finished()
         }
         phase = .idle
         let next = whenIdle
@@ -355,17 +368,20 @@ final class ManagedConnection: ObservableObject {
             }
             before = nil
             phase = .connected; saveAgain = false; connected = true
+            if let run, run.effect.relays { programs.start(run.way == .except ? .around : .through) { [weak self] in try await self?.list() } }
             observe()
         case .waiting: if !ending { phase = .waiting }
         case .stopping: phase = .stopping
         case .idle:
             watch?.cancel(); watch = nil; sites = [:]; details = nil
             let asked = ending
-            phase = holdsApplications ? .stopping : .idle
+            programs.stop()
+            let settles = holdsApplications || programs.locked // Either may be done before the task runs.
+            phase = settles ? .stopping : .idle
             ending = false
             Task {
                 let reason = asked ? nil : await port.lastFailure()
-                if holdsApplications { await settle() }
+                if settles { await settle() }
                 guard phase == .idle, !asked, !failed else { return }
                 if let reason {
                     fail(Self.message(reason), passing: Self.passes(reason))

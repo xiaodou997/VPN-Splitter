@@ -58,10 +58,12 @@ final class SplitProduct: ObservableObject {
         memory = SplitMemory(defaults: defaults)
         source = memory.source.flatMap { sources.contains($0) ? $0 : nil } ?? .app
         removal = SplitRemoval(split: split, sites: sites, power: power, tunnel: tunnel, connections: connections, login: login, data: data)
-        for changes in [split.objectWillChange, sites.objectWillChange, power.objectWillChange, tunnel.objectWillChange,
+        for changes in [split.objectWillChange, sites.objectWillChange, power.objectWillChange, tunnel.objectWillChange, tunnel.programs.objectWillChange,
                         connections.objectWillChange, lists.objectWillChange, removal.objectWillChange, login.objectWillChange] {
             subscriptions.append(changes.sink { [weak self] _ in self?.objectWillChange.send(); self?.signal.poke() })
         }
+        let saved = lists.onSaved
+        lists.onSaved = { [weak tunnel] in saved?(); tunnel?.programs.poke() }
         adoptEarlierChoice()
     }
     convenience init() {
@@ -156,7 +158,6 @@ final class SplitProduct: ObservableObject {
         if let text = obstacle(position) { hint = .init(text: text, warning: false); return }
         memory.remember(way, source)
         let effect = SplitEffect(lists.rules(way), way, source)
-        if way == .only, effect.applications, effect.targets { hint = .init(text: RuleInputError.mixed.message); return }
         // A connection that everything uses needs no list.
         guard !effect.rules.isEmpty || source != .app && way == .except else {
             hint = .init(text: lists.rules(way).isEmpty ? "先在下面添加\(way.entry) 的应用、网站或 IP，再打开。" : "清单里的项目都关着。先打开至少一个。", warning: false)
@@ -207,7 +208,7 @@ final class SplitProduct: ObservableObject {
         guard let draft = connections.current(kind), let now = lists.lists else { return }
         let run: ManagedRun
         do { run = try ManagedRun(draft, use.way, now) } catch { hint = .init(text: ManagedConnection.message(error)); return }
-        tunnel.connect(run) { [weak self] in
+        tunnel.connect(run, list: { [lists] in try await lists.confirmed(use.way) }) { [weak self] in
             guard let self, let now = try? await lists.confirmed(), connections.current(kind)?.id == draft.id,
                   SplitEffect(now[use.way].rules, use.way, use.source) == run.effect else { throw ManagedRun.Failure.changed }
         }
@@ -274,16 +275,9 @@ final class SplitProduct: ObservableObject {
         let have = Set(lists.rules(way).map { [$0.kind.rawValue, $0.applicationIdentifier ?? $0.target] })
         return new.count { have.contains([$0.kind.rawValue, $0.applicationIdentifier ?? $0.target]) }
     }
-    /// From a file. Entries that cannot be on together with the list as it is arrive switched off.
+    /// From a file.
     func bring(_ new: [ExternalSavedRule], to way: SplitWay) throws {
-        let editor = RuleListEditor(lists: lists, way: way, source: source, metadata: editor.metadata)
-        var kind = (lists.rules(way) + new).first(where: \.enabled)?.kind
-        try editor.add(new.map { rule in
-            var rule = rule
-            guard way == .only, rule.enabled else { return rule }
-            if let first = kind, (first == .application) != (rule.kind == .application) { rule.enabled = false } else { kind = rule.kind }
-            return rule
-        })
+        try RuleListEditor(lists: lists, way: way, source: source, metadata: editor.metadata).add(new)
     }
     /// The list has changed since this connection was made.
     var needsReconnection: Bool {
@@ -294,6 +288,11 @@ final class SplitProduct: ObservableObject {
     func status(_ rule: ExternalSavedRule) -> RuleRowStatus {
         guard source == .app else {
             let run = shownIsOn && tunnel.running ? tunnel.run?.effect : nil
+            if rule.kind == .application, let run, run.relays {
+                // Out of the VPN they go on also when its server is silent.
+                guard tunnel.phase == .connected, way == .except || !tunnel.unanswered || !rule.enabled else { return .init() }
+                return .relayed(rule, way, tunnel.programs.phase, tunnel.programs.traffic[rule.id])
+            }
             return .managed(rule, way, source, run: run, connected: tunnel.phase == .connected && !tunnel.unanswered, site: tunnel.sites[rule.text])
         }
         var live = RuleRowStatus.Live(state: power.state)
@@ -322,7 +321,11 @@ final class SplitProduct: ObservableObject {
         if let other { return .other(other, source) }
         let count = SplitEffect(lists.rules(current?.way ?? way), current?.way ?? way, source).rules.count
         guard source != .app else { return .external(power.state, effect) }
-        return .managed(tunnel.phase, tunnel.run?.way ?? way, tunnel.run?.effect.rules.count ?? count,
+        // Applications next to the tunnel follow the list, everything else what it was made for.
+        let run = tunnel.run.map { run in
+            run.effect.relays ? run.effect.key.count + lists.rules(run.way).count { $0.enabled && $0.kind == .application } : run.effect.rules.count
+        }
+        return .managed(tunnel.phase, tunnel.run?.way ?? way, run ?? count,
                         answered: tunnel.answered, unanswered: tunnel.unanswered)
     }
 
@@ -354,11 +357,9 @@ final class SplitProduct: ObservableObject {
             if needsReconnection {
                 return .init(text: "清单有改动，重新连接后生效。", warning: false, action: .reconnect, closes: false)
             }
-            if way == .except, !needsFile, !effect.left.isEmpty {
-                return .init(text: "用 \(source.name) 时，全局 VPN 还不能单独排除应用，打开的 \(effect.left.count) 个应用仍走 VPN。网站和 IP 可以排除。",
-                             warning: false, closes: false)
+            if shownIsOn, tunnel.running, let problem = tunnel.programs.problem {
+                return .init(text: problem, action: tunnel.programs.phase == .failed ? .reconnect : nil, closes: false)
             }
-            if way == .only, effect.applications, effect.targets { return .init(text: RuleInputError.mixed.message, closes: false) }
         }
         if source == .app, sites.phase == .running, sites.choice.omitted > 0 {
             return .init(text: "网站的地址太多，有 \(sites.choice.omitted) 个没有加入，访问到它们时仍走 VPN。", closes: false)

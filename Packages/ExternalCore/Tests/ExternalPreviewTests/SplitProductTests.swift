@@ -17,6 +17,8 @@ import ExternalCore
     private let secrets: SavedItems
     /// The Mac has a network.
     var online = true
+    /// What this Mac has, for the part next to a tunnel.
+    var installed = [ApplicationFixture.app]
     /// While true, macOS still has to allow the extension.
     var asks = false
 
@@ -43,8 +45,10 @@ import ExternalCore
         let tunnel = ManagedConnection(enabled: true, files: files, openPort: { port }, otherVPN: { false },
             allowExtension: { asking in
                 while gate.house?.asks == true { asking(); try await Task.sleep(for: .milliseconds(5)) }
-            }, programs: { list in
+            }, installed: { list in
                 try list.enabledRules.map { try XCTUnwrap(ManagedApplicationRule(identifier: $0.applicationIdentifier!, requirement: "identifier x")) }
+            }, programs: TunnelApplications(port: base.port, defaults: base.defaults, pace: pace, beat: .milliseconds(10)) {
+                try ApplicationReview(selection: $0, installed: gate.house?.installed ?? [])
             }, network: { .init(interface: gate.house?.online == false ? nil : "en0") }, defaults: base.defaults)
         product = SplitProduct(split: split, sites: sites, power: power, tunnel: tunnel,
             connections: ConnectionLibrary(drafts: ConnectionDrafts(directory: drafts), files: files, defaults: base.defaults),
@@ -254,32 +258,50 @@ final class SplitProductTests: XCTestCase {
         XCTAssertEqual(house.vpn.deliveries, 0); XCTAssertNil(product.current)
     }
 
-    func testWhatAVPNFromAFileCannotDoYetIsSaidAndNotSkipped() async throws {
+    /// With a VPN from a file, everything can be selected together, both ways (ADR-MG-APP-01).
+    func testApplicationsAndTargetsTogetherNextToAVPNFromAFile() async throws {
         let house = try House(); defer { house.cleanup() }
-        let product = house.product
+        let product = house.product, port = house.base.port
+        func row(_ kind: ExternalSavedRuleKind) throws -> RuleRowStatus { product.status(try XCTUnwrap(product.rules.first { $0.kind == kind })) }
         _ = try await house.connect()
         try product.editor.add([ApplicationFixture.app]); try product.editor.add(site); try await house.saved()
         product.look(at: .wireGuard)
-        XCTAssertTrue(product.notice?.text.contains("1 个应用仍走 VPN") == true)
+        XCTAssertNil(product.notice); XCTAssertEqual(try row(.application), .init())
         product.turn(.except); try await house.answer()
-        XCTAssertEqual(product.summary.direct, "选中的 1 项") // Without the application.
-        XCTAssertEqual(product.status(try XCTUnwrap(product.rules.first { $0.kind == .application })).tone, .attention)
-        XCTAssertEqual(product.status(try XCTUnwrap(product.rules.first { $0.kind == .ipCIDR })), .init(text: "正在直接连接", tone: .good))
-        product.turn(.off); house.vpn.become(.idle); try await house.until { product.current == nil }
+        XCTAssertEqual(product.summary.direct, "选中的 2 项")
+        try await house.until { product.tunnel.programs.phase == .on }
+        XCTAssertEqual(port.plan?.tunnel, .around); XCTAssertEqual(try row(.application), .init(text: "已直接连接，还没有收到回应"))
+        XCTAssertEqual(try row(.ipCIDR), .init(text: "正在直接连接", tone: .good))
+        // Applications follow the list by themselves, also when none is left for a while.
+        let app = try XCTUnwrap(product.rules.first { $0.kind == .application })
+        try product.editor.enable(app, false); try await house.until { product.tunnel.programs.phase == .off }
+        XCTAssertNil(port.owner); XCTAssertNil(product.notice); XCTAssertEqual(product.summary.direct, "选中的 1 项")
+        XCTAssertEqual(try row(.application).text, "没有选中，走 VPN")
+        try product.editor.enable(app, true); try await house.until { product.tunnel.programs.phase == .on }
+        XCTAssertEqual(house.vpn.deliveries, 1); XCTAssertEqual(port.starts, 2)
+        // The user has to do something: said once, not tried again and again.
+        port.question = { throw ApplicationSplitFailure.configurationRefused }
+        try product.editor.enable(app, false); try await house.until { product.tunnel.programs.phase == .off }
+        try product.editor.enable(app, true); try await house.until { product.tunnel.programs.phase == .failed }
+        XCTAssertEqual(product.notice?.action, .reconnect); XCTAssertTrue(product.notice?.text.contains("它们仍走 VPN") == true)
+        XCTAssertEqual(try row(.application), .init(text: "没有生效，仍走 VPN", tone: .attention)); XCTAssertEqual(product.summary.tone, .on)
+        port.question = nil
+        product.turn(.off); house.vpn.become(.idle); try await house.until { product.current == nil && !product.tunnel.locked }
+        XCTAssertNil(product.notice)
 
-        // Applications or addresses, not both. The other half is switched off, never removed.
+        // Only what is selected uses the VPN.
         product.show(.only)
-        try product.editor.add([ApplicationFixture.app])
-        XCTAssertTrue(product.editor.mixes(.domain)); XCTAssertFalse(product.editor.mixes(.application))
-        XCTAssertThrowsError(try product.editor.add("intranet.example.com")) { XCTAssertEqual($0 as? RuleInputError, .mixed) }
-        XCTAssertEqual(product.rules.count, 1)
-        try product.editor.add("intranet.example.com", replacing: true)
-        XCTAssertEqual(product.rules.map(\.enabled), [true, false]); XCTAssertEqual(product.effect.targets, true); XCTAssertFalse(product.effect.applications)
-        XCTAssertThrowsError(try product.editor.enable(product.rules[1], true))
-        try product.editor.enable(product.rules[1], true, replacing: true)
-        XCTAssertEqual(product.rules.map(\.enabled), [false, true])
-        product.turn(.only); try await house.answer()
-        XCTAssertEqual(product.tunnel.run?.scope, .applications); XCTAssertEqual(house.vpn.applications.count, 1)
+        try product.editor.add([ApplicationFixture.app]); try product.editor.add("intranet.example.com"); try await house.saved()
+        XCTAssertEqual(product.rules.map(\.enabled), [true, true])
+        product.turn(.only); try await house.answer(); try await house.until { product.tunnel.programs.phase == .on }
+        XCTAssertEqual(product.tunnel.run?.scope, .listed); XCTAssertEqual(port.plan?.tunnel, .through); XCTAssertEqual(house.vpn.applications, [])
+        XCTAssertEqual(product.summary.vpn, "选中的 2 项"); XCTAssertEqual(try row(.application).text, "已走 VPN，还没有收到回应")
+        // The application alone is for the system, which takes another connection.
+        try product.editor.enable(try XCTUnwrap(product.rules.first { $0.kind == .domain }), false); try await house.saved()
+        XCTAssertEqual(product.notice?.action, .reconnect)
+        product.reconnect(); house.vpn.become(.idle); try await house.answer()
+        XCTAssertEqual(product.tunnel.run?.scope, .applications); XCTAssertEqual(house.vpn.applications.count, 1); XCTAssertNil(port.owner)
+        XCTAssertEqual(try row(.application), .init(text: "正在走 VPN", tone: .good))
     }
 
     func testAChangedListWaitsForTheUser() async throws {
@@ -326,8 +348,8 @@ final class SplitProductTests: XCTestCase {
         try product.bring(new, to: .except)
         XCTAssertEqual(product.lists.rules(.except).map(\.enabled), [true, false, true]); XCTAssertEqual(product.known(new, .except), 3)
         XCTAssertThrowsError(try product.bring(new, to: .except)) { XCTAssertEqual($0 as? RuleInputError, .duplicate) }
-        try product.bring(new, to: .only) // Applications and websites cannot be on together there.
-        XCTAssertEqual(product.lists.rules(.only).map(\.enabled), [true, false, false])
+        try product.bring(new, to: .only)
+        XCTAssertEqual(product.lists.rules(.only).map(\.enabled), [true, false, true])
     }
 
     /// The first start with this version, after one that used a connection.
@@ -380,9 +402,9 @@ final class SplitProductTests: XCTestCase {
         XCTAssertEqual(RuleRowStatus.external(.init(target: "10.0.0.0/8"), Live()).tone, .attention) // Fine for the others, too large here.
 
         func managed(_ rule: ExternalSavedRule, _ way: SplitWay, _ site: ManagedSiteState? = nil, connected: Bool = true) -> RuleRowStatus {
-            .managed(rule, way, .openVPN, run: .init([app, name], way, .openVPN), connected: connected, site: site)
+            .managed(rule, way, .openVPN, run: .init(rule.kind == .application ? [app] : [app, name], way, .openVPN), connected: connected, site: site)
         }
-        XCTAssertEqual(managed(app, .only), .init(text: "正在走 VPN", tone: .good)); XCTAssertEqual(managed(app, .except).tone, .attention)
+        XCTAssertEqual(managed(app, .only), .init(text: "正在走 VPN", tone: .good))
         XCTAssertEqual(managed(name, .only), .init(text: "正在查地址")); XCTAssertEqual(managed(name, .only, .used(2)), .init(text: "正在走 VPN", tone: .good))
         XCTAssertEqual(managed(name, .except, .used(1)), .init(text: "正在直接连接", tone: .good)); XCTAssertEqual(managed(off, .only).text, "重新连接后生效")
         for way in SplitWay.allCases { for state in [ManagedSiteState.unusable, .unanswered] { XCTAssertEqual(managed(name, way, state).tone, .attention) } }

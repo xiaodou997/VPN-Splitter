@@ -104,6 +104,7 @@ final class ManagedConnectionTests: XCTestCase {
     private var draft: ProfileDraft!
     private let items = SavedItems(), own = SavedItems()
     private let port = ConnectionPort()
+    private let programs = FakeApplicationPort()
     private var otherVPN = false
     private var extensionAsks = false
     private var extensionError: (any Error)?
@@ -149,11 +150,13 @@ final class ManagedConnectionTests: XCTestCase {
             if self.extensionAsks { asking() }
             if let error = self.extensionError { throw error }
             if self.extensionAsks { try await Task.sleep(for: .milliseconds(100)) }
-        }, programs: { list in
+        }, installed: { list in
             try list.enabledRules.map {
                 if $0.target == "Unsigned" { throw ApplicationSplitFailure.missing }
                 return try XCTUnwrap(ManagedApplicationRule(identifier: $0.applicationIdentifier!, requirement: "identifier \($0.target)"))
             }
+        }, programs: TunnelApplications(port: programs, defaults: defaults, pace: .init(retries: [.milliseconds(20)]), beat: .milliseconds(5)) {
+            try ApplicationReview(selection: $0, installed: [ApplicationFixture.app])
         }, network: { self.network }, defaults: defaults)
     }
     private func addRule(_ target: String) async throws {
@@ -464,9 +467,11 @@ final class ManagedConnectionTests: XCTestCase {
     }
 
     private func chooseApplications(_ names: String...) async throws {
+        // Together with an address, the relay would take care of them.
+        try source.lists.edit(.only) { for i in $0.indices { $0[i].enabled = false } }
         try source.editor.add(names.map {
             ExternalSavedRule(kind: .application, target: $0, applicationIdentifier: "com.example." + $0)
-        }, replacing: true)
+        })
         try await wait { self.source.ready }
     }
 
@@ -490,6 +495,41 @@ final class ManagedConnectionTests: XCTestCase {
         XCTAssertEqual(port.applications, []); XCTAssertEqual(port.saves, 2)
         port.become(.connected); link.stop(); port.become(.idle)
         XCTAssertEqual(link.phase, .idle); XCTAssertEqual(port.releases, 2)
+    }
+
+    /// Applications that the tunnel cannot tell apart itself (ADR-MG-APP-01).
+    func testApplicationsNextToTheTunnelBeginAndEndWithIt() async throws {
+        let link = try await prepare(); defer { clean() }
+        // Out of the VPN that everything else uses.
+        source.way = .except
+        try source.editor.add([ApplicationFixture.app]); try source.editor.add("10.9.0.0/16"); try await wait { self.source.ready }
+        link.connect(source); try await wait { link.phase == .connecting }
+        XCTAssertEqual(link.run?.scope, .unlisted); XCTAssertEqual(port.applications, []); XCTAssertEqual(programs.starts, 0)
+        port.become(.connected); try await wait { link.programs.phase == .on }
+        XCTAssertTrue(programs.beside); XCTAssertEqual(programs.plan?.tunnel, .around)
+        port.become(.waiting); port.become(.connected); XCTAssertEqual(link.programs.phase, .on) // A lost session of the VPN changes nothing here.
+        programs.stuck = true
+        link.stop(); port.become(.idle); XCTAssertEqual(link.phase, .stopping)
+        var left = false
+        XCTAssertTrue(link.stop(beforeQuitting: { left = true })); XCTAssertFalse(link.stop(beforeQuitting: {}))
+        try await Task.sleep(for: .milliseconds(30)); XCTAssertFalse(left)
+        programs.stuck = false; try await wait { left }
+        XCTAssertEqual(link.phase, .idle); XCTAssertNil(programs.owner); XCTAssertEqual(programs.stops, 1); XCTAssertEqual(port.releases, 0)
+        // Into the VPN, together with an address. Applications alone are for the system.
+        source.way = .only
+        try source.lists.edit(.only) { $0 = [] }
+        try source.editor.add([ApplicationFixture.app]); try source.editor.add("10.9.0.0/16"); try await wait { self.source.ready }
+        link.connect(source); try await wait { link.phase == .connecting }
+        XCTAssertEqual(link.run?.scope, .listed); XCTAssertEqual(link.run?.effect.key, [["IP-CIDR", "10.9.0.0/16"]])
+        port.become(.connected); try await wait { link.programs.phase == .on }
+        XCTAssertEqual(programs.plan?.tunnel, .through)
+        // The VPN ends by itself, and this part with it.
+        port.become(.idle); try await wait { !link.locked }
+        XCTAssertNil(programs.owner); XCTAssertEqual(link.programs.phase, .off)
+        try source.lists.edit(.only) { $0.removeAll { $0.kind != .application } }; try await wait { self.source.ready }
+        link.connect(source); try await wait { link.phase == .connecting }
+        port.become(.connected); try await Task.sleep(for: .milliseconds(30))
+        XCTAssertEqual(link.run?.scope, .applications); XCTAssertEqual(programs.starts, 2); XCTAssertEqual(link.programs.phase, .off)
     }
 
     func testApplicationsAreReleasedAfterAFailedStartACrashAndWhenQuitting() async throws {

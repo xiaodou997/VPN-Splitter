@@ -24,13 +24,6 @@ struct SplitHome: View {
             }
         }
     }
-    /// Waits for the user, because the other half of the list has to be switched off for it.
-    private struct Mixing {
-        let kind: SplitKind
-        let work: (_ replacing: Bool) throws -> Void
-        var kept: String { kind == .application ? "应用" : "网站和 IP" }
-        var lost: String { kind == .application ? "网站和 IP" : "应用" }
-    }
 
     @ObservedObject var product: SplitProduct
     @Environment(\.openSettings) private var openSettings
@@ -41,9 +34,6 @@ struct SplitHome: View {
     @State private var query = ""
     @State private var error: String?
     @State private var removing: ExternalSavedRule?
-    @State private var mixing: Mixing?
-    /// The question follows once the sheet is gone.
-    @State private var asking: Mixing?
     @State private var transferring = false
     @State private var targeted = false
     @FocusState private var typing: Bool
@@ -96,17 +86,11 @@ struct SplitHome: View {
         .onAppear { if product.removal.locked { sheet = .removal } } // The window was closed meanwhile.
         .onChange(of: product.source) { clear() }
         .onChange(of: product.way) { clear() }
-        .sheet(item: $sheet, onDismiss: { mixing = asking; asking = nil }) { content($0) }
+        .sheet(item: $sheet) { content($0) }
         .alert("移除这一项？", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }), presenting: removing) { rule in
             Button("取消", role: .cancel) {}
             Button("移除", role: .destructive) { attempt { try editor.remove(rule) } }
         } message: { rule in Text(rule.text) }
-        .alert("换成\(mixing?.kept ?? "")走 VPN？", isPresented: Binding(get: { mixing != nil }, set: { if !$0 { mixing = nil } }), presenting: mixing) { value in
-            Button("取消", role: .cancel) {}
-            Button("换成\(value.kept)") { attempt { try value.work(true) } }
-        } message: { value in
-            Text("局部 VPN 里，应用和网站、IP 还不能一起选。继续会关掉清单里打开的\(value.lost)，不会删除它们。")
-        }
     }
 
     // MARK: What needs attention
@@ -190,7 +174,6 @@ struct SplitHome: View {
     }
     private var explanation: String {
         let direct = product.way == .except
-        if kind == .application, direct, product.source != .app { return "用 VPN 应用时，这里打开的应用直接连接。用 \(product.source.name) 时还做不到。" }
         guard product.shownIsOn else { return "现在没有生效，打开\(product.way.name) 后开始。" }
         let place = kind == .address ? "地址" : "网站"
         return switch (kind, direct) {
@@ -299,22 +282,13 @@ struct SplitHome: View {
         error = nil
         do { try work() } catch { self.error = RuleListEditor.message(error) }
     }
-    /// One action that switches entries on. Asks first when the other half of the list has to go.
-    private func switchingOn(_ kind: ExternalSavedRuleKind, _ work: @escaping (_ replacing: Bool) throws -> Void) {
-        if editor.mixes(kind) { mixing = .init(kind: .init(kind), work: work) } else { attempt { try work(false) } }
-    }
-    private func enable(_ rule: ExternalSavedRule, _ on: Bool) {
-        if on { switchingOn(rule.kind) { try editor.enable(rule, true, replacing: $0) } } else { attempt { try editor.enable(rule, false) } }
-    }
+    private func enable(_ rule: ExternalSavedRule, _ on: Bool) { attempt { try editor.enable(rule, on) } }
     private func add() {
         let typed = text
         guard editable, !typed.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         attempt {
-            let rules = try ExternalRuleTransfer.targets(typed)
-            switchingOn(.domain) { replacing in
-                kind = try editor.add(rules, replacing: replacing)
-                text = ""
-            }
+            kind = try editor.add(typed)
+            text = ""
         }
         typing = true
     }
@@ -351,12 +325,12 @@ struct SplitHome: View {
         guard editable, !product.needsFile else { return false }
         let apps = urls.compactMap(ExternalApplicationCatalog.dropped)
         if !apps.isEmpty {
-            switchingOn(.application) { try editor.add(apps, replacing: $0); kind = .application }
+            attempt { try editor.add(apps); kind = .application }
             return true
         }
         let sites = urls.filter { !$0.isFileURL }.compactMap { $0.host() }
         guard !sites.isEmpty else { return false }
-        switchingOn(.domain) { kind = try editor.add(sites.joined(separator: "\n"), replacing: $0) }
+        attempt { kind = try editor.add(sites.joined(separator: "\n")) }
         return true
     }
     private func transfer(importing: Bool) {
@@ -382,7 +356,6 @@ struct SplitHome: View {
             ExternalApplicationPicker(choices: ApplicationChoices(saved: saved, single: rule != nil)) { apps in
                 guard editable else { throw ExternalProfileError.busy }
                 if let rule, let app = apps.first { try editor.replace(rule, with: app) }
-                else if editor.mixes(.application) { asking = .init(kind: .application) { try editor.add(apps, replacing: $0) } }
                 else { try editor.add(apps) }
             }
         case .edit(let rule):

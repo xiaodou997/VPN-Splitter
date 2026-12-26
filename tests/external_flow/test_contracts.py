@@ -356,7 +356,7 @@ class ExternalFlowContracts(unittest.TestCase):
         # ADR-EX-FLOW-18
         ui = ROOT / 'Packages/ExternalCore/Sources/ExternalPreview'
         proxy = (ROOT / 'integrations/external-flow/NativeApplicationProxy.swift').read_text()
-        start = proxy.split('func start(_ id: UUID)')[1].split('func exchange(')[0]
+        start = proxy.split('func start(_ id: UUID, beside tunnel: Bool)')[1].split('func exchange(')[0]
         end = proxy.split('func end(_ id: UUID)')[1].split('func remove()')[0]
         self.assertIn('kept ?? NETransparentProxyManager()', start)
         self.assertNotIn('removeFromPreferences', start + end)
@@ -370,6 +370,19 @@ class ExternalFlowContracts(unittest.TestCase):
         log = split.split('private func log(')[1].split('private func finish(')[0]
         for token in ['localizedDescription', 'target', 'selection', 'feedback', 'hosts']:
             self.assertNotIn(token, log)
+
+    def test_applications_beside_a_tunnel_need_nothing_else(self):
+        # ADR-MG-APP-01: no service, no route, no marker, and only the tunnel says which networks there are.
+        part = (ROOT / 'Packages/ExternalCore/Sources/ExternalPreview/TunnelApplications.swift').read_text()
+        for token in ['RouteSession', 'send(.', 'Marker', 'Logger(', 'print(', 'URLSession', 'defaults.set(', 'checkDirectPath']:
+            self.assertNotIn(token, part)
+        self.assertIn('port.start(id, beside: true)', part)
+        paths = (ROOT / 'integrations/wireguard/ManagedTunnelPaths.swift').read_text()
+        for token in ['Logger(', 'print(', 'UserDefaults', 'NWPathMonitor', 'write(to:']:
+            self.assertNotIn(token, paths)
+        self.assertEqual((ROOT / 'integrations/external-flow/main.swift').read_text().count('RelayTunnel.shared.paths ='), 1)
+        for file in ['tools/external/flow_project.py', 'tools/provider/runtime_project.py']:
+            self.assertIn('ManagedTunnelPaths.swift', (ROOT / file).read_text())
 
     def test_sites_and_applications_share_one_bounded_service_session(self):
         # ADR-EX-RULE-03
@@ -412,12 +425,13 @@ class ExternalFlowContracts(unittest.TestCase):
             for token in ['com.google.Chrome', 'Google Chrome Helper', 'Aperitif', 'chromeHelperCode']:
                 self.assertNotIn(token, source)
         self.assertIn('VPNSplitterApplicationsV8', wire)
+        self.assertIn('VPNSplitterApplicationsTunnelV1', wire)
         self.assertIn('s.lease?.sources?.match(', self.provider_sources())
 
     def test_product_policy_is_scoped_to_a_live_proxy_session(self):
         source = (ROOT / 'integrations/external-flow/NativeApplicationProxy.swift').read_text()
         for token in ['#if VPN_APPLICATION_HOST', 'managers.count == 1', 'provider.providerBundleIdentifier == Self.providerID',
-                      'value.id == id', 'provider.providerConfiguration = [ApplicationFlowRequest.preference: id.uuidString]',
+                      'value.id == id', 'provider.providerConfiguration = [tunnel ? ApplicationFlowRequest.tunnelPreference : ApplicationFlowRequest.preference: id.uuidString]',
                       'saveToPreferences()', 'startVPNTunnel()', 'stopVPNTunnel()', 'removeFromPreferences()',
                       'session.sendProviderMessage(data)', 'token == active']:
             self.assertIn(token, source)
@@ -426,7 +440,7 @@ class ExternalFlowContracts(unittest.TestCase):
         provider = self.provider_sources()
         for token in ['ApplicationFlowLease(', 'cancelProxyWithError', 'metadata.sourceAppUniqueIdentifier',
                       'match(identifier: identifier, code: code)', 's.lease == nil || source?.owner != nil', 's.generation == ticket.generation',
-                      'physical.index == Int(plan.interfaceIndex)', 'ExternalFlowRelayEngine.eligible(endpoint)']:
+                      'physical.index == Int(plan.interfaceIndex)', 'RelayAdmission.decide(']:
             self.assertIn(token, provider)
         self.assertIn('config[ApplicationFlowRequest.preference] == nil',
                       (ROOT / 'integrations/external-flow/FlowProbeController.swift').read_text())

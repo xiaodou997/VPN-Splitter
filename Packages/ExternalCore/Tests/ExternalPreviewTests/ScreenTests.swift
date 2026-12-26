@@ -108,17 +108,23 @@ final class ScreenTests: XCTestCase {
             let (draft, bytes) = try ConnectionImport.read(ovpn).connection(named: name, username: "tester", password: "synthetic", keyPassword: "")
             try await product.connections.add(draft, file: bytes)
         }
+        house.installed = apps.enumerated().map { index, rule in
+            .init(displayName: rule.target, signingIdentifier: rule.applicationIdentifier!, bundleIdentifier: rule.applicationIdentifier!,
+                  location: URL(fileURLWithPath: "/synthetic/\(rule.target).app"), verifiedCode: Data(repeating: UInt8(index + 1), count: 20))
+        }
+        house.base.port.answers = 1
         product.look(at: .openVPN); product.show(.only)
         let draft = try XCTUnwrap(product.connection)
         try await home("07-only-empty"); try await home("07-only-empty-sites", .site)
         try product.editor.add(Array(apps.prefix(2)))
-        try product.editor.add("intranet.example.com\nwiki.example.com\ntypo.example.com\nnew.example.com\n*.corp.example.com\n10.20.0.0/16", replacing: true)
+        try product.editor.add("intranet.example.com\nwiki.example.com\ntypo.example.com\nnew.example.com\n*.corp.example.com\n10.20.0.0/16")
         try await house.saved()
         product.turn(.only); try await house.until { product.tunnel.phase == .connecting }
         try await home("08-connecting", .site)
         port.sites = [.used(2), .unusable, .unanswered, .looking, .used(3)]; port.traffic = .init(sent: 35_400_000, received: 1_234_567_890)
         try await house.answer()
         try await house.until { product.tunnel.sites.count == 5 && product.tunnel.details?.traffic.received ?? 0 > 0 }
+        try await house.until { !product.tunnel.programs.traffic.isEmpty }
         try await home("09-only", .site); try await home("09-only-apps"); try await menu("09-only-menu")
         try await draw("09-card", ConnectionCard(product: product, draft: draft) { _ in }, width: 292)
         // One question about a website, with answers that need no network.
@@ -142,6 +148,14 @@ final class ScreenTests: XCTestCase {
         port.reason = nil; product.dismissNotice()
         product.turn(.except); try await house.answer()
         try await home("14-everything")
+        try product.lists.edit(.except) { $0 = apps + $0.filter { $0.kind == .ipCIDR } }
+        try await house.until { product.tunnel.programs.traffic.count == 2 }
+        try await home("16-except-apps")
+        house.base.port.question = { throw ApplicationSplitFailure.configurationRefused }
+        try product.lists.edit(.except) { $0[2].enabled = true }
+        try await house.until { product.tunnel.programs.phase == .failed }
+        try await home("16-except-apps-refused")
+        house.base.port.question = nil
         try await off()
         try await draw("15-list", RuleImportSheet(incoming: .init(way: .except, rules: apps + [.init(kind: .domain, target: "example.com")]), way: .except, known: 1) {}, width: 430)
 

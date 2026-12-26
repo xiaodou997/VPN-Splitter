@@ -5,7 +5,6 @@ import PolicyCore
 public enum RuleInputError: Error, Equatable, Sendable {
     case invalid(String), wildcard(String), broad(String), tooMany, empty, format, file, duplicate, normalized(String)
     /// Applications and targets cannot use a VPN from a file together.
-    case mixed
 
     public var message: String {
         switch self {
@@ -18,7 +17,6 @@ public enum RuleInputError: Error, Equatable, Sendable {
         case .file: "请选择不超过 256 KB 的本机文件。"
         case .duplicate: "它已经在清单里了。"
         case .normalized(let network): "这个写法会包含更多地址。要添加整个网段，请填 \(network)。"
-        case .mixed: "应用和网站、IP 还不能一起走 VPN。请先关掉其中一类。"
         }
     }
 }

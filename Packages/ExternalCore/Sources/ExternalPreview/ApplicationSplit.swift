@@ -138,7 +138,8 @@ protocol ApplicationProxyPort: AnyObject {
     /// `sites` already leave directly, so they say nothing about the original path.
     func checkDirectPath(_ path: ApplicationPath, scoped: Bool, sites: [IPv4CIDR], handshake: Bool) async throws
     /// The first time the system asks the user, and waits for as long as they need.
-    func start(_ id: UUID) async throws
+    /// `beside`: next to this app's own tunnel, and not next to the VPN of another application.
+    func start(_ id: UUID, beside tunnel: Bool) async throws
     func exchange(_ request: ApplicationFlowRequest) async throws -> ApplicationFlowReply
     /// The configuration stays in the system, switched off, so that it asks only once.
     func end(_ id: UUID) async throws
@@ -249,7 +250,7 @@ final class ApplicationSplit: ObservableObject {
     @Published private(set) var checkingExtension = false
     @Published private(set) var preparing = false
     @Published private(set) var failed = false
-    private let port: (any ApplicationProxyPort)?
+    let port: (any ApplicationProxyPort)?
     let routes: RouteSession
     /// Whether this start put the applications into the shared session.
     private var joined = false
@@ -569,7 +570,7 @@ final class ApplicationSplit: ObservableObject {
             }
         }
         defer { alive.cancel() }
-        try await withTaskCancellationHandler { try await port.start(id) } onCancel: { alive.cancel() }
+        try await withTaskCancellationHandler { try await port.start(id, beside: false) } onCancel: { alive.cancel() }
     }
 
     private func show(_ review: ApplicationReview) {

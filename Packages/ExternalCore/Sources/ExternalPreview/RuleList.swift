@@ -18,24 +18,6 @@ struct RuleListEditor {
 
     private var rules: [ExternalSavedRule] { lists.rules(way) }
 
-    /// With a VPN from a file, either applications or targets can be the ones that use it.
-    /// Then the other half has to be switched off first, and the user is asked about that.
-    func mixes(_ kind: ExternalSavedRuleKind) -> Bool {
-        way == .only && rules.contains { $0.enabled && ($0.kind == .application) != (kind == .application) }
-    }
-    private func apply(_ replacing: Bool, _ kind: ExternalSavedRuleKind?, _ body: (inout [ExternalSavedRule]) throws -> Void) throws {
-        try lists.edit(way) { rules in
-            if replacing, let kind {
-                for i in rules.indices where (rules[i].kind == .application) != (kind == .application) { rules[i].enabled = false }
-            }
-            try body(&rules)
-            // Only what this action switches on can break the rule; a list that was mixed before says so itself.
-            guard way != .only || !SplitEffect(rules, way, source).applications || !SplitEffect(rules, way, source).targets || kind == nil else {
-                throw RuleInputError.mixed
-            }
-        }
-    }
-
     /// What the VPN in use could never carry out is refused right away.
     func check(_ rules: [ExternalSavedRule]) throws {
         for rule in rules where rule.kind == .ipCIDR {
@@ -48,14 +30,12 @@ struct RuleListEditor {
     }
 
     /// One entry or several, new ones first. What the list already has is switched on; returns where they are.
-    @discardableResult func add(_ text: String, replacing: Bool = false) throws -> SplitKind {
-        try add(ExternalRuleTransfer.targets(text), replacing: replacing)
-    }
-    @discardableResult func add(_ new: [ExternalSavedRule], replacing: Bool = false) throws -> SplitKind {
+    @discardableResult func add(_ text: String) throws -> SplitKind { try add(ExternalRuleTransfer.targets(text)) }
+    @discardableResult func add(_ new: [ExternalSavedRule]) throws -> SplitKind {
         guard let first = new.first else { throw RuleInputError.empty }
         try check(new.filter(\.enabled))
         var changed = false, place = 0
-        try apply(replacing, new.first(where: \.enabled)?.kind) { rules in
+        try lists.edit(way) { rules in
             for rule in new {
                 if let i = rules.firstIndex(where: { Self.same($0, rule) }) {
                     if rule.enabled, !rules[i].enabled { rules[i].enabled = true; changed = true }
@@ -72,10 +52,10 @@ struct RuleListEditor {
         guard changed else { throw RuleInputError.duplicate }
         return .init(first.kind)
     }
-    func add(_ applications: [ExternalInstalledApplication], replacing: Bool = false) throws {
+    func add(_ applications: [ExternalInstalledApplication]) throws {
         try add(applications.map {
             try ExternalSavedRule(kind: .application, target: $0.displayName, applicationIdentifier: $0.signingIdentifier).validated()
-        }, replacing: replacing)
+        })
     }
     func edit(_ rule: ExternalSavedRule, _ text: String) throws {
         let new = try ExternalRuleTransfer.target(text)
@@ -87,9 +67,9 @@ struct RuleListEditor {
         guard !rules.contains(where: { $0.id != rule.id && $0.applicationIdentifier == app.signingIdentifier }) else { throw RuleInputError.duplicate }
         try change(rule) { $0.target = app.displayName; $0.applicationIdentifier = app.signingIdentifier }
     }
-    func enable(_ rule: ExternalSavedRule, _ on: Bool, replacing: Bool = false) throws {
+    func enable(_ rule: ExternalSavedRule, _ on: Bool) throws {
         if on { try check([rule]) }
-        try apply(replacing, on ? rule.kind : nil) { rules in
+        try lists.edit(way) { rules in
             if let i = rules.firstIndex(where: { $0.id == rule.id }) { rules[i].enabled = on }
         }
     }
@@ -160,14 +140,28 @@ struct RuleRowStatus: Equatable {
         return names == 0 ? .init(text: "打开它的网站时生效") : .init(text: "正在\(direct ? "直接连接" : "走 VPN")，\(names) 个域名", tone: .good)
     }
 
+    /// An application whose connections the extension passes on, next to the tunnel of a file.
+    static func relayed(_ rule: ExternalSavedRule, _ way: SplitWay, _ phase: TunnelApplications.Phase, _ traffic: TunnelApplications.Traffic?) -> Self {
+        let direct = way == .except, other = direct ? "走 VPN" : "直接连接"
+        guard rule.enabled else { return .init(text: "没有选中，" + other) }
+        switch phase {
+        case .off, .opening: return .init(text: "正在开启，现在仍" + other)
+        case .closing: return .init()
+        case .waiting: return .init(text: "没有生效，仍\(other)，正在重试", tone: .attention)
+        case .failed: return .init(text: "没有生效，仍" + other, tone: .attention)
+        case .on:
+            guard let traffic else { return .init(text: "正在开启，现在仍" + other) } // Switched on a moment ago.
+            if traffic.follows { return .init(text: "跟随其他应用（在高级设置里选的）") }
+            if traffic.answers > 0 { return .init(text: direct ? "正在直接连接" : "正在走 VPN", tone: .good) }
+            return .init(text: traffic.connections > 0 ? "已\(direct ? "直接连接" : "走 VPN")，还没有收到回应" : "等它联网")
+        }
+    }
+
     /// `run`: what the connection was made with. `site`: what it found out about a website.
     static func managed(_ rule: ExternalSavedRule, _ way: SplitWay, _ source: SplitSource, run: SplitEffect?, connected: Bool,
                         site: ManagedSiteState? = nil) -> Self {
-        if way == .except, rule.kind == .application {
-            return rule.enabled ? .init(text: "仍走 VPN，用 \(source.name) 时还不能单独排除应用", tone: .attention) : .init()
-        }
         guard let run else { return .init() }
-        let runs = run.key.contains([rule.kind.rawValue, rule.applicationIdentifier ?? rule.target])
+        let runs = run.key.contains(SplitEffect.key(rule))
         guard runs == rule.enabled else { return .init(text: "重新连接后生效") }
         let direct = way == .except
         guard rule.enabled else { return .init(text: direct ? "没有选中，走 VPN" : "没有选中，直接连接") }
