@@ -11,6 +11,7 @@ import PolicyCore
     var index: UInt32 = 7
     var captures = 0
     var needsService = false
+    var silence: Duration = .seconds(3)
     /// Answers of the service. A session error closes the connection and undoes its rows.
     var openError: RouteServiceError?
     var updateError: RouteServiceError?
@@ -65,7 +66,7 @@ import PolicyCore
                   end()
               },
               markerAbsent: { [unowned self] in !marker },
-              needsScopedHosts: { [unowned self] _, _ in needsService })
+              needsScopedHosts: { [unowned self] _, _ in needsService }, silence: silence)
     }
 
     fileprivate func open() throws {

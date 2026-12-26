@@ -199,7 +199,16 @@ final class NativeApplicationProxy: NSObject, ApplicationProxyPort, @preconcurre
         return (id, manager)
     }
 
-    func inspect() async throws -> UUID? { try await load()?.id }
+    /// Not in use, so it takes no traffic. The user can switch it on or off in System
+    /// Settings; without on-demand rules that alone does not start it.
+    private static func isResting(_ manager: NETransparentProxyManager) -> Bool {
+        manager.connection.status == .disconnected || manager.connection.status == .invalid
+    }
+
+    func inspect() async throws -> UUID? {
+        guard let value = try await load(), !Self.isResting(value.manager) else { return nil }
+        return value.id
+    }
 
     private func owned(_ id: UUID) async throws -> NETransparentProxyManager {
         guard let value = try await load(), value.id == id else { throw ApplicationSplitFailure.ownership }
@@ -212,9 +221,12 @@ final class NativeApplicationProxy: NSObject, ApplicationProxyPort, @preconcurre
     }
 
     func start(_ id: UUID) async throws {
-        guard try await inspect() == nil else { throw ApplicationSplitFailure.ownership }
+        // macOS asks for permission whenever an app without a configuration saves one, so
+        // the one of the last session is used again (ADR-EX-FLOW-18).
+        let kept = try await load()?.manager
+        guard kept.map(Self.isResting) ?? true else { throw ApplicationSplitFailure.ownership }
         try Task.checkCancellation()
-        let manager = NETransparentProxyManager()
+        let manager = kept ?? NETransparentProxyManager()
         let provider = NETunnelProviderProtocol()
         provider.providerBundleIdentifier = Self.providerID
         provider.serverAddress = "127.0.0.1"
@@ -223,7 +235,10 @@ final class NativeApplicationProxy: NSObject, ApplicationProxyPort, @preconcurre
         manager.localizedDescription = "VPN Splitter · 应用分流"
         manager.isOnDemandEnabled = false
         manager.isEnabled = true
-        try await manager.saveToPreferences()
+        do { try await manager.saveToPreferences() }
+        catch let error as NSError where error.domain == NEVPNErrorDomain && error.code == NEVPNError.Code.configurationReadWriteFailed.rawValue {
+            throw ApplicationSplitFailure.configurationRefused
+        }
         let saved = try await owned(id)
         guard saved.isEnabled, saved.connection.status == .disconnected else { throw ApplicationSplitFailure.approval }
         try Task.checkCancellation()
@@ -273,21 +288,30 @@ final class NativeApplicationProxy: NSObject, ApplicationProxyPort, @preconcurre
         continuation.resume(returning: result)
     }
 
-    func remove(_ id: UUID) async throws {
+    func end(_ id: UUID) async throws {
         live = nil
         guard let value = try await load() else { return }
-        guard id == value.id else { throw ApplicationSplitFailure.ownership }
         let connection = value.manager.connection
-        if connection.status != .disconnected {
-            guard connection.status != .invalid else { throw ApplicationSplitFailure.ownership }
+        if !Self.isResting(value.manager) {
+            guard id == value.id else { throw ApplicationSplitFailure.ownership }
             connection.stopVPNTunnel()
             for _ in 0..<60 where connection.status != .disconnected {
                 try await Task.sleep(for: .milliseconds(200))
             }
         }
-        let saved = try await owned(id)
-        guard saved.connection.status == .disconnected else { throw ApplicationSplitFailure.timeout }
-        try await saved.removeFromPreferences()
+        guard let saved = try await load()?.manager else { return }
+        guard Self.isResting(saved) else { throw ApplicationSplitFailure.timeout }
+        guard saved.isEnabled else { return }
+        saved.isEnabled = false
+        try await saved.saveToPreferences()
+    }
+
+    func remove() async throws {
+        live = nil
+        guard let value = try await load() else { return }
+        guard Self.isResting(value.manager) else { throw ApplicationSplitFailure.ownership }
+        try await value.manager.removeFromPreferences()
+        guard try await load() == nil else { throw ApplicationSplitFailure.ownership }
     }
 }
 #endif

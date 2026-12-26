@@ -46,6 +46,8 @@ import PolicyCore
     var needsScopedHosts: @MainActor (UInt32, [IPv4CIDR]) -> Bool
     /// Takes the service itself out of the system, for an uninstall.
     var remove: @MainActor () async throws -> Void = {}
+    /// Well inside the 10 seconds after which the service ends a silent session.
+    var silence: Duration = .seconds(3)
 
     nonisolated static var recoveryMarkerAbsent: Bool {
         var info = stat()
@@ -204,7 +206,7 @@ import PolicyCore
 
     /// The service ends a session that is silent for 10 seconds.
     func keepAlive() async throws {
-        guard isOpen, ContinuousClock.now - sent > .seconds(3) else { return }
+        guard isOpen, ContinuousClock.now - sent > environment.silence else { return }
         try await serially {
             guard self.port != nil else { throw self.lost ?? RouteServiceError.unavailable }
             try await self.send { try await $0.update(add: [], release: [], sites: nil) }

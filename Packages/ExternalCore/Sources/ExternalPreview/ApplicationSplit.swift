@@ -13,10 +13,11 @@ import ExternalFlowWire
 enum ApplicationSplitFailure: Error {
     case conflict, unsupported, missing, changed, network, ownership, approval, install, response, timeout, capacity, bindings
     case vpnMissing, ambiguous, restart, cancelled, invalidExtension, interfaceMissing, restricted
-    case originalRoute, noDirectRoute, handshake, repeatedFailures, scopeRecovery, signer, removal, checkRefused
+    case originalRoute, noDirectRoute, handshake, repeatedFailures, scopeRecovery, signer, removal, checkRefused, configurationRefused
     var message: String {
         switch self {
         case .checkRefused: "开启前要试着直接连接 223.5.5.5，但系统正用它做 DNS，或另有程序指定了它走哪条路，所以没有开启。请换一个 DNS 后再试。"
+        case .configurationRefused: "macOS 没有添加代理配置，所以没有开启。请再开启一次，并在系统窗口里点「允许」。"
         case .removal: "macOS 没有移除网络扩展。请重试；仍不行时重启这台 Mac 再试。"
         case .signer: "有应用换了开发者签名。请先从清单移除它，确认来源后再重新添加。"
         case .scopeRecovery: "上次的临时路由还没有确认清理。请检查网络后再试。"
@@ -135,12 +136,17 @@ protocol ApplicationProxyPort: AnyObject {
     func activate() async throws
     /// True when the system finishes the removal only after a restart.
     func deactivate() async throws -> Bool
+    /// The session that the system still has, if any.
     func inspect() async throws -> UUID?
     /// `sites` already leave directly, so they say nothing about the original path.
     func checkDirectPath(_ path: ApplicationPath, scoped: Bool, sites: [IPv4CIDR], handshake: Bool) async throws
+    /// The first time the system asks the user, and waits for as long as they need.
     func start(_ id: UUID) async throws
     func exchange(_ request: ApplicationFlowRequest) async throws -> ApplicationFlowReply
-    func remove(_ id: UUID) async throws
+    /// The configuration stays in the system, switched off, so that it asks only once.
+    func end(_ id: UUID) async throws
+    /// Takes the configuration out of the system, for an uninstall.
+    func remove() async throws
 }
 
 @MainActor
@@ -492,7 +498,7 @@ final class ApplicationSplit: ObservableObject {
                 pending = id
                 activity = ProcessInfo.processInfo.beginActivity(options: [.userInitiatedAllowingIdleSystemSleep],
                     reason: "保持应用分流期间的网络核查")
-                try await port.start(id)
+                try await start(id, with: port)
                 var sequence: UInt64 = 0
                 var batch: [UInt32] = [], refused: [UInt32] = []
                 var reviews = ExternalReviewSchedule(interval: .seconds(1))
@@ -556,6 +562,19 @@ final class ApplicationSplit: ObservableObject {
         }
     }
 
+    /// The route service ends a session that is silent for 10 seconds, and the user may
+    /// take longer for the system's question. A cancelled start lets the session go.
+    private func start(_ id: UUID, with port: any ApplicationProxyPort) async throws {
+        let alive = Task {
+            while true {
+                try await Task.sleep(for: .seconds(1))
+                try await routes.keepAlive()
+            }
+        }
+        defer { alive.cancel() }
+        try await withTaskCancellationHandler { try await port.start(id) } onCancel: { alive.cancel() }
+    }
+
     private func show(_ review: ApplicationReview) {
         var slot = 0
         for group in review.groups {
@@ -600,8 +619,8 @@ final class ApplicationSplit: ObservableObject {
     /// remembers is still ours to remove.
     func removeConfiguration() async throws {
         guard let port, phase == .idle || phase == .recovery else { throw ApplicationSplitFailure.install }
-        if let id = try await port.inspect() { try await port.remove(id) }
-        guard try await port.inspect() == nil else { throw ApplicationSplitFailure.ownership }
+        if let id = try await port.inspect() { try await port.end(id) }
+        try await port.remove()
     }
     /// True when the system finishes it only after a restart.
     func removeExtension() async throws -> Bool {
@@ -657,7 +676,7 @@ final class ApplicationSplit: ObservableObject {
             do {
                 var cleanupError: Error?
                 if let id {
-                    do { try await port.remove(id) } catch { cleanupError = error }
+                    do { try await port.end(id) } catch { cleanupError = error }
                 }
                 if joined {
                     joined = false
@@ -692,7 +711,7 @@ final class ApplicationSplit: ObservableObject {
             case .identity: return "无法验证后台服务的签名，请重新安装 VPN Splitter。"
             case .timedOut: return "后台服务没有及时回应。请重试；仍不行时检查系统权限。"
             case .busy: return "后台服务正被另一个 VPN Splitter 使用，请先退出它。"
-            case .capacity: return "同时直接连接的地址已达 48 个上限。请少开几个连接后重试。"
+            case .capacity: return "同时直接连接的地址已达 \(RouteSession.hostLimit) 个上限。请少开几个连接后重试。"
             case .changed: return "原来的 VPN 或网络有变化，已停止。请检查网络后重试。"
             case .cleanup: return ApplicationSplitFailure.scopeRecovery.message
             case .sites: return "后台服务没有接受网站和 IP 清单，网络设置没有改动。请检查清单后重试。"

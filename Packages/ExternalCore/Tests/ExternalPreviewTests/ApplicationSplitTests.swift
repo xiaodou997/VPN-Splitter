@@ -8,7 +8,10 @@ import PolicyCore
 
 @MainActor
 final class FakeApplicationPort: ApplicationProxyPort {
+    /// The session that the system has.
     var owner: UUID?
+    /// The configuration that stays between sessions.
+    private(set) var configured = false
     var failCleanup = false
     var wrongReply = false
     var checks: [Bool] = []
@@ -27,6 +30,8 @@ final class FakeApplicationPort: ApplicationProxyPort {
     var stops = 0
     var calls = 0
     var beforeStartReturns: (() -> Void)?
+    /// The system asks the user while this runs.
+    var question: (() async throws -> Void)?
     var systemStatus: ApplicationExtensionStatus = .enabled
     private var lease: ApplicationFlowLease?
     var onActivate: (() async throws -> Void)?
@@ -41,6 +46,8 @@ final class FakeApplicationPort: ApplicationProxyPort {
     func inspect() async throws -> UUID? { owner }
     func start(_ id: UUID) async throws {
         starts += 1
+        try await question?()
+        configured = true
         owner = id
         lease = .init(session: id, now: .now)
         beforeStartReturns?()
@@ -64,10 +71,16 @@ final class FakeApplicationPort: ApplicationProxyPort {
                      report: report, sourceHits: [trip ? 5 : 1], respondingFlows: [0], stoppedForFailures: trip,
                      requested: asks.isEmpty ? [] : asks.removeFirst())
     }
-    func remove(_ id: UUID) async throws {
-        guard !failCleanup, owner == id else { throw ApplicationSplitFailure.ownership }
+    func end(_ id: UUID) async throws {
+        guard !failCleanup else { throw ApplicationSplitFailure.ownership }
+        guard let owner else { return }
+        guard owner == id else { throw ApplicationSplitFailure.ownership }
         stops += 1
-        owner = nil
+        self.owner = nil
+    }
+    func remove() async throws {
+        guard owner == nil else { throw ApplicationSplitFailure.ownership }
+        configured = false
     }
 }
 
@@ -491,6 +504,69 @@ final class ApplicationSplitTests: XCTestCase {
         try await f.wait(session, .idle)
         XCTAssertEqual(f.port.calls, 0)
         XCTAssertEqual(f.port.stops, 1)
+    }
+
+    // ADR-EX-FLOW-18
+    @MainActor func testTheSystemsQuestionCanTakeLongerThanASilentServiceSession() async throws {
+        let f = ApplicationFixture()
+        defer { f.cleanup() }
+        f.network.needsService = true
+        f.network.silence = .zero
+        let session = f.make()
+        try await f.authorize(session)
+        let network = f.network
+        func alive() -> Int { network.messages.count { $0 == "alive" } }
+        var before = 0
+        f.port.question = {
+            before = alive()
+            for _ in 0..<600 where alive() == before { try await Task.sleep(for: .milliseconds(5)) }
+        }
+        f.begin(session)
+        for _ in 0..<800 where session.phase != .running { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertEqual(session.phase, .running)
+        XCTAssertGreaterThan(alive(), before)
+        session.stop()
+        try await f.wait(session, .idle)
+
+        // After a stop the service may end the session by itself, also with the question open.
+        var answer: CheckedContinuation<Void, Never>?
+        f.port.question = { await withCheckedContinuation { answer = $0 } }
+        f.begin(session)
+        for _ in 0..<400 where answer == nil { try await Task.sleep(for: .milliseconds(5)) }
+        session.stop()
+        let stopped = alive()
+        try await Task.sleep(for: .milliseconds(1_200))
+        XCTAssertEqual(alive(), stopped)
+        XCTAssertEqual(session.phase, .stopping)
+        answer?.resume()
+        try await f.wait(session, .idle)
+        XCTAssertNil(f.port.owner)
+        XCTAssertFalse(network.marker)
+    }
+
+    // ADR-EX-FLOW-18
+    @MainActor func testTheConfigurationStaysBetweenSessionsAndGoesWithAnUninstall() async throws {
+        let f = ApplicationFixture()
+        defer { f.cleanup() }
+        let session = f.make()
+        try await f.authorize(session)
+        for run in 1...2 {
+            f.begin(session)
+            try await f.wait(session, .running)
+            session.stop()
+            try await f.wait(session, .idle)
+            XCTAssertEqual(f.port.stops, run)
+            XCTAssertNil(f.port.owner)
+            XCTAssertTrue(f.port.configured)
+        }
+        try await session.removeConfiguration()
+        XCTAssertFalse(f.port.configured)
+        // A refused question ends the start and says what to do.
+        f.port.question = { throw ApplicationSplitFailure.configurationRefused }
+        f.begin(session)
+        try await f.wait(session, .idle)
+        XCTAssertEqual(session.feedback, ApplicationSplitFailure.configurationRefused.message)
+        XCTAssertFalse(SplitSwitch.passing(ApplicationSplitFailure.configurationRefused))
     }
 
     @MainActor func testApprovalCanBeLeftAndLateCompletionCannotAuthorizeOrStart() async throws {

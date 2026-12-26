@@ -53,7 +53,8 @@ struct SplitSummary: Equatable {
         case .asking:
             return .init(title: "等你允许系统权限", detail: "只需要一次。允许后会自动继续，不用再点。", tone: .busy, press: .turnOff)
         case .opening:
-            return .init(title: "正在开启", detail: "正在核对应用签名和网络，通常几秒钟。", tone: .busy, press: .turnOff)
+            let detail = counts.applications > 0 ? "通常几秒钟。macOS 询问代理配置时，请点「允许」，只需要一次。" : "正在核对网络，通常几秒钟。"
+            return .init(title: "正在开启", detail: detail, tone: .busy, press: .turnOff)
         case .on:
             return .init(title: "已开启", detail: "\(counts.text)不走 VPN。", tone: .on, press: .turnOff)
         case .paused(let reason):

@@ -86,7 +86,7 @@ final class SplitRemovalTests: XCTestCase {
         try await mac.remove(erasing: false)
         XCTAssertEqual(product.removal.phase, .finished)
         XCTAssertEqual(product.removal.states, [.session: .done, .configurations: .done, .networkExtension: .done, .service: .done, .data: .kept])
-        XCTAssertFalse(mac.base.network.marker); XCTAssertNil(mac.base.port.owner)
+        XCTAssertFalse(mac.base.network.marker); XCTAssertNil(mac.base.port.owner); XCTAssertFalse(mac.base.port.configured)
         XCTAssertEqual(mac.port.removals, 1); XCTAssertEqual(mac.serviceRemovals, 1)
         XCTAssertEqual(product.split.extensionStatus, .missing)
         XCTAssertEqual(mac.saved, [true, true]); XCTAssertEqual(mac.secrets.items.count, 1)

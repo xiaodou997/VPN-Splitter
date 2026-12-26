@@ -349,6 +349,25 @@ class ExternalFlowContracts(unittest.TestCase):
         self.assertLess(stop.index('await delegate.shutdown(); exit(0)'), stop.index('termination.setEventHandler(handler: stop)'))
         self.assertNotIn('setEventHandler {', main)
 
+    def test_the_proxy_configuration_is_kept_and_asked_for_once(self):
+        # ADR-EX-FLOW-18
+        ui = ROOT / 'Packages/ExternalCore/Sources/ExternalPreview'
+        proxy = (ROOT / 'integrations/external-flow/NativeApplicationProxy.swift').read_text()
+        start = proxy.split('func start(_ id: UUID)')[1].split('func exchange(')[0]
+        end = proxy.split('func end(_ id: UUID)')[1].split('func remove()')[0]
+        self.assertIn('kept ?? NETransparentProxyManager()', start)
+        self.assertNotIn('removeFromPreferences', start + end)
+        self.assertLess(end.index('stopVPNTunnel()'), end.index('saved.isEnabled = false'))
+        self.assertEqual(proxy.count('removeFromPreferences()'), 1)
+        self.assertNotIn('isOnDemandEnabled = true', proxy)
+        split = (ui / 'ApplicationSplit.swift').read_text()
+        removal = split.split('func removeConfiguration()')[1].split('func removeExtension()')[0]
+        self.assertIn('port.remove()', removal)
+        # What the log says about an ended session has no address or name in it.
+        log = split.split('private func log(')[1].split('private func finish(')[0]
+        for token in ['localizedDescription', 'target', 'selection', 'feedback', 'hosts']:
+            self.assertNotIn(token, log)
+
     def test_sites_and_applications_share_one_bounded_service_session(self):
         # ADR-EX-RULE-03
         ui = ROOT / 'Packages/ExternalCore/Sources/ExternalPreview'
