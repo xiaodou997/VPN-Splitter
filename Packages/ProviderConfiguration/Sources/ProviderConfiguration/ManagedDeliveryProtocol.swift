@@ -239,9 +239,10 @@ struct ManagedPeerRequirement: Sendable {
         let marker = unifiedTrial.map {
             $0 ? " and info[VPNUnifiedHost] = \"P2Trial\"" : " and info[VPNUnifiedHost] = \"P2Review\""
         } ?? ""
+        // The language negates with "!" only. Apple's own parser reads this text in a test.
+        let refused = ["get-task-allow", "cs.disable-library-validation", "cs.allow-dyld-environment-variables"]
+            .map { " and ! (entitlement[\"com.apple.security.\($0)\"] exists)" }.joined()
         return "anchor apple generic and identifier \"\(provider ? providerID : appID)\" and certificate leaf[subject.OU] = \"\(teamID)\"" +
-        " and not entitlement[\"com.apple.security.get-task-allow\"] = true" +
-        " and not entitlement[\"com.apple.security.cs.disable-library-validation\"] = true" +
-        " and not entitlement[\"com.apple.security.cs.allow-dyld-environment-variables\"] = true" + marker
+            refused + marker
     }
 }

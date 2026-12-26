@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MIT
 import Foundation
 import XCTest
+#if os(macOS)
+import Security
+#endif
 @testable import ProviderConfiguration
 
 private final class TransactionKeychain: ManagedCredentialBackend, @unchecked Sendable {
@@ -358,6 +361,25 @@ final class ManagedSelectionDeliveryTests: XCTestCase {
         XCTAssertTrue(peers.requirement(provider: true).contains("= \"1BCDEFGHIJ\""))
         XCTAssertTrue(peers.requirement(provider: true).contains("get-task-allow"))
     }
+    #if os(macOS)
+    /// A text that the system cannot read keeps the extension's listener closed, and
+    /// then no configuration file can connect. Comparing strings did not show that.
+    func testTheSystemCanReadEveryPeerRequirement() async throws {
+        for trial in [nil, true, false] as [Bool?] {
+            let peers = try ManagedPeerRequirement(appID: "test.app", providerID: "test.appExtension", teamID: "1BCDEFGHIJ", unifiedTrial: trial)
+            for provider in [true, false] {
+                var parsed: SecRequirement?, text: CFString?
+                XCTAssertEqual(SecRequirementCreateWithString(peers.requirement(provider: provider) as CFString, [], &parsed), errSecSuccess)
+                XCTAssertEqual(SecRequirementCopyString(try XCTUnwrap(parsed), [], &text), errSecSuccess)
+                let read = try XCTUnwrap(text) as String
+                for key in ["get-task-allow", "cs.disable-library-validation", "cs.allow-dyld-environment-variables"] {
+                    XCTAssertTrue(read.contains("com.apple.security." + key))
+                }
+                XCTAssertEqual(read.contains("VPNUnifiedHost"), trial != nil)
+            }
+        }
+    }
+    #endif
     func testRequirementInjectionAndWrongRoleRejected() async throws {
         for team in ["", "ABCDEFGHI\" or true", "$(TEAM_ID)", "abcdefghij"] {
             rejects(.invalidIdentity) { _ = try ManagedPeerRequirement(appID: "test.app", providerID: "test.app.PacketTunnel", teamID: team) }
