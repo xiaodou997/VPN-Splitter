@@ -138,6 +138,7 @@ private struct SplitAdvanced: View {
     @StateObject private var network = ExternalModel()
     @State private var components = false
     @State private var feedback: String?
+    @Environment(\.openWindow) private var openWindow
     private var split: ApplicationSplit { product.split }
     private var hasApplications: Bool { (try? ApplicationSelection(product.external.editor.workspace)) != nil }
 
@@ -156,12 +157,6 @@ private struct SplitAdvanced: View {
                 Divider()
                 Text(text).foregroundStyle(SplitStyle.muted).frame(maxWidth: .infinity, alignment: .leading).padding(14)
             }
-            if split.serviceStatus == .enabled {
-                Divider()
-                SplitSettingsRow(title: "移除后台服务", detail: "卸载应用前使用。清单会保留，下次开启时重新申请。") {
-                    Button("移除") { split.manageService(remove: true) }.disabled(product.active || split.changingService || split.checkingExtension)
-                }
-            }
         }
         SplitSettingsGroup(name: "诊断") {
             ForEach(summary, id: \.0) { SplitFact(title: $0.0, value: $0.1) }
@@ -174,6 +169,15 @@ private struct SplitAdvanced: View {
             if let snapshot = network.observation {
                 SplitFact(title: "直接连接经过", value: snapshot.physicalPaths.map { "\($0.interface) → \($0.gateway.description)" }.joined(separator: "\n"))
                 SplitFact(title: "VPN 接口", value: snapshot.interfaces.filter { $0.isUp && $0.isTunnelCandidate }.map(\.name).joined(separator: "、"))
+            }
+        }
+        SplitSettingsGroup(name: "卸载") {
+            SplitSettingsRow(title: "卸载 VPN Splitter", detail: "拖到废纸篓之前使用。移除它在系统里的网络扩展、后台服务和 VPN 配置，可以选择是否保留清单。") {
+                Button("卸载…") {
+                    product.request = .removal
+                    openWindow(id: "splitter")
+                    NSApp.activate()
+                }
             }
         }
         .sheet(isPresented: $components) {

@@ -9,7 +9,7 @@ import ExternalCore
 struct SplitHome: View {
     private enum Sheet: Identifiable {
         case applications(UUID?), targets, edit(ExternalSavedRule), create, rename, importing(ExternalSavedProfile)
-        case connect(URL?), account(ProfileDraft, connects: Bool), connections, help, scope
+        case connect(URL?), account(ProfileDraft, connects: Bool), connections, help, scope, removal
         var id: String {
             switch self {
             case .applications(let id): "applications" + (id?.uuidString ?? "")
@@ -23,6 +23,7 @@ struct SplitHome: View {
             case .connections: "connections"
             case .help: "help"
             case .scope: "scope"
+            case .removal: "removal"
             }
         }
     }
@@ -83,8 +84,10 @@ struct SplitHome: View {
             case .applications: if editable, editor.takesApplications { sheet = .applications(nil) }
             case .targets: if editable, editor.takesTargets { sheet = .targets }
             case .help: sheet = .help
+            case .removal: sheet = .removal
             }
         }
+        .onAppear { if product.removal.locked { sheet = .removal } } // The window was closed meanwhile.
         .onChange(of: list.editor.draft?.id) { query = ""; error = nil }
         .sheet(item: $sheet, onDismiss: { Task { await loadDrafts() } }) { content($0) }
         .alert("移除这一项？", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }), presenting: removing) { rule in
@@ -383,6 +386,7 @@ struct SplitHome: View {
         case .connections: ConnectionManager(connections: product.connections, locked: !product.switchable)
         case .help: SplitHelp(product: product)
         case .scope: SplitScope(mode: product.mode)
+        case .removal: SplitRemovalSheet(removal: product.removal, offersConnections: product.offersConnections)
         }
     }
 }

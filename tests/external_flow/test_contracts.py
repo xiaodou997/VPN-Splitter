@@ -319,6 +319,23 @@ class ExternalFlowContracts(unittest.TestCase):
         self.assertLess(update.index('unregisterEvenIfSilent()'), update.index('return try register()'))
         self.assertIn('kSecCodeInfoUnique', client)
 
+    def test_an_uninstall_asks_the_system_and_leaves_other_apps_alone(self):
+        # ADR-DIST-UNINST-01
+        ui = ROOT / 'Packages/ExternalCore/Sources/ExternalPreview'
+        proxy = (ROOT / 'integrations/external-flow/NativeApplicationProxy.swift').read_text()
+        remove = proxy.split('func deactivate()')[1].split('private func submit')[0]
+        self.assertLess(remove.index('requireInstall()'), remove.index('submit(removing: true)'))
+        self.assertIn('OSSystemExtensionRequest.deactivationRequest(forExtensionWithIdentifier: Self.providerID', proxy)
+        session = (ui / 'RouteSession.swift').read_text().split('func removeService()')[1].split('private func send')[0]
+        self.assertLess(session.index('self.isClean'), session.index('environment.remove()'))
+        removal = (ui / 'SplitRemoval.swift').read_text()
+        for forbidden in ['Process()', 'route flush', 'networksetup', 'systemextensionsctl', 'AppleScript', 'sudo']:
+            self.assertNotIn(forbidden, removal + proxy)
+        self.assertIn('hasPrefix(Self.prefix)', removal)
+        # Nothing starts it but the button of its own sheet.
+        for file in ui.glob('*.swift'):
+            if file.name != 'SplitRemoval.swift': self.assertNotIn('removal.start(', file.read_text(), file.name)
+
     def test_sites_and_applications_share_one_bounded_service_session(self):
         # ADR-EX-RULE-03
         ui = ROOT / 'Packages/ExternalCore/Sources/ExternalPreview'

@@ -39,6 +39,11 @@ struct SplitSummary: Equatable {
     /// The position of the switch follows the wish, also while it is still opening.
     var isOn: Bool { press == .turnOff }
 
+    static func removal(finished: Bool) -> Self {
+        finished ? .init(title: "已卸载", detail: "退出后，把「应用程序」里的 VPN Splitter 拖到废纸篓。")
+            : .init(title: "正在卸载", detail: "请等它做完。", tone: .busy)
+    }
+
     static func external(_ state: SplitSwitch.State, _ counts: SplitCounts, ready: Bool = true) -> Self {
         switch state {
         case .off:

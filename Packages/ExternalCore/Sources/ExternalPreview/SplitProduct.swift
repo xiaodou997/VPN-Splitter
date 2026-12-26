@@ -11,7 +11,7 @@ import ProviderConfiguration
 @MainActor
 final class SplitProduct: ObservableObject {
     /// Something another screen asks the main window to open.
-    enum Request: String, Identifiable { case applications, targets, help; var id: String { rawValue } }
+    enum Request: String, Identifiable { case applications, targets, help, removal; var id: String { rawValue } }
 
     let split: ApplicationSplit
     let sites: SiteSplit
@@ -20,16 +20,18 @@ final class SplitProduct: ObservableObject {
     let connections: ConnectionSelection
     /// The lists of an existing VPN.
     let external: ExternalProfilesModel
+    let removal: SplitRemoval
     @Published var request: Request?
     private var subscriptions: [AnyCancellable] = []
     private var quitting = false
 
     init(split: ApplicationSplit, sites: SiteSplit, power: SplitSwitch, tunnel: ManagedConnection,
-         connections: ConnectionSelection, external: ExternalProfilesModel) {
+         connections: ConnectionSelection, external: ExternalProfilesModel, data: SplitData? = nil) {
         self.split = split; self.sites = sites; self.power = power
         self.tunnel = tunnel; self.connections = connections; self.external = external
+        removal = SplitRemoval(split: split, sites: sites, power: power, tunnel: tunnel, connections: connections, data: data)
         for changes in [split.objectWillChange, sites.objectWillChange, power.objectWillChange, tunnel.objectWillChange,
-                        connections.objectWillChange, external.objectWillChange] {
+                        connections.objectWillChange, external.objectWillChange, removal.objectWillChange] {
             subscriptions.append(changes.sink { [weak self] _ in self?.objectWillChange.send() })
         }
     }
@@ -38,7 +40,7 @@ final class SplitProduct: ObservableObject {
         let files = ManagedConnection.files()
         self.init(split: split, sites: sites, power: SplitSwitch(split: split, sites: sites, profiles: external),
                   tunnel: ManagedConnection(split: split, files: files), connections: ConnectionSelection(files: files),
-                  external: external)
+                  external: external, data: .current())
     }
 
     /// Without the engines a saved connection stays on disk and is not offered.
@@ -52,7 +54,7 @@ final class SplitProduct: ObservableObject {
     /// Any of the two ways is on, or on its way there or back.
     var active: Bool { power.state != .off || tunnel.locked }
 
-    private var listReady: Bool { list.editor.loaded && !list.editor.mustReload && !list.hasUnsavedChanges }
+    private var listReady: Bool { !removal.locked && list.editor.loaded && !list.editor.mustReload && !list.hasUnsavedChanges }
     /// A list of an existing VPN can change while it is used; the switch then takes it over.
     var editable: Bool {
         !list.busy && listReady && !connections.busy && !tunnel.locked && power.state != .recovery && power.state != .closing
@@ -60,6 +62,7 @@ final class SplitProduct: ObservableObject {
     var switchable: Bool { !active && !list.busy && listReady && !connections.locked }
 
     var summary: SplitSummary {
+        if removal.locked { return .removal(finished: removal.phase == .finished) }
         let counts = SplitCounts(list.editor.draft)
         guard managed else { return .external(power.state, counts, ready: listReady && !tunnel.locked) }
         // Whatever the other way left has to be cleaned up first.

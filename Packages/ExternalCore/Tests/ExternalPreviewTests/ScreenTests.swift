@@ -150,6 +150,19 @@ final class ScreenTests: XCTestCase {
         try await draw("19-sites-help", SplitHelp(product: product), width: 500, height: 560)
         try await draw("20-sites-scope", SplitScope(mode: .wireGuard), width: 450)
         try await draw("21-bypass-scope", SplitScope(mode: .wireGuardBypass), width: 450)
+        // The uninstall, on parts that do nothing.
+        try await draw("28-remove", SplitRemovalSheet(removal: SplitRemoval { _ in false }, offersConnections: true), width: 480)
+        let half = SplitRemoval { step in
+            if step == .configurations { throw SplitRemoval.Failure.data }
+            return step == .networkExtension
+        }
+        half.start(erasing: true)
+        for _ in 0..<400 where half.phase == .running { try await Task.sleep(for: .milliseconds(5)) }
+        try await draw("29-remove-half", SplitRemovalSheet(removal: half, offersConnections: true), width: 480)
+        let whole = SplitRemoval { $0 == .networkExtension }
+        whole.start(erasing: false)
+        for _ in 0..<400 where whole.phase == .running { try await Task.sleep(for: .milliseconds(5)) }
+        try await draw("30-remove-done", SplitRemovalSheet(removal: whole, offersConnections: true), width: 480)
     }
 }
 #endif
