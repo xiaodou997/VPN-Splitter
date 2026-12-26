@@ -232,13 +232,11 @@ class ExternalFlowContracts(unittest.TestCase):
                 for name in ['app', 'extension']:
                     info = plistlib.loads((project.parent / (name + '-Info.plist')).read_bytes())
                     self.assertEqual(info.get('VPNApplicationSplit'), marker)
-                for token in ['ExternalPreviewApp.swift', 'ApplicationSplitPanel.swift', 'NativeApplicationProxy.swift',
+                for token in ['SplitProductApp.swift', 'NativeApplicationProxy.swift',
                               'ApplicationReview.swift', 'ApplicationReviewPanel.swift',
-                              'ApplicationRouteInspection.swift', 'ApplicationInspectionModel.swift',
                               'mascot-owl.webp', '/Licenses', 'VPN_APPLICATION_HOST']:
                     self.assertEqual(token in graph, applications)
                 self.assertEqual('FlowProbeApp.swift' in graph, not applications)
-                self.assertNotIn('VPNExternalHelper', graph)
                 self.assertEqual('VPNRouteService' in graph, applications)
                 if applications:
                     daemon = plistlib.loads((project.parent / (module.ROUTE_SERVICE + '.plist')).read_bytes())
@@ -247,7 +245,6 @@ class ExternalFlowContracts(unittest.TestCase):
                     self.assertFalse(daemon['KeepAlive'])
                     self.assertNotIn('Program', daemon)
                     self.assertEqual(daemon['BundleProgram'], 'Contents/Library/LaunchServices/VPNRouteService')
-                self.assertNotIn('VPN_UNIFIED_HOST', graph)
 
     def test_wireguard_is_an_explicit_second_provider_of_the_same_extension(self):
         import importlib.util, json, tempfile, plistlib
@@ -401,20 +398,6 @@ class ExternalFlowContracts(unittest.TestCase):
         for token in ['Logger(', 'print(', 'UserDefaults', 'write(to:', 'URLSession']:
             self.assertNotIn(token, split + sites)
 
-    def test_native_app_rule_comparison_is_in_memory_only(self):
-        ui = ROOT / 'Packages/ExternalCore/Sources/ExternalPreview'
-        sources = [(ui / file).read_text() for file in ['ApplicationRouteInspection.swift', 'ApplicationInspectionModel.swift']]
-        for token in ['NETunnelProviderManager.forPerAppVPN()', 'manager.appRules = copied',
-                      'manager.routingMethod == .sourceApplication', 'parent.matchTools = tools',
-                      'requiringSecureCoding: true', 'var canApply: Bool { false }']:
-            self.assertIn(token, sources[0])
-        for source in sources:
-            for forbidden in ['saveToPreferences', 'loadAllFromPreferences', 'removeFromPreferences',
-                              'startVPNTunnel', 'startTunnel(', 'stopVPNTunnel', 'protocolConfiguration',
-                              'UserDefaults', 'NETransparentProxyManager', 'URLSession', 'NWConnection',
-                              'SMAppService', 'Process()', 'write(to:', 'SecItem']:
-                self.assertNotIn(forbidden, source)
-
     def test_component_rules_have_no_browser_specific_authorization(self):
         wire = (ROOT / 'Packages/ExternalFlowWire/Sources/ExternalFlowWire/ApplicationFlow.swift').read_text()
         ui = ROOT / 'Packages/ExternalCore/Sources/ExternalPreview'
@@ -461,7 +444,6 @@ class ExternalFlowContracts(unittest.TestCase):
         controller = (ROOT / 'integrations/external-flow/FlowProbeController.swift').read_text()
         app = (ROOT / 'integrations/external-flow/FlowProbeApp.swift').read_text()
         provider = self.provider_sources()
-        bridge = (ROOT / 'Packages/ExternalCore/Sources/ExternalPreview/ExternalFlowBridgeModel.swift').read_text()
         wire = (ROOT / 'Packages/ExternalFlowWire/Sources/ExternalFlowWire/ExternalFlowProbeWire.swift').read_text()
         for token in ['sendProviderMessage', 'probe-report-v1', 'ExternalFlowProbeSnapshotStore.applicationStore',
                       'publishSnapshot()']:
@@ -483,19 +465,10 @@ class ExternalFlowContracts(unittest.TestCase):
         self.assertIn('domainRuleSkippedHostnameNil', wire)
         self.assertIn('applicationMatches', wire)
         self.assertEqual(provider.count('evaluateWithDiagnostics(descriptor)'), 2)
-        self.assertIn('store.load()', bridge)
-        self.assertNotIn('startVPNTunnel', bridge)
-        self.assertNotIn('saveToPreferences', bridge)
 
     def test_flow02_rules_channel_is_explicit_and_user_local(self):
         controller = (ROOT / 'integrations/external-flow/FlowProbeController.swift').read_text()
-        bridge = (ROOT / 'Packages/ExternalCore/Sources/ExternalPreview/ExternalFlowBridgeModel.swift').read_text()
         store = (ROOT / 'Packages/ExternalFlowWire/Sources/ExternalFlowWire/ExternalFlowRulesBridgeStore.swift').read_text()
-        # Main app exports rules only via an explicit action into the user-local bridge.
-        for token in ['exportRules', 'ExternalFlowRulesBridgeStore.applicationStore', 'rulesStore.save']:
-            self.assertIn(token, bridge)
-        self.assertNotIn('startVPNTunnel', bridge)
-        self.assertNotIn('saveToPreferences', bridge)
         # Probe app copies rules into providerConfiguration only on explicit reload.
         for token in ['reloadRules', 'ExternalFlowRulesBridgeStore.applicationStore',
                       'VPNSplitterFlowRules', 'saveToPreferences()']:

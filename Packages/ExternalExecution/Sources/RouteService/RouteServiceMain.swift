@@ -27,7 +27,7 @@ private actor RouteOwner {
     private let changes = ExternalNetworkChanges()
     private var reviews = ExternalReviewSchedule(interval: .milliseconds(400))
 
-    func handle(_ message: RouteRequest, peer: ExternalControlPeer) -> RouteResponse {
+    func handle(_ message: RouteRequest, peer: RoutePeer) -> RouteResponse {
         do {
             try message.validate()
             guard !stopped, !peer.cancellation.isCancelled, consoleUser(peer.uid), ContinuousClock.now < deadline,
@@ -126,7 +126,7 @@ private actor RouteOwner {
         return refused
     }
 
-    func tick(_ peer: ExternalControlPeer) -> Bool {
+    func tick(_ peer: RoutePeer) -> Bool {
         guard !stopped, !peer.cancellation.isCancelled, consoleUser(peer.uid), ContinuousClock.now < deadline else {
             stop()
             return false
@@ -164,12 +164,24 @@ private actor RouteOwner {
     }
 }
 
+/// The app at the other end. A new connection is another one, and what was revoked stays revoked.
+private struct RoutePeer: Sendable {
+    final class Cancellation: @unchecked Sendable {
+        private let lock = NSLock()
+        private var revoked = false
+        func cancel() { lock.withLock { revoked = true } }
+        var isCancelled: Bool { lock.withLock { revoked } }
+    }
+    let uid: uid_t
+    let cancellation = Cancellation()
+}
+
 private final class RouteEndpoint: NSObject, ExternalHelperXPC, @unchecked Sendable {
     let owner = RouteOwner()
-    let peer: ExternalControlPeer
+    let peer: RoutePeer
     private let lock = NSLock()
     private var active = false
-    init(uid: uid_t) { peer = ExternalControlPeer(uid: uid) }
+    init(uid: uid_t) { peer = RoutePeer(uid: uid) }
 
     func request(_ data: Data, reply: @escaping @Sendable (Data) -> Void) {
         guard data.count <= RouteRequest.maximumBytes, let message = try? JSONDecoder().decode(RouteRequest.self, from: data),

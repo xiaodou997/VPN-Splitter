@@ -80,6 +80,10 @@ import Darwin
 import Security
 import ServiceManagement
 
+@objc public protocol ExternalHelperXPC {
+    func request(_ data: Data, reply: @escaping @Sendable (Data) -> Void)
+}
+
 public enum RouteServiceIdentity {
     public static let label = "io.github.xiaodou997.VPNSplitter.RouteService"
     public static let plist = label + ".plist"
@@ -95,8 +99,17 @@ public enum RouteServiceIdentity {
                     "cs.allow-unsigned-executable-memory"] {
             rule += " and ! (entitlement[\"com.apple.security.\(key)\"] exists)"
         }
-        _ = try ExternalControlIdentity.compiledRequirement(rule)
+        _ = try compiled(rule)
         return rule
+    }
+
+    /// Checked here first: the setters of Foundation raise Objective-C exceptions.
+    private static func compiled(_ text: String) throws -> SecRequirement {
+        var result: SecRequirement?
+        guard SecRequirementCreateWithString(text as CFString, [], &result) == errSecSuccess, let result else {
+            throw RouteServiceError.identity
+        }
+        return result
     }
 
     public static func team(service: Bool) throws -> String {
@@ -109,7 +122,7 @@ public enum RouteServiceIdentity {
               SecCodeCopySigningInformation(binary, SecCSFlags(rawValue: kSecCSSigningInformation), &info) == errSecSuccess,
               let fields = info as? [String: Any], let team = fields[kSecCodeInfoTeamIdentifier as String] as? String,
               let status = fields[kSecCodeInfoFlags as String] as? NSNumber, status.uint32Value & 0x10000 != 0,
-              SecCodeCheckValidity(code, [], try ExternalControlIdentity.compiledRequirement(
+              SecCodeCheckValidity(code, [], try compiled(
                   requirement(team, service: service))) == errSecSuccess else { throw RouteServiceError.identity }
         return team
     }

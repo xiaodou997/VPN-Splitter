@@ -9,7 +9,6 @@ import unittest
 ROOT = Path(__file__).resolve().parents[2]
 CORE = ROOT / 'Packages/ExternalCore/Sources/ExternalCore'
 CLI = ROOT / 'Packages/ExternalExecution/Sources/ExternalLease/ExternalLeaseMain.swift'
-UI = ROOT / 'Packages/ExternalCore/Sources/ExternalPreview/ExternalPreviewApp.swift'
 
 
 class RouteParserTests(unittest.TestCase):
@@ -92,11 +91,10 @@ class RouteParserTests(unittest.TestCase):
         self.assertEqual(reader.count('ExternalRouteTable.parseDiagnosing(readRoutes())'), 1)
         self.assertIn('catch let error as ExternalRouteParseDiagnostic { throw error }', reader)
         self.assertIn('process.arguments = ["-rn", "-f", "inet"]', reader)
-        self.assertIn('message = diagnostic.message', UI.read_text())
         self.assertNotIn('print(', reader)
         self.assertNotIn('write(to:', reader)
         sources = [CORE / 'ExternalObservation.swift', CORE / 'ExternalRouteEpoch.swift', CORE / 'ExternalRouteParseDiagnostic.swift',
-                   CORE / 'ExternalSystemSnapshot.swift', CLI, UI]
+                   CORE / 'ExternalSystemSnapshot.swift', CLI]
         self.run_command(['swiftc', '-frontend', '-parse', '-target', 'arm64-apple-macos26.0', *map(str, sources)])
 
 

@@ -15,7 +15,6 @@ struct ExternalLeaseMain {
     static func main() async {
         #if os(macOS)
         let args = Array(CommandLine.arguments.dropFirst())
-        if args == ["scope-app"] { Darwin.exit(ApplicationScopeHost.run()) }
         if args.count == 1, ["scope-check", "scope-trial", "scope-check-upper", "scope-trial-upper"].contains(args[0]) {
             Darwin.exit(await InterfaceTrial.run(apply: args[0].hasPrefix("scope-trial"),
                                                  sample: args[0].hasSuffix("-upper") ? .upper : .lower))

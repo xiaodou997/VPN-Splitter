@@ -7,7 +7,7 @@ MODE=${1:-doctor}
 if [[ $# -gt 0 ]]; then shift; fi
 usage() {
     cat <<'TEXT'
-用法：/bin/bash dev.sh [doctor [app|engine]|run|test|engine [--fetch]|engine-flow [--fetch]|engine-test|provider-test|packet-flow-test|provider-build [--fetch] [--sign] [--unified [--route-trial]]|provider-runtime-test|external-run|external-build|external-test|external-executor-build|external-execution-test|external-helper-build [--identity NAME --team-id TEAM] [--route-trial [--sustained]]|external-helper-test|external-flow-signing-preflight [--team-id TEAM]|external-flow-build [--applications [--wireguard [--openvpn] [--fetch]]] [--sign --identity NAME --team-id TEAM --app-profile NAME --extension-profile NAME]|external-flow-test|openvpn-engine-build [--fetch]|openvpn-test]
+用法：/bin/bash dev.sh [doctor [app|engine]|run|test|engine [--fetch]|engine-flow [--fetch]|engine-test|provider-test|packet-flow-test|provider-build [--fetch] [--sign]|provider-runtime-test|external-run|external-build|external-test|external-executor-build|external-execution-test|external-flow-signing-preflight [--team-id TEAM]|external-flow-build [--applications [--wireguard [--openvpn] [--fetch]]] [--sign --identity NAME --team-id TEAM --app-profile NAME --extension-profile NAME]|external-flow-test|openvpn-engine-build [--fetch]|openvpn-test]
   doctor          只读检查，一次列出全部环境问题；默认检查界面开发环境
   doctor engine   检查原生引擎构建环境，包括 Go；不下载、不构建
   run             构建并打开 LocalDev；不需要 Go，不连接 VPN
@@ -19,14 +19,12 @@ usage() {
   provider-test   运行正式启动元数据与入口离线测试；不连接 VPN
   packet-flow-test 运行数据包桥接离线测试；需要已有 Go/Swift/C 编译器，不安装工具
   provider-build  构建集成 packetFlow 的正式 App/扩展，默认 unsigned；--fetch 下载固定依赖，--sign 使用本地签名；不安装、不启动
-  加 --unified 构建统一窗口内部候选，--route-trial 仅配合 --unified --sign 编入显式试用权限\n  provider-runtime-test 运行正式生命周期、设置门控与运行授权离线回归；不修改网络
-  external-run    构建并打开第三方 VPN 只读识别/规则预览；无需开发签名或 Go
-  external-build  只编译 External 开发预览，不打开、不检测网络
+  provider-runtime-test 运行正式生命周期、设置门控与运行授权离线回归；不修改网络
+  external-run    构建并打开产品界面的开发预览；没有系统权限，不能开启分流；无需开发签名或 Go
+  external-build  只编译这个预览，不打开
   external-test   External 纯逻辑与入口离线回归，不修改网络
   external-executor-build 仅编译有限前台路由执行器，不运行、不提权、不安装 Helper
   external-execution-test 运行有限执行/撤销与持久化标记离线回归，不修改网络
-  external-helper-build 构建独立控制 App/受限 Helper；默认不可授权、不安装、不运行；签名/试写显式选择
-  external-helper-test 会话、身份合同、客户端/界面与构建离线回归，不注册服务或修改网络
   external-flow-signing-preflight 只读列出 Developer ID identity 与匹配 Flow Probe 的 provisioning profile 候选
   external-flow-build 加 --applications 构建 VPN Splitter、网络扩展与内嵌路由服务；再加 --wireguard 编入 WireGuard 连接（需要 Go），再加 --openvpn 编入 OpenVPN 连接；首次用 --fetch 下载固定依赖；默认 unsigned；--sign 显式 Developer ID 签名；永不安装/激活
   external-flow-test 规则 first-match、wire、签名合同离线回归；不激活 Network Extension
@@ -116,15 +114,6 @@ case "$MODE" in
         [[ $# == 0 ]] || { usage >&2; exit 2; }
         require_python
         exec /bin/bash "$ROOT/tools/external/execution-test.sh"
-        ;;
-    external-helper-build)
-        require_python
-        exec python3 "$ROOT/tools/external/helper-build.py" "$@"
-        ;;
-    external-helper-test)
-        [[ $# == 0 ]] || { usage >&2; exit 2; }
-        require_python
-        exec /bin/bash "$ROOT/tools/external/helper-test.sh"
         ;;
     external-flow-signing-preflight)
         [[ $# -le 2 ]] || { usage >&2; exit 2; }
