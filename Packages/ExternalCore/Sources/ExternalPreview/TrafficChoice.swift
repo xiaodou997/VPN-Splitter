@@ -46,7 +46,28 @@ extension SplitRuleMode {
         case .wireGuardApplications: "只有选中的应用走 VPN，包括它自带的组件和它启动的工具。这些应用访问任何地址都走 VPN，其他应用直接连接。断开后，选中的应用恢复直接连接。"
         }
     }
+    /// The ways that a VPN of another application cannot offer.
+    static let needsConnection: [Self] = [.wireGuardApplications, .wireGuard]
     /// The programs are the list itself.
     var listsApplications: Bool { self == .wireGuardApplications }
+}
+
+/// What the user reads before something that is on makes room for a change.
+extension SplitProduct.Change {
+    func title(managed: Bool) -> String { managed ? "需要先断开 VPN" : "需要先关闭分流" }
+    func detail(managed: Bool) -> String {
+        let off = managed ? "断开后" : "关闭后"
+        return switch self {
+        case .use(let draft): off + "换成「\(draft?.name ?? "已有的 VPN 应用")」。看一下清单，再打开开关。"
+        case .way(let mode, _): off + "换成「\(mode.choice)」。看一下清单，再打开开关。"
+        case .open(.account): off + "就可以修改账号和密码。"
+        case .open(.connections): off + "就可以更改保存的连接。"
+        case .open: off + "就可以添加配置文件。"
+        }
+    }
+    func button(managed: Bool) -> String {
+        let off = managed ? "断开" : "关闭"
+        return if case .open = self { off + "并继续" } else { off + "并更换" }
+    }
 }
 #endif

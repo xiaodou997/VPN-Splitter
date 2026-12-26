@@ -96,6 +96,7 @@ final class ScreenTests: XCTestCase {
         -----END CERTIFICATE-----
         </ca>
         """.utf8).write(to: ovpn)
+        try await draw("4-import-wanted", ConnectionImportSheet(connections: connections, locked: false, wanted: .wireGuardApplications, takesOpenVPN: true) {}, width: 480)
         try await draw("4-import", ConnectionImportSheet(connections: connections, locked: false, takesOpenVPN: true) {}, width: 480)
         try await draw("5-import-account", ConnectionImportSheet(connections: connections, locked: false, dropped: ovpn, takesOpenVPN: true) {}, width: 480, height: 700)
         let parts = root.appendingPathComponent("分开的文件.ovpn")

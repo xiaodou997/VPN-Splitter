@@ -101,8 +101,10 @@ final class ConnectionSelection: ObservableObject {
         if warning { warning = false }
     }
 
-    func select(_ draft: ProfileDraft?) {
+    /// With `mode`, also shows that list of it.
+    func select(_ draft: ProfileDraft?, mode: SplitRuleMode? = nil) {
         guard !locked else { return }
+        if let draft, let mode, mode.managed { remember(draft.id, mode) }
         activate(draft)
     }
 
@@ -111,9 +113,8 @@ final class ConnectionSelection: ObservableObject {
     }
     /// Shows another list of the same connection. All are kept.
     func choose(_ value: SplitRuleMode) {
-        guard !locked, value.managed, let draft = selected?.draft, value != mode(draft.id) else { return }
-        remember(draft.id, value)
-        activate(draft)
+        guard value.managed, let draft = selected?.draft, value != mode(draft.id) else { return }
+        select(draft, mode: value)
     }
     private func remember(_ id: UUID, _ value: SplitRuleMode) {
         for (mode, key) in choices {

@@ -11,7 +11,15 @@ import ProviderConfiguration
 @MainActor
 final class SplitProduct: ObservableObject {
     /// Something another screen asks the main window to open.
-    enum Request: String, Identifiable { case applications, targets, question, help, removal; var id: String { rawValue } }
+    enum Request: Equatable {
+        case applications, targets, question, help, removal
+        case connect(URL?, SplitRuleMode?), account(ProfileDraft), connections
+    }
+    /// What the two lines under the switch can do (ADR-EX-UI-03). All of it needs the switch off.
+    enum Change: Equatable {
+        /// Nil is the VPN of another application.
+        case use(ProfileDraft?), way(SplitRuleMode, ProfileDraft), open(Request)
+    }
 
     let split: ApplicationSplit
     let sites: SiteSplit
@@ -22,6 +30,11 @@ final class SplitProduct: ObservableObject {
     let external: ExternalProfilesModel
     let removal: SplitRemoval
     @Published var request: Request?
+    /// Waits for the user, because something is on.
+    @Published var question: Change?
+    /// Waits until everything is off and cleaned up.
+    @Published private var next: Task<Void, Never>?
+    private let signal = SplitSignal()
     private var subscriptions: [AnyCancellable] = []
     private var quitting = false
 
@@ -32,7 +45,7 @@ final class SplitProduct: ObservableObject {
         removal = SplitRemoval(split: split, sites: sites, power: power, tunnel: tunnel, connections: connections, data: data)
         for changes in [split.objectWillChange, sites.objectWillChange, power.objectWillChange, tunnel.objectWillChange,
                         connections.objectWillChange, external.objectWillChange, removal.objectWillChange] {
-            subscriptions.append(changes.sink { [weak self] _ in self?.objectWillChange.send() })
+            subscriptions.append(changes.sink { [weak self] _ in self?.objectWillChange.send(); self?.signal.poke() })
         }
     }
     convenience init() {
@@ -73,8 +86,48 @@ final class SplitProduct: ObservableObject {
     func press() {
         switch summary.press {
         case .none: return
-        case .turnOn: if managed { tunnel.connect(connections) } else { power.turnOn() }
+        case .turnOn: if next != nil { return } else if managed { tunnel.connect(connections) } else { power.turnOn() }
         case .turnOff: if power.state != .off { power.turnOff() } else { tunnel.stop() }
+        }
+    }
+
+    // MARK: Another VPN, or another use of it
+
+    /// While something is on, a change turns it off first, once the user has agreed.
+    var changeable: Bool { next == nil && (switchable || summary.press == .turnOff) }
+    /// True when it was done, or the user is asked about it.
+    @discardableResult func change(_ change: Change) -> Bool {
+        guard changeable, !isCurrent(change) else { return false }
+        if switchable { apply(change) } else { question = change }
+        return true
+    }
+    func turnOffAndChange(_ change: Change) {
+        question = nil
+        guard changeable else { return }
+        if summary.press == .turnOff { press() }
+        next = Task {
+            defer { next = nil }
+            while !switchable {
+                // Without a confirmed cleanup, or with a list that could not be saved, nothing
+                // changes. The window already says what to do.
+                guard !quitting, power.state != .recovery, active || list.busy || connections.busy else { return }
+                await signal.wait(.milliseconds(250))
+            }
+            apply(change)
+        }
+    }
+    private func isCurrent(_ change: Change) -> Bool {
+        switch change {
+        case .use(let draft): draft?.id == connection?.id
+        case .way(let mode, let draft): draft.id == connection?.id && mode == self.mode
+        case .open: false
+        }
+    }
+    private func apply(_ change: Change) {
+        switch change {
+        case .use(let draft): connections.select(draft)
+        case .way(let mode, let draft): connections.select(draft, mode: mode)
+        case .open(let request): self.request = request
         }
     }
 

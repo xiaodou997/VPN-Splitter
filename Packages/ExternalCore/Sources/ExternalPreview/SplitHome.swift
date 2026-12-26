@@ -4,12 +4,13 @@ import AppCore
 import AppKit
 import SwiftUI
 import ExternalCore
+import ProviderConfiguration
 
 /// The one window of the product: a switch, what it does now, and one list.
 struct SplitHome: View {
     private enum Sheet: Identifiable {
         case applications(UUID?), targets, edit(ExternalSavedRule), create, rename, importing(ExternalSavedProfile)
-        case connect(URL?), account(ProfileDraft, connects: Bool), connections, question, help, scope, removal
+        case connect(URL?, SplitRuleMode?), account(ProfileDraft, connects: Bool), connections, question, help, scope, removal
         var id: String {
             switch self {
             case .applications(let id): "applications" + (id?.uuidString ?? "")
@@ -54,7 +55,7 @@ struct SplitHome: View {
                 ConsumerWelcome {
                     preferences.welcomed = true
                     sheet = .applications(nil)
-                } importFile: { sheet = .connect(nil) }
+                } importFile: { sheet = .connect(nil, nil) }
             } else {
                 VStack(alignment: .leading, spacing: 16) {
                     SplitSwitchCard(product: product) { if product.offersConnections { connection } }
@@ -80,13 +81,16 @@ struct SplitHome: View {
         .onChange(of: product.request, initial: true) { _, request in
             guard let request else { return }
             product.request = nil
-            preferences.welcomed = true
+            if case .connect = request {} else { preferences.welcomed = true } // A connection counts once it is saved.
             switch request {
             case .applications: if editable, editor.takesApplications { sheet = .applications(nil) }
             case .targets: if editable, editor.takesTargets { sheet = .targets }
             case .question: sheet = .question
             case .help: sheet = .help
             case .removal: sheet = .removal
+            case .connect(let file, let mode): sheet = .connect(file, mode)
+            case .account(let draft): sheet = .account(draft, connects: false)
+            case .connections: sheet = .connections
             }
         }
         .onAppear { if product.removal.locked { sheet = .removal } } // The window was closed meanwhile.
@@ -96,46 +100,63 @@ struct SplitHome: View {
             Button("取消", role: .cancel) {}
             Button("移除", role: .destructive) { if editable { editor.remove(rule) } }
         } message: { rule in Text(rule.target) }
+        .alert(product.question?.title(managed: product.managed) ?? "", isPresented: Binding(get: { product.question != nil }, set: { if !$0 { product.question = nil } }),
+               presenting: product.question) { change in
+            Button("取消", role: .cancel) {}
+            Button(change.button(managed: product.managed)) { product.turnOffAndChange(change) }
+        } message: { change in Text(change.detail(managed: product.managed)) }
     }
 
     // MARK: Which VPN
 
-    /// Two questions with their answers. Both can only change while nothing runs.
+    /// Two questions with their answers. They stay in place, whichever VPN is used and
+    /// whether it is on: what needs a file or the switch off says so when it is chosen.
     @ViewBuilder private var connection: some View {
         Divider()
-        line("使用的 VPN", now: product.connection?.name ?? "已有的 VPN 应用") {
-            Menu {
-                Button { product.connections.select(nil) } label: { choice("已有的 VPN 应用", product.connection == nil) }
-                ForEach(drafts) { draft in
-                    Button { product.connections.select(draft) } label: { choice(draft.name, product.connection?.id == draft.id) }
-                }
-                Divider()
-                Button("添加 VPN 连接…") { sheet = .connect(nil) }
-                if let draft = product.connection, draft.openVPN.map({ $0.needsAccount || $0.lockedKey }) == true {
-                    Button("账号和密码…") { sheet = .account(draft, connects: false) }
-                }
-                if !drafts.isEmpty { Button("管理连接…") { sheet = .connections } }
-            } label: { Text(product.connection?.name ?? "已有的 VPN 应用").lineLimit(1).truncationMode(.middle) }
-                .fixedSize().accessibilityLabel("使用的 VPN")
-        }
-        if product.managed {
-            Divider().padding(.leading, 20)
-            line("哪些流量走 VPN", now: product.mode.choice) {
-                Menu {
-                    ForEach(SplitRuleMode.connection.reversed(), id: \.self) { mode in
-                        Button { product.connections.choose(mode) } label: { choice(mode.choice, mode == product.mode) }
-                    }
-                } label: { Text(product.mode.choice) }.fixedSize().accessibilityLabel("哪些流量走 VPN")
+        line("使用的 VPN", product.connection?.name ?? "已有的 VPN 应用") {
+            Button { product.change(.use(nil)) } label: { choice("已有的 VPN 应用", product.connection == nil) }
+            ForEach(drafts) { draft in
+                Button { product.change(.use(draft)) } label: { choice(draft.name, product.connection?.id == draft.id) }
             }
-            if product.tunnel.running, let details = product.tunnel.details { ConnectionDetailsLines(tunnel: product.tunnel, details: details) }
+            Divider()
+            Button("添加 VPN 连接…") { product.change(.open(.connect(nil, nil))) }
+            if let draft = product.connection, draft.openVPN.map({ $0.needsAccount || $0.lockedKey }) == true {
+                Button("账号和密码…") { product.change(.open(.account(draft))) }
+            }
+            if !drafts.isEmpty { Button("管理连接…") { product.change(.open(.connections)) } }
+        }
+        Divider().padding(.leading, 20)
+        line("哪些流量走 VPN", product.mode.choice) {
+            if let draft = product.connection {
+                ForEach(SplitRuleMode.connection.reversed(), id: \.self) { mode in
+                    Button { product.change(.way(mode, draft)) } label: { choice(mode.choice, mode == product.mode) }
+                }
+            } else {
+                Button {} label: { choice(product.mode.choice, true) }
+                Section("需要 VPN 配置文件") { ForEach(SplitRuleMode.needsConnection, id: \.self) { reverse($0) } }
+            }
+        }
+        if product.managed, product.tunnel.running, let details = product.tunnel.details {
+            ConnectionDetailsLines(tunnel: product.tunnel, details: details)
         }
     }
-    private func line(_ title: String, now: String, @ViewBuilder _ menu: () -> some View) -> some View {
+    /// Only a connection of our own can do this: one that is saved, or a new one.
+    @ViewBuilder private func reverse(_ mode: SplitRuleMode) -> some View {
+        let able = drafts.filter { ManagedConnectionMetadata($0)?.modes.contains(mode) == true }
+        if able.isEmpty { Button(mode.choice + "…") { product.change(.open(.connect(nil, mode))) } } else {
+            Menu(mode.choice) {
+                ForEach(able) { draft in Button(draft.name) { product.change(.way(mode, draft)) } }
+                Divider()
+                Button("添加 VPN 连接…") { product.change(.open(.connect(nil, mode))) }
+            }
+        }
+    }
+    private func line(_ title: String, _ now: String, @ViewBuilder _ items: () -> some View) -> some View {
         HStack(spacing: 12) {
             Text(title)
             Spacer()
-            if product.active { Text(now).foregroundStyle(SplitStyle.muted).lineLimit(1).truncationMode(.middle).help("关闭后可以更换") }
-            else { menu().disabled(!product.switchable) }
+            Menu(content: items) { Text(now).lineLimit(1).truncationMode(.middle) }
+                .fixedSize().accessibilityLabel(title).disabled(!product.changeable)
         }.padding(.horizontal, 20).frame(minHeight: 46)
     }
     @ViewBuilder private func choice(_ title: String, _ current: Bool) -> some View {
@@ -320,9 +341,7 @@ struct SplitHome: View {
     private func dropped(_ urls: [URL]) -> Bool {
         guard sheet == nil else { return false }
         if let file = urls.first(where: { ["ovpn", "conf"].contains($0.pathExtension.lowercased()) }) {
-            guard product.offersConnections, product.switchable else { return false }
-            sheet = .connect(file)
-            return true
+            return product.offersConnections && product.change(.open(.connect(file, nil)))
         }
         guard editable else { return false }
         let apps = editor.takesApplications ? urls.compactMap(ExternalApplicationCatalog.dropped) : []
@@ -381,8 +400,8 @@ struct SplitHome: View {
             RuleImportSheet(incoming: incoming, mode: product.mode, applicationsRun: true) {
                 try list.insert(incoming.rules, asNew: incoming.name)
             }
-        case .connect(let file):
-            ConnectionImportSheet(connections: product.connections, locked: !product.switchable, dropped: file) { preferences.welcomed = true }
+        case .connect(let file, let mode):
+            ConnectionImportSheet(connections: product.connections, locked: !product.switchable, dropped: file, wanted: mode) { preferences.welcomed = true }
         case .account(let draft, let connects):
             ConnectionAccountSheet(connections: product.connections, draft: draft,
                                    connect: connects ? { product.dismissNotice(); product.press() } : nil)

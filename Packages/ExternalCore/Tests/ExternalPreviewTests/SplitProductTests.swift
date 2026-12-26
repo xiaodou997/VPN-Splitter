@@ -8,11 +8,18 @@ import ExternalCore
 
 @MainActor private final class House {
     let base = ApplicationFixture()
-    let root = FileManager.default.temporaryDirectory.appendingPathComponent("split-product-" + UUID().uuidString)
+    let root: URL
     let lists: ExternalProfilesModel
     let product: SplitProduct
+    let vpn = ConnectionPort()
+    /// While true, macOS still has to allow the extension.
+    var asks = false
 
-    init() {
+    /// `connects` has the engines, so that connections of our own are offered.
+    init(connects: Bool = false) throws {
+        // The drafts are only opened below a private folder without links in its path.
+        root = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".vpn-splitter-test-" + UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         lists = ExternalProfilesModel(store: ExternalProfileStore(directory: root))
         let split = base.make(), profiles = lists
         let sites = SiteSplit(routes: base.routes, changes: nil, pace: .milliseconds(5), clock: { 0 }, resolve: { _ in [] })
@@ -21,11 +28,34 @@ import ExternalCore
         let power = SplitSwitch(split: split, sites: sites, pace: pace, workspace: { try await profiles.confirmedWorkspace() }, watch: { _ in })
         profiles.onSaved = { [weak power] in power?.listSaved() }
         struct Closed: Error {}
-        let tunnel = ManagedConnection(enabled: false, files: nil, openPort: { throw Closed() }, otherVPN: { false },
-                                         allowExtension: { _ in }, defaults: base.defaults)
+        let files = connects ? ManagedConfigurationFiles(backend: SavedItems(), own: SavedItems()) : nil, port = vpn
+        final class Gate { weak var house: House? }
+        let gate = Gate()
+        let tunnel = ManagedConnection(enabled: connects, files: files, openPort: { if connects { port } else { throw Closed() } }, otherVPN: { false },
+            allowExtension: { asking in
+                while gate.house?.asks == true { asking(); try await Task.sleep(for: .milliseconds(5)) }
+            }, network: { .init(interface: "en0") }, defaults: base.defaults)
         product = SplitProduct(split: split, sites: sites, power: power, tunnel: tunnel,
-            connections: ConnectionSelection(drafts: ConnectionDrafts(directory: root.appendingPathComponent("drafts")), defaults: base.defaults),
+            connections: ConnectionSelection(drafts: ConnectionDrafts(directory: root.appendingPathComponent("drafts")), files: files, defaults: base.defaults),
             external: profiles)
+        gate.house = self
+    }
+    /// A saved connection that may carry everything.
+    func connect(_ name: String, _ mode: SplitRuleMode, line: UInt = #line) async throws -> ProfileDraft {
+        let file = Data("""
+        [Interface]
+        PrivateKey = \(Data(repeating: 1, count: 32).base64EncodedString())
+        Address = 10.250.0.2/32
+        [Peer]
+        PublicKey = \(Data(repeating: 2, count: 32).base64EncodedString())
+        Endpoint = 198.51.100.9:51820
+        AllowedIPs = 0.0.0.0/0
+        """.utf8)
+        var draft = ProfileDraft(name: name)
+        draft.wireGuard = try WireGuardImport.parse(file)
+        _ = try await product.connections.add(draft, file: file, mode: mode)
+        try await until(line) { product.switchable }
+        return draft
     }
     func cleanup() { base.cleanup(); try? FileManager.default.removeItem(at: root) }
     func until(_ line: UInt = #line, _ done: () -> Bool) async throws {
@@ -38,7 +68,7 @@ import ExternalCore
 final class SplitProductTests: XCTestCase {
     /// First use to a running split, an edit while it runs, and leaving.
     @MainActor func testFromAnEmptyListToARunningSplit() async throws {
-        let house = House(); defer { house.cleanup() }
+        let house = try House(); defer { house.cleanup() }
         let product = house.product
         try await house.saved()
         XCTAssertTrue(product.isNew); XCTAssertEqual(product.summary.press, .none); XCTAssertFalse(product.managed)
@@ -69,7 +99,7 @@ final class SplitProductTests: XCTestCase {
     }
 
     @MainActor func testAReasonIsShownWithWhatHelpsAndAClosedAppLeavesAtOnce() async throws {
-        let house = House(); defer { house.cleanup() }
+        let house = try House(); defer { house.cleanup() }
         let product = house.product
         try await house.saved()
         try product.editor.add([ApplicationFixture.app]); try await house.saved()
@@ -83,7 +113,7 @@ final class SplitProductTests: XCTestCase {
     }
 
     @MainActor func testListActionsKeepTheListWhenTheInputIsWrong() async throws {
-        let house = House(); defer { house.cleanup() }
+        let house = try House(); defer { house.cleanup() }
         try await house.saved()
         let editor = house.product.editor
         XCTAssertThrowsError(try editor.add("8.0.0.0/8"))
@@ -106,6 +136,123 @@ final class SplitProductTests: XCTestCase {
         let again = ExternalProfilesModel(store: ExternalProfileStore(directory: house.root))
         for _ in 0..<400 where again.busy { try await Task.sleep(for: .milliseconds(5)) }
         XCTAssertEqual(again.editor.draft?.rules, house.product.rules)
+    }
+
+    /// ADR-EX-UI-03: another use of the VPN while the split is on.
+    @MainActor func testAChangeWhileOnAsksAndHappensAfterTheCleanup() async throws {
+        let house = try House(connects: true); defer { house.cleanup() }
+        let product = house.product
+        try await house.saved()
+        let work = try await house.connect("Work", .wireGuard)
+        XCTAssertTrue(product.managed)
+        XCTAssertFalse(product.change(.way(.wireGuard, work))) // What it already does.
+        XCTAssertTrue(product.change(.use(nil))); XCTAssertFalse(product.managed); XCTAssertNil(product.question)
+
+        try product.editor.add([ApplicationFixture.app]); try await house.saved()
+        product.press()
+        try await house.until { product.power.state == .on }
+        XCTAssertFalse(product.switchable); XCTAssertTrue(product.changeable)
+        XCTAssertFalse(product.change(.use(nil))); XCTAssertNil(product.question)
+        let reverse = SplitProduct.Change.way(.wireGuardApplications, work)
+        XCTAssertTrue(product.change(reverse)); XCTAssertEqual(product.question, reverse)
+        // Asking alone changes nothing, and the user can leave it at that.
+        XCTAssertEqual(product.power.state, .on); XCTAssertFalse(product.managed)
+        product.question = nil
+        XCTAssertEqual(product.power.state, .on); XCTAssertNotNil(house.base.port.owner)
+
+        XCTAssertTrue(product.change(reverse))
+        product.turnOffAndChange(reverse)
+        XCTAssertNil(product.question); XCTAssertFalse(product.changeable); XCTAssertFalse(product.managed)
+        try await house.until { product.managed && product.switchable }
+        XCTAssertEqual(product.mode, .wireGuardApplications); XCTAssertEqual(product.connection, work)
+        XCTAssertNil(house.base.port.owner); XCTAssertFalse(house.base.network.marker)
+        // The user sees the other list first. Nothing starts by itself.
+        XCTAssertEqual(product.summary.title, "先添加要走 VPN 的应用"); XCTAssertEqual(house.vpn.deliveries, 0)
+        XCTAssertTrue(product.changeable)
+        XCTAssertEqual(house.lists.editor.draft?.rules.count, 1) // The list of the other way is as it was.
+    }
+
+    /// Without a saved connection the choice leads to adding one, also from a running split.
+    @MainActor func testTheOtherDirectionLeadsToAFile() async throws {
+        let house = try House(connects: true); defer { house.cleanup() }
+        let product = house.product
+        try await house.saved()
+        let add = SplitProduct.Request.connect(nil, .wireGuardApplications)
+        XCTAssertTrue(product.change(.open(add))); XCTAssertEqual(product.request, add)
+        product.request = nil
+        try product.editor.add([ApplicationFixture.app]); try await house.saved()
+        product.press()
+        try await house.until { product.power.state == .on }
+        XCTAssertTrue(product.change(.open(add))); XCTAssertNil(product.request)
+        product.turnOffAndChange(.open(add))
+        try await house.until { product.request == add }
+        XCTAssertEqual(product.power.state, .off); XCTAssertTrue(product.switchable)
+    }
+
+    @MainActor func testAConnectionMakesRoomInEveryPhase() async throws {
+        let house = try House(connects: true); defer { house.cleanup() }
+        let product = house.product
+        try await house.saved()
+        let work = try await house.connect("Work", .wireGuardBypass)
+        // Still waiting for macOS: the end takes a moment and no state says so.
+        house.asks = true
+        product.press()
+        try await house.until { product.tunnel.phase == .authorizing }
+        XCTAssertTrue(product.change(.way(.wireGuard, work)))
+        product.turnOffAndChange(.way(.wireGuard, work))
+        try await house.until { product.mode == .wireGuard && product.switchable }
+        XCTAssertEqual(product.tunnel.phase, .idle); XCTAssertEqual(house.vpn.deliveries, 0)
+
+        house.asks = false
+        XCTAssertTrue(product.change(.way(.wireGuardBypass, work)))
+        try await house.until { product.switchable }
+        product.press()
+        try await house.until { house.vpn.deliveries == 1 }
+        house.vpn.become(.connected)
+        try await house.until { product.tunnel.phase == .connected }
+        XCTAssertTrue(product.change(.use(nil)))
+        product.turnOffAndChange(.use(nil))
+        XCTAssertEqual(product.tunnel.phase, .stopping); XCTAssertFalse(product.change(.open(.connections)))
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertTrue(product.managed) // Not before the tunnel is really gone.
+        house.vpn.become(.idle)
+        try await house.until { !product.managed && product.switchable }
+        XCTAssertTrue(product.changeable)
+    }
+
+    /// What was not undone comes first. The change is dropped and not done later by surprise.
+    @MainActor func testAChangeIsDroppedWhenTheCleanupFails() async throws {
+        let house = try House(connects: true); defer { house.cleanup() }
+        let product = house.product
+        try await house.saved()
+        let work = try await house.connect("Work", .wireGuard)
+        product.change(.use(nil))
+        try product.editor.add([ApplicationFixture.app]); try await house.saved()
+        product.press()
+        try await house.until { product.power.state == .on }
+        house.base.port.failCleanup = true
+        product.change(.use(work)); product.turnOffAndChange(.use(work))
+        try await house.until { product.power.state == .recovery }
+        XCTAssertFalse(product.changeable); XCTAssertFalse(product.change(.use(work)))
+        house.base.port.failCleanup = false
+        product.power.recover()
+        try await house.until { product.power.state == .off && product.switchable }
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertFalse(product.managed); XCTAssertTrue(product.changeable)
+    }
+
+    func testEveryChangeSaysWhatItNeeds() {
+        let work = ProfileDraft(name: "Work")
+        let changes: [SplitProduct.Change] = [.use(nil), .use(work), .way(.wireGuardApplications, work), .open(.connect(nil, nil)),
+                                              .open(.connect(nil, .wireGuard)), .open(.account(work)), .open(.connections)]
+        for change in changes {
+            XCTAssertEqual(change.title(managed: false), "需要先关闭分流"); XCTAssertEqual(change.title(managed: true), "需要先断开 VPN")
+            XCTAssertTrue(change.detail(managed: false).hasPrefix("关闭后")); XCTAssertTrue(change.detail(managed: true).hasPrefix("断开后"))
+            let opens = if case .open = change { true } else { false }
+            XCTAssertEqual(change.button(managed: false), opens ? "关闭并继续" : "关闭并更换")
+        }
+        XCTAssertTrue(changes[2].detail(managed: false).contains("只有选中的应用走 VPN"))
+        XCTAssertEqual(SplitRuleMode.needsConnection, [.wireGuardApplications, .wireGuard])
     }
 
     func testEveryStateHasWordsAndOnlySafePresses() {

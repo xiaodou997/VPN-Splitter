@@ -60,8 +60,7 @@ struct ConnectionImport: Identifiable, Sendable {
         case .wireGuard(let value, _): .wireGuard(value)
         case .openVPN(_, _, let document): document.profile.map { .openVPN($0.metadata) }
         }
-        let every: [SplitRuleMode] = [.wireGuardApplications, .wireGuardBypass, .wireGuard]
-        return every.filter { $0 == .wireGuard || (try? metadata?.review(targets: "", scope: $0.scope)) != nil }
+        return metadata?.modes ?? [.wireGuard]
     }
 
     /// What this app does differently from the file, in the words of the user.
@@ -90,12 +89,21 @@ struct ConnectionImport: Identifiable, Sendable {
     }
 }
 
+extension ManagedConnectionMetadata {
+    var modes: [SplitRuleMode] {
+        let every: [SplitRuleMode] = [.wireGuardApplications, .wireGuardBypass, .wireGuard]
+        return every.filter { $0 == .wireGuard || (try? review(targets: "", scope: $0.scope)) != nil }
+    }
+}
+
 /// From a file to a saved connection, in one sheet: choose, add what is missing, name it.
 struct ConnectionImportSheet: View {
     @ObservedObject var connections: ConnectionSelection
     let locked: Bool
     /// A file that was dropped on the window.
     var dropped: URL?
+    /// What the user chose before there was a connection that can do it.
+    var wanted: SplitRuleMode?
     var takesOpenVPN = ManagedConnection.takesOpenVPN
     let added: () -> Void
     @Environment(\.dismiss) private var dismiss
@@ -110,6 +118,9 @@ struct ConnectionImportSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             SplitHeading(symbol: "plus.circle", title: "添加 VPN 连接")
+            if let wanted, item == nil {
+                SplitNotice(text: "「\(wanted.choice)」需要由 VPN Splitter 来连接，请先添加配置文件。连接时不能同时开着原来的 VPN 应用。")
+            }
             if let item {
                 if item.missing.isEmpty { details(item) } else { files(item) }
             } else { chooser }
@@ -125,7 +136,10 @@ struct ConnectionImportSheet: View {
                 }
             }
         }.padding(24).frame(width: 480)
-            .task { if let dropped, item == nil { read(dropped) } }
+            .task {
+                if let wanted, item == nil { mode = wanted }
+                if let dropped, item == nil { read(dropped) }
+            }
     }
     private var title: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
 
