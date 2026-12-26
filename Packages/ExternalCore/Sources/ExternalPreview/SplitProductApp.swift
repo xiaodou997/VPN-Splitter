@@ -12,8 +12,20 @@ enum ExternalPreviewLaunch {
     }
 }
 
+@MainActor
+final class SplitProductDelegate: NSObject, NSApplicationDelegate {
+    static var opened: (() -> Void)?
+    static var quits: ((_ endsSession: Bool) -> NSApplication.TerminateReply)?
+    func applicationDidFinishLaunching(_ notification: Notification) { Self.opened?() }
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        Self.quits?(LoginStart.endsSession(NSAppleEventManager.shared().currentAppleEvent)) ?? .terminateNow
+    }
+}
+
+/// macOS opens no window when it starts the app as a login item; the menu bar shows the state.
 struct SplitProductApp: App {
-    @NSApplicationDelegateAdaptor(ExternalTerminationDelegate.self) private var delegate
+    @NSApplicationDelegateAdaptor(SplitProductDelegate.self) private var delegate
     /// Not observed here: only the views that show it follow it, not the whole scene.
     private let product: SplitProduct
     @StateObject private var preferences: ConsumerPreferences
@@ -22,9 +34,13 @@ struct SplitProductApp: App {
         let product = SplitProduct(), preferences = ConsumerPreferences()
         self.product = product
         _preferences = StateObject(wrappedValue: preferences)
-        ExternalTerminationDelegate.shouldTerminate = {
-            product.mayQuit(ask: { preferences.confirmQuit(connection: product.tunnel.locked, endsConnection: product.tunnel.locked, endsSplit: true) },
-                            go: { NSApplication.shared.terminate(nil) })
+        SplitProductDelegate.opened = { product.resume() }
+        SplitProductDelegate.quits = { endsSession in
+            product.mayQuit(endsSession: endsSession,
+                            ask: { preferences.confirmQuit(connection: product.tunnel.locked, endsConnection: product.tunnel.locked, endsSplit: true) },
+                            go: {
+                                if endsSession { NSApplication.shared.reply(toApplicationShouldTerminate: true) } else { NSApplication.shared.terminate(nil) }
+                            })
         }
     }
 
@@ -90,8 +106,7 @@ private struct SplitPressButton: View {
 private struct SplitMenuLabel: View {
     @ObservedObject var product: SplitProduct
     var body: some View {
-        let attention = product.summary.tone == .attention || product.power.problem != nil
-        Image(systemName: attention ? "exclamationmark.triangle" : "arrow.triangle.branch")
+        Image(systemName: product.needsUser ? "exclamationmark.triangle" : "arrow.triangle.branch")
             .accessibilityLabel("VPN Splitter，" + product.summary.title)
     }
 }

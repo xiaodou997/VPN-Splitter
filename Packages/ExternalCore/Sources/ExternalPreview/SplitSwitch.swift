@@ -57,6 +57,8 @@ final class SplitSwitch: ObservableObject {
         var look: Duration = .seconds(30)
         var approval: Duration = .seconds(2)
         var approvalLimit: Duration = .seconds(600)
+        /// The longest that a cleanup may hold up a logout. macOS would stop the logout later.
+        var leaving: Duration = .seconds(10)
     }
 
     @Published private var stage = State.off
@@ -76,6 +78,7 @@ final class SplitSwitch: ObservableObject {
     private var asleep = false
     private var edited = false
     private var moved = false
+    /// It worked with this list, so a problem with the network will pass.
     private var ranBefore = false
     /// Other components were chosen for the same applications.
     private var renewed = false
@@ -121,9 +124,10 @@ final class SplitSwitch: ObservableObject {
 
     // MARK: What happens outside
 
-    func turnOn() {
+    /// `patient` when the network may still be on its way, as after a login.
+    func turnOn(patient: Bool = false) {
         guard !wanted, job == nil, !parts.recovery, !parts.locked else { return }
-        problem = nil; wanted = true; edited = false; renewed = false; ranBefore = false
+        problem = nil; wanted = true; edited = false; renewed = false; ranBefore = patient
         allowedApps = false; allowedService = false
         stage = .opening
         job = Task {

@@ -57,7 +57,9 @@ final class ScreenTests: XCTestCase {
             programs: { _ in [ManagedApplicationRule(identifier: "org.example.Mail", requirement: "identifier Mail")!] },
             network: { .init(interface: "en0") }, defaults: base.defaults)
         let connections = ConnectionSelection(drafts: ConnectionDrafts(directory: root.appendingPathComponent("drafts")), files: files, defaults: base.defaults)
-        let product = SplitProduct(split: split, sites: sites, power: power, tunnel: tunnel, connections: connections, external: lists)
+        let items = LoginItems()
+        let product = SplitProduct(split: split, sites: sites, power: power, tunnel: tunnel, connections: connections, external: lists,
+                                   login: LoginStart(items.system, defaults: base.defaults))
         let preferences = ConsumerPreferences(store: base.defaults)
         func idle() async throws {
             for _ in 0..<400 where product.list.busy || connections.locked { try await Task.sleep(for: .milliseconds(5)) }
@@ -123,6 +125,10 @@ final class ScreenTests: XCTestCase {
             try await draw("11-settings-\(tab)", SplitSettings(product: product, preferences: preferences, components: licenses), width: 580, height: 520)
         }
         UserDefaults.standard.removeObject(forKey: "splitSettingsTab")
+        items.status = .requiresApproval; product.login.refresh()
+        try await draw("11-settings-login-denied", SplitSettings(product: product, preferences: preferences, components: licenses), width: 580, height: 520)
+        items.status = .enabled; product.login.refresh()
+        try await draw("11-settings-login-on", SplitSettings(product: product, preferences: preferences, components: licenses), width: 580, height: 520)
         try await draw("12-help", SplitHelp(product: product), width: 500, height: 470)
         try await draw("13-scope", SplitScope(mode: product.mode), width: 450)
         product.press()

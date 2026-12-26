@@ -96,6 +96,8 @@ final class ManagedConnection: ObservableObject {
     @Published private(set) var needs: Need?
     @Published private(set) var feedback: String?
     @Published private(set) var failed = false
+    /// The last failure came from the network or its timing, and can pass without the user.
+    private(set) var passing = false
     let enabled: Bool
     private let files: ManagedConfigurationFiles?
     private let openPort: @MainActor () throws -> any ManagedConnectionPort
@@ -166,6 +168,7 @@ final class ManagedConnection: ObservableObject {
     }
 
     var locked: Bool { phase != .idle }
+    var online: Bool { network().interface != nil }
     private var holdsApplications: Bool { defaults.bool(forKey: holding) }
     private(set) var quitting = false
     /// True when the app has to stay a moment: only it can release the programs. It calls
@@ -200,7 +203,7 @@ final class ManagedConnection: ObservableObject {
         }
     }
 
-    func dismiss() { feedback = nil; failed = false; needs = nil }
+    func dismiss() { feedback = nil; failed = false; passing = false; needs = nil }
 
     func connect(_ source: ConnectionSelection) {
         guard enabled, phase == .idle, source.canReview else { return }
@@ -250,7 +253,7 @@ final class ManagedConnection: ObservableObject {
                 await settle()
                 guard !failed, !Task.isCancelled, !(error is CancellationError) else { return }
                 needs = switch error as? Failure { case .noFile, .file: .file; case .noAccount: .account; default: nil }
-                fail(Self.message(error))
+                fail(Self.message(error), passing: Self.passes(error))
             }
         }
     }
@@ -349,7 +352,7 @@ final class ManagedConnection: ObservableObject {
                 if holdsApplications { await settle() }
                 guard phase == .idle, !asked, !failed else { return }
                 if let reason {
-                    fail(Self.message(reason))
+                    fail(Self.message(reason), passing: Self.passes(reason))
                     if reason == .credentials || reason == .keyPassword { needs = .account }
                 }
                 else if connected { feedback = "VPN 已断开，网络恢复为直接连接。" }
@@ -385,8 +388,15 @@ final class ManagedConnection: ObservableObject {
         }
     }
 
-    private func fail(_ text: String) { feedback = text; failed = true }
+    private func fail(_ text: String, passing: Bool = false) { feedback = text; failed = true; self.passing = passing }
 
+    private static func passes(_ reason: any Error) -> Bool {
+        switch reason {
+        case let reason as ManagedRunFailure: [.network, .serverName, .siteName, .silent, .unavailable].contains(reason)
+        case let reason as ManagedTransferError: [.unavailable, .connectionClosed].contains(reason)
+        default: false
+        }
+    }
     static func message(_ reason: ManagedRunFailure) -> String {
         switch reason {
         case .network: "当前网络不可用。请连接 Wi-Fi 或有线网络后重试。"

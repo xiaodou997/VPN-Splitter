@@ -56,6 +56,16 @@ struct SplitSettings: View {
                 Toggle(isOn: $preferences.remind) { EmptyView() }.toggleStyle(SplitSwitchStyle()).accessibilityLabel("开着时退出前提醒我")
             }
         }
+        SplitSettingsGroup(name: "启动") {
+            SplitSettingsRow(title: "登录时自动打开并恢复", detail: product.login.detail) {
+                if product.login.status == .requiresApproval { Button("打开系统设置") { product.login.set(true) } } else {
+                    Toggle(isOn: Binding(get: { product.login.isOn }, set: { product.login.set($0) })) { EmptyView() }
+                        .toggleStyle(SplitSwitchStyle()).accessibilityLabel("登录时自动打开并恢复")
+                        .disabled(!product.login.changeable || product.removal.locked)
+                }
+            }
+        }.onAppear { product.login.refresh() }
+            .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in product.login.refresh() }
         SplitSettingsGroup(name: "关于") {
             SplitSettingsRow(title: "VPN Splitter", detail: "清单和连接信息只保存在这台 Mac，不会自动上传。") {
                 if let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String {

@@ -44,6 +44,11 @@ struct SplitSummary: Equatable {
             : .init(title: "正在卸载", detail: "请等它做完。", tone: .busy)
     }
 
+    /// After a login, before anything can start.
+    static func resuming(managed: Bool) -> Self {
+        .init(title: "正在恢复", detail: managed ? "网络可用后自动连接，不用再点。" : "正在继续上次开着的分流，不用再点。", tone: .busy, press: .turnOff)
+    }
+
     static func external(_ state: SplitSwitch.State, _ counts: SplitCounts, ready: Bool = true) -> Self {
         switch state {
         case .off:

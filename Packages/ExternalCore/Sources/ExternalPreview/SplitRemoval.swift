@@ -112,7 +112,7 @@ final class SplitRemoval: ObservableObject {
 extension SplitRemoval {
     /// The parts of the product. `patience` is counted in tenths of a second.
     convenience init(split: ApplicationSplit, sites: SiteSplit, power: SplitSwitch, tunnel: ManagedConnection,
-                     connections: ConnectionSelection, data: SplitData?, patience: Int = 900) {
+                     connections: ConnectionSelection, login: LoginStart, data: SplitData?, patience: Int = 900) {
         self.init { step in
             switch step {
             case .session:
@@ -134,7 +134,11 @@ extension SplitRemoval {
                 do { try await tunnel.removeConfiguration() } catch { failure = failure ?? error }
                 if let failure { throw failure }
             case .networkExtension: return try await split.removeExtension()
-            case .service: try await split.removeService()
+            case .service:
+                // The app goes away, so nothing may open it at the next login.
+                let failure = Result { try login.remove() }
+                try await split.removeService()
+                try failure.get()
             case .data:
                 guard let data, !tunnel.enabled || connections.files != nil else { throw Failure.data }
                 try await data.remove(connections.files)
@@ -237,7 +241,7 @@ struct SplitRemovalSheet: View {
         case .session: ("分流和 VPN 连接", "正在关闭，并确认临时设置已经撤销。")
         case .configurations: ("系统里的 VPN 配置", "只移除 VPN Splitter 自己创建的。")
         case .networkExtension: ("网络扩展", "macOS 会要求输入密码。")
-        case .service: ("后台服务", "开启期间用来添加临时设置的部分。")
+        case .service: ("后台服务和登录项", "开启期间用来添加临时设置的部分，以及登录时自动打开。")
         case .data: (offersConnections ? "清单、连接和密码" : "清单", "正在删除。")
         }
     }

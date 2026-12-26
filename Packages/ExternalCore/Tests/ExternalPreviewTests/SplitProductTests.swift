@@ -6,38 +6,47 @@ import ExternalCore
 @testable import ExternalPreview
 @testable import ProviderConfiguration
 
-@MainActor private final class House {
+/// The product on synthetic parts, in a folder of its own.
+@MainActor final class House {
     let base = ApplicationFixture()
     let root: URL
     let lists: ExternalProfilesModel
     let product: SplitProduct
     let vpn = ConnectionPort()
+    let items: LoginItems
+    private let secrets: SavedItems
+    /// The Mac has a network.
+    var online = true
     /// While true, macOS still has to allow the extension.
     var asks = false
 
-    /// `connects` has the engines, so that connections of our own are offered.
-    init(connects: Bool = false) throws {
+    /// `connects` has the engines, so that connections of our own are offered. `before` is the
+    /// app as it was before a new start, with everything it saved.
+    init(connects: Bool = false, after before: House? = nil, leaving: Duration = .seconds(10)) throws {
+        items = before?.items ?? LoginItems(); secrets = before?.secrets ?? SavedItems()
         // The drafts are only opened below a private folder without links in its path.
-        root = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".vpn-splitter-test-" + UUID().uuidString, isDirectory: true)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        root = before?.root ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".vpn-splitter-test-" + UUID().uuidString, isDirectory: true)
+        if let before { base.defaults = before.base.defaults } else {
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        }
         lists = ExternalProfilesModel(store: ExternalProfileStore(directory: root))
         let split = base.make(), profiles = lists
         let sites = SiteSplit(routes: base.routes, changes: nil, pace: .milliseconds(5), clock: { 0 }, resolve: { _ in [] })
         let pace = SplitSwitch.Pace(retries: [.milliseconds(20)], settle: .milliseconds(1), look: .milliseconds(50),
-                                    approval: .milliseconds(5), approvalLimit: .milliseconds(200))
+                                    approval: .milliseconds(5), approvalLimit: .milliseconds(200), leaving: leaving)
         let power = SplitSwitch(split: split, sites: sites, pace: pace, workspace: { try await profiles.confirmedWorkspace() }, watch: { _ in })
         profiles.onSaved = { [weak power] in power?.listSaved() }
         struct Closed: Error {}
-        let files = connects ? ManagedConfigurationFiles(backend: SavedItems(), own: SavedItems()) : nil, port = vpn
+        let files = connects ? ManagedConfigurationFiles(backend: secrets, own: SavedItems()) : nil, port = vpn
         final class Gate { weak var house: House? }
         let gate = Gate()
         let tunnel = ManagedConnection(enabled: connects, files: files, openPort: { if connects { port } else { throw Closed() } }, otherVPN: { false },
             allowExtension: { asking in
                 while gate.house?.asks == true { asking(); try await Task.sleep(for: .milliseconds(5)) }
-            }, network: { .init(interface: "en0") }, defaults: base.defaults)
+            }, network: { .init(interface: gate.house?.online == false ? nil : "en0") }, defaults: base.defaults)
         product = SplitProduct(split: split, sites: sites, power: power, tunnel: tunnel,
             connections: ConnectionSelection(drafts: ConnectionDrafts(directory: root.appendingPathComponent("drafts")), files: files, defaults: base.defaults),
-            external: profiles)
+            external: profiles, login: LoginStart(items.system, defaults: base.defaults), pace: pace)
         gate.house = self
     }
     /// A saved connection that may carry everything.
@@ -89,13 +98,13 @@ final class SplitProductTests: XCTestCase {
         XCTAssertEqual(house.base.port.starts, 1) // The application went on meanwhile.
 
         var asked = 0, left = false
-        XCTAssertFalse(product.mayQuit(ask: { asked += 1; return false }, go: { left = true }))
+        XCTAssertEqual(product.mayQuit(ask: { asked += 1; return false }, go: { left = true }), .terminateCancel)
         XCTAssertEqual(product.power.state, .on)
-        XCTAssertFalse(product.mayQuit(ask: { asked += 1; return true }, go: { left = true }))
-        XCTAssertFalse(product.mayQuit(ask: { asked += 1; return true }, go: {})) // Still cleaning up.
+        XCTAssertEqual(product.mayQuit(ask: { asked += 1; return true }, go: { left = true }), .terminateCancel)
+        XCTAssertEqual(product.mayQuit(ask: { asked += 1; return true }, go: {}), .terminateCancel) // Still cleaning up.
         try await house.until { left }
         XCTAssertEqual(asked, 2); XCTAssertFalse(house.base.network.marker); XCTAssertNil(house.base.port.owner)
-        XCTAssertTrue(product.mayQuit(ask: { false }, go: {}))
+        XCTAssertEqual(product.mayQuit(ask: { false }, go: {}), .terminateNow)
     }
 
     @MainActor func testAReasonIsShownWithWhatHelpsAndAClosedAppLeavesAtOnce() async throws {
@@ -109,7 +118,7 @@ final class SplitProductTests: XCTestCase {
         XCTAssertEqual(product.notice, .init(text: ApplicationSplitFailure.restricted.message, action: .permissions))
         XCTAssertEqual(product.summary.press, .turnOn)
         product.dismissNotice(); XCTAssertNil(product.notice)
-        XCTAssertTrue(product.mayQuit(ask: { XCTFail(); return false }, go: {}))
+        XCTAssertEqual(product.mayQuit(ask: { XCTFail(); return false }, go: {}), .terminateNow)
     }
 
     @MainActor func testListActionsKeepTheListWhenTheInputIsWrong() async throws {

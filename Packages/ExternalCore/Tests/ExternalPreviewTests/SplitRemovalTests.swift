@@ -17,6 +17,7 @@ import ExternalCore
     private(set) var serviceRemovals = 0
     var serviceError: (any Error)?
     let connection: ProfileDraft
+    let items = LoginItems()
 
     init() async throws {
         root = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".vpn-splitter-test-" + UUID().uuidString, isDirectory: true)
@@ -37,7 +38,8 @@ import ExternalCore
         let tunnel = ManagedConnection(enabled: true, files: files, openPort: { port }, otherVPN: { false }, allowExtension: { _ in }, defaults: base.defaults)
         let connections = ConnectionSelection(drafts: ConnectionDrafts(directory: folders[1]), files: files, defaults: base.defaults)
         product = SplitProduct(split: split, sites: sites, power: power, tunnel: tunnel, connections: connections, external: lists,
-                               data: .init(folders: folders + [root.appendingPathComponent(SplitData.prefix + "Never")], defaults: base.defaults, domain: base.suite))
+                               data: .init(folders: folders + [root.appendingPathComponent(SplitData.prefix + "Never")], defaults: base.defaults, domain: base.suite),
+                               login: LoginStart(items.system, defaults: base.defaults))
         let config = """
         [Interface]
         PrivateKey = \(Data(repeating: 1, count: 32).base64EncodedString())
@@ -80,6 +82,7 @@ final class SplitRemovalTests: XCTestCase {
     func testARunningSplitIsEndedFirstAndTheListStays() async throws {
         let mac = try await Installed(); defer { mac.cleanup() }
         let product = mac.product
+        product.login.set(true); XCTAssertEqual(mac.items.status, .enabled)
         product.press()
         try await mac.until { product.power.state == .on && product.sites.phase == .running }
         XCTAssertTrue(mac.base.network.marker)
@@ -88,6 +91,7 @@ final class SplitRemovalTests: XCTestCase {
         XCTAssertEqual(product.removal.states, [.session: .done, .configurations: .done, .networkExtension: .done, .service: .done, .data: .kept])
         XCTAssertFalse(mac.base.network.marker); XCTAssertNil(mac.base.port.owner); XCTAssertFalse(mac.base.port.configured)
         XCTAssertEqual(mac.port.removals, 1); XCTAssertEqual(mac.serviceRemovals, 1)
+        XCTAssertEqual(mac.items.status, .notRegistered); XCTAssertFalse(product.login.isOn) // Nothing opens it after the next login.
         XCTAssertEqual(product.split.extensionStatus, .missing)
         XCTAssertEqual(mac.saved, [true, true]); XCTAssertEqual(mac.secrets.items.count, 1)
         // The window cannot bring anything back; leaving works.
@@ -95,7 +99,7 @@ final class SplitRemovalTests: XCTestCase {
         XCTAssertFalse(product.editable || product.switchable)
         product.press(); XCTAssertFalse(product.active)
         product.removal.start(erasing: true); XCTAssertEqual(product.removal.phase, .finished)
-        XCTAssertTrue(product.mayQuit(ask: { XCTFail(); return false }, go: {}))
+        XCTAssertEqual(product.mayQuit(ask: { XCTFail(); return false }, go: {}), .terminateNow)
     }
 
     func testAConnectionIsEndedAndEverythingSavedCanGo() async throws {
@@ -176,10 +180,18 @@ final class SplitRemovalTests: XCTestCase {
     func testAServiceThatStaysIsReportedAndAnotherAppIsNamed() async throws {
         let mac = try await Installed(); defer { mac.cleanup() }
         mac.serviceError = RouteServiceErrorForTests.value
+        mac.items.status = .enabled
         try await mac.remove(erasing: false)
+        XCTAssertEqual(mac.items.status, .notRegistered) // One that stays does not keep the other.
         guard case .failed(let reason) = mac.product.removal.states[.service] else { return XCTFail() }
         XCTAssertTrue(reason.contains("登录项与扩展")); XCTAssertTrue(mac.product.removal.keepsData)
         XCTAssertTrue(SplitRemoval.message(.configurations, ManagedTransferError.busy).contains("另一个 VPN Splitter"))
+        mac.serviceError = nil; mac.items.status = .enabled; mac.items.error = RouteServiceErrorForTests.value
+        try await mac.remove(erasing: false)
+        XCTAssertEqual(mac.product.removal.phase, .stopped); XCTAssertEqual(mac.serviceRemovals, 1)
+        mac.items.error = nil
+        try await mac.remove(erasing: false)
+        XCTAssertEqual(mac.product.removal.phase, .finished); XCTAssertEqual(mac.items.status, .notRegistered)
         for step in SplitRemoval.Step.allCases { XCTAssertFalse(SplitRemoval.message(step, RouteServiceErrorForTests.value).isEmpty) }
     }
 

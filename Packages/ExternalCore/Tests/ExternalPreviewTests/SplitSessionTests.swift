@@ -24,6 +24,8 @@ import PolicyCore
     var foreign: Set<ExternalRoute> = []
     /// The original VPN is connected.
     var vpn = true
+    /// Nothing can be read yet, as right after a login.
+    var absent = false
     private(set) var messages: [String] = []
     private(set) var hosts: Set<UInt32> = []
     private(set) var sites: [IPv4CIDR] = []
@@ -57,7 +59,7 @@ import PolicyCore
     }
 
     var environment: RouteEnvironment {
-        .init(capture: { [unowned self] in captures += 1; return try observation() }, now: { 7.1 },
+        .init(capture: { [unowned self] in captures += 1; if absent { throw ApplicationSplitFailure.network }; return try observation() }, now: { 7.1 },
               connect: { [unowned self] _ in FakeRoutePort(self) },
               prepare: { [unowned self] in messages.append("prepare") },
               audit: { [unowned self] in
