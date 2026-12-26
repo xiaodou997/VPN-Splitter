@@ -6,7 +6,7 @@
 
 再加 `--openvpn` 编入 OpenVPN。首次先运行 `/bin/bash dev.sh openvpn-engine-build --fetch`，下载固定版本并核对哈希，之后使用本机缓存。见 [OV-INT-01](evidence/ov-int-01-openvpn-product.md)。
 
-以下是开发和历史子系统说明。external-run 仍只提供预览和本机编辑，网站与 IPv4 地址直连的独立实现见[原路由 Helper](external-helper.md)。不并行运行两个版本。
+`external-run` 打开和正式版相同的窗口，用来看界面和改清单。它没有系统权限，不能开启，数据存在自己的目录里（名称带 `Preview`），不会读取或搬走正式版的清单。
 
 ## 更新和运行
 
@@ -18,14 +18,18 @@ git pull --ff-only
 /bin/bash dev.sh external-run
 ```
 
-`external-test` 是合成/离线回归，不运行本机网络采集。`external-run` 编译并打开 ExternalPreview.app，只用本机 ad-hoc 标识，不需要 Apple Development 证书、VPN 扩展授权或 Go。仍需现有 macOS 26+、Apple Silicon、Xcode/Swift 与 Python 开发环境；不会安装工具或下载依赖。只编译不打开时使用 `dev.sh external-build`。
+`external-test` 是合成/离线回归，不运行本机网络采集。`external-run` 编译并打开开发预览，只用本机 ad-hoc 标识，不需要 Apple Development 证书、VPN 扩展授权或 Go。仍需现有 macOS 26+、Apple Silicon、Xcode/Swift 与 Python 开发环境；不会安装工具或下载依赖。只编译不打开时使用 `dev.sh external-build`。
 
 构建目录为 `.local/external/build.*`，失败查看该次 build.log 的首个错误；不要清空缓存、锁或原配置。代码不改 WireGuard，已有 WG 构建证据不会因此失效。不需要执行 `provider-build --sign`。
 
-## 页面操作
+## 看界面
 
-开发预览可在“网站与 IP”中添加目标或批量导入。点击左侧网络卡片检查当前 VPN，更多菜单中的“诊断与监测”可查看当前路由形态、只读 IPv4 预览和手动连续监测。自动检测在开发预览默认关闭，可在设置中切换。快照最多保留 30 秒，不能用作写入授权。
+不打开应用也能看每个画面。下面的命令用合成数据把窗口、菜单栏面板、导入、设置和卸载画成图片，浅色和深色各一张。加 `VPNSPLITTER_SCREENS_ONLY=03` 只画名称以 `03` 开头的。
 
-本机方案含域名时，开发预览只显示其中的字面 IPv4 项。签名控制版在本次开启前由辅助服务重新采集并解析域名，核对其实际 IPv4 目标。多出口、多个隧道、未知形态或目标冲突继续拒绝。恢复页只按原审计流程处理当前工具记录，不恢复全局路由表。
+```bash
+VPNSPLITTER_SCREENS=/tmp/screens swift test --package-path Packages/ExternalCore --filter ScreenTests
+```
 
-[只读识别 ADR](adr/ADR-EX-INT-01-external-first.md) · [开发版窗口 ADR](adr/ADR-EX-UI-01-consumer-window.md) · [正式版窗口 ADR](adr/ADR-EX-UI-02-one-list-one-switch.md) · [路线图](roadmap.md)
+旧的侧边栏界面、Route Helper、诊断与监测页面已经移除，见 [ADR-EX-UI-05](adr/ADR-EX-UI-05-three-questions-one-page.md)。需要核对路由时，在首页使用“查网站走哪条路”。
+
+[窗口 ADR](adr/ADR-EX-UI-05-three-questions-one-page.md) · [自动恢复 ADR](adr/ADR-EX-UI-02-one-list-one-switch.md) · [只读识别 ADR](adr/ADR-EX-INT-01-external-first.md) · [路线图](roadmap.md)

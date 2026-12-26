@@ -2,6 +2,10 @@
 
 ## 当前交付与下一步
 
+2026-12-26 · S4-04/S5-04 [EX-UI-05 界面 3.0](evidence/ex-ui-05-three-questions-one-page.md)，决策见 [ADR-EX-UI-05](adr/ADR-EX-UI-05-three-questions-one-page.md)。窗口从上到下只有三件事：用哪个 VPN、怎么走、选中什么。三种 VPN 是并排的标签，关闭、全局 VPN、局部 VPN 是一个三段开关，应用、网站和 IP 是三类。清单合并成两份，三种 VPN 共用，旧清单第一次打开时自动搬过来。旧的开发版界面、Route Helper 和统一隧道候选已删除。离线测试和 unsigned 编译通过，没有打包安装，真机未执行。
+
+下一步候选，都需要新的决定和真机验证：`*.example.com` 通配符；用配置文件连接的全局排除单个应用；局部时应用和网站、IP 一起选；路由会话里旧的域名刷新入口已没有界面使用，单独清理。
+
 2026-12-26 · S4-04/S5-04 [EX-UI-04 登录时自动打开并恢复](evidence/ex-ui-04-open-at-login.md)，决策见 [ADR-EX-UI-04](adr/ADR-EX-UI-04-open-at-login.md)。设置里新增一个默认关闭的开关。打开后，重启或重新登录时应用自动打开，并继续之前开着的分流或 VPN。注销、重启和关机不再被本应用的询问或清理挡住。离线测试和苹果 SDK 编译通过，没有打包安装，真机未执行，测试项已加进[网站与 IP 测试单](mac-test-sites.md)和 [VPN 配置文件测试单](mac-test-vpn-file.md)。
 
 2026-12-26 · S4-04 P3 [EX-UI-03 “哪些流量走 VPN”一直看得到，开着时也能换](evidence/ex-ui-03-which-traffic-uses-the-vpn.md)，决策见 [ADR-EX-UI-03](adr/ADR-EX-UI-03-which-traffic-uses-the-vpn.md)。选“只有选中的走 VPN”时，没有配置文件就带用户去添加。分流开着时也能选，询问后先关闭再更换。离线测试通过，20261226.1050 已安装，两行在真机上一直可以操作。更换流程的真机测试未执行，测试项 A1～A3 已加进 [VPN 配置文件测试单](mac-test-vpn-file.md)。

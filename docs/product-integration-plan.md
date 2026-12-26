@@ -34,7 +34,7 @@
 
 | 入口 | 已有实现 | 整合处理 |
 | --- | --- | --- |
-| `external-helper-build` 控制版、`external-run` 只读预览 | [主窗口和菜单](../Packages/ExternalCore/Sources/ExternalPreview/ExternalPreviewApp.swift)、[规则编辑](../Packages/ExternalCore/Sources/ExternalPreview/ExternalProfilesPanel.swift)、[连接草稿](../Packages/ExternalCore/Sources/ExternalPreview/ExternalConnections.swift) | 以这套 UI 为基准。提取共用视图，拆开当前[主按钮与 Helper 的直接绑定](../Packages/ExternalCore/Sources/ExternalPreview/ExternalNavigationView.swift)。保留预览的只读边界 |
+| `external-helper-build` 控制版、`external-run` 只读预览 | 主窗口和菜单（已移除）、规则编辑（已移除）、连接草稿（已移除） | 以这套 UI 为基准。提取共用视图，拆开当前主按钮与 Helper 的直接绑定（已移除）。保留预览的只读边界 |
 | `provider-build --sign` WireGuard 联调版、S1 基础工程 | [独立标签页](../apps/macos/App/ManagedConfigurationView.swift)、[正式保存与连接](../Packages/ProviderConfiguration/Sources/ProviderConfiguration/ManagedNativeApp.swift)、[运行工程生成器](../tools/provider/runtime_project.py) | 复用正式配置、凭据、连接、Packet Tunnel 和停止流程。旧标签页及扩展加载测试保留为内部工具 |
 | `external-flow-build` Flow Probe | [来源应用匹配和转发](../Packages/ExternalFlow/Sources/)、[单应用对照](evidence/ex-flow-04a-wg-int-11.md) | 负责验证来源身份、出口和停止恢复。常规试用不依赖用户另开探针 |
 | `run` LocalDev | [独立模拟工程](../apps/macos/LocalDev/)、[AppCore](../Packages/AppCore/Sources/AppCore/) | 复用结构解析、编辑校验和合成测试。模拟状态、演示连接和旧凭据留在原工作区 |
@@ -60,7 +60,7 @@
 
 P2.1、P2.2 已提交候选实现。单一主窗口、互斥检查、配置绑定、握手信号和恢复摘要已完成构建与离线回归。下列勾选项保留到系统批准、运行时身份与流量验证完成，详见[本批证据](evidence/s4-04-unified-runtime.md)。
 
-- [ ] **P2.1**　在 P0.2 的候选包内接入单一会话控制。保留 External 的只读检测、授权、预检、二次确认、心跳、停止与恢复。核对[自动检测中的固定应用标识](../Packages/ExternalCore/Sources/ExternalPreview/ExternalDetection.swift)。先以合成输入验证状态，再按 ADR-020 验证真实身份和旧版拒绝，确定产品身份后才开放写入。
+- [ ] **P2.1**　在 P0.2 的候选包内接入单一会话控制。保留 External 的只读检测、授权、预检、二次确认、心跳、停止与恢复。核对自动检测中的固定应用标识（已移除）。先以合成输入验证状态，再按 ADR-020 验证真实身份和旧版拒绝，确定产品身份后才开放写入。
 - [ ] **P2.2**　从同一窗口调用 `ManagedAppWorkflow`。依次核对已保存版本、重新选择所需原始配置、检查目标、明确授权保存、交付检查、确认连接。复用[正式材料校验](../Packages/ProviderConfiguration/Sources/ProviderConfiguration/ManagedWireGuardInput.swift)和[运行会话](adr/ADR-WG-INT-10-provider-runtime.md)。补齐重开后的真实状态读取、握手证据与停止后的独立路由和 DNS 核查。
 - [ ] **P2.3**　同一签名包分两轮验证。先测第三方 VPN 的 IPv4 和域名例外、VPN 对照与撤销。再由用户在原客户端断开第三方 VPN，确认环境允许后测 WireGuard。每轮保留独立恢复办法。
 
@@ -92,7 +92,7 @@ P2.1、P2.2 已提交候选实现。单一主窗口、互斥检查、配置绑�
 
 | 数据 | 升级处理 | 失败时 |
 | --- | --- | --- |
-| [ExternalProfiles](../Packages/ExternalCore/Sources/ExternalCore/ExternalProfileStore.swift) | 沿用原目录、版本检查和锁。保留方案 ID、顺序、应用签名标识与停用状态 | 损坏、未来版本、并发变更均阻止覆盖，保留原文件和未保存输入 |
+| ExternalProfiles（已移除） | 沿用原目录、版本检查和锁。保留方案 ID、顺序、应用签名标识与停用状态 | 损坏、未来版本、并发变更均阻止覆盖，保留原文件和未保存输入 |
 | ConnectionDrafts | 原草稿只含无密钥的结构。新增 WireGuard 目标和停用的应用草稿单独版本化，关联草稿 ID。显式保存前不发布给系统 | 原文件缺失时仍能查看结构。关联失效不得把目标绑定到同名新配置 |
 | Managed 正式配置 | 首轮允许多份草稿、一个正式选中版本。核对身份和系统选择后，按原私有 Keychain 事务处理。显示编辑稿与已发布版本差异 | 旧凭据不可访问时明确提示重新导入。保存结果未知时阻断连接并重新核对，不删旧记录 |
 | LocalDev、Flow 实验文件 | 保持独立，禁止自动扫描迁移凭据、实验规则或连接状态 | 原文件、锁和恢复记录保留，不清空或降级 |

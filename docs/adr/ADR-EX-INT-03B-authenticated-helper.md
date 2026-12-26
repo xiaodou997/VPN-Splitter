@@ -1,5 +1,7 @@
 # ADR-EX-INT-03B：External 认证 Helper 与有限会话
 
+> 2026-12-26：这套 Helper、它的构建入口和界面已随 [界面 3.0](ADR-EX-UI-05-three-questions-one-page.md) 移除，本页只作为当时的记录。现在的后台服务是 VPNRouteService。
+
 日期：2026-09-29。状态：实现候选；不是系统授权、真实分流或恢复验收。关联 S4-02/03/04、EX-03/05/07/08、SEC-02/03。延续 External 优先与 03A 规则存储，不扩大 v0.1 范围。
 
 ## 决策

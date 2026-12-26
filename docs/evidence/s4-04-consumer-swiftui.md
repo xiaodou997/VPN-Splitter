@@ -7,7 +7,7 @@
 | 范围 | 结果 |
 | --- | --- |
 | 设计目标 | 用户已确认[交互设计稿](../design/consumer/README.md)。从一个窗口完成连接选择、规则编辑、核对和停止 |
-| 原生代码 | [共享 SwiftUI 入口](../../Packages/ExternalCore/Sources/ExternalPreview/ExternalPreviewApp.swift)及两个打包入口。没有嵌入网页或场景切换器。沿用同一数据格式、签名身份和授权边界 |
+| 原生代码 | 共享 SwiftUI 入口（已移除）及两个打包入口。没有嵌入网页或场景切换器。沿用同一数据格式、签名身份和授权边界 |
 | 试用构建 | `VPN-Splitter-ExternalControl.app` 构建号 **6**，arm64 Release，Developer ID Application。应用和内嵌辅助服务的严格验签、身份、时间戳、Hardened Runtime 与文件哈希均通过 |
 | 内部集成构建 | `VPN-Splitter.app` 构建号 7，arm64 Release，Apple Development。主程序、系统扩展、辅助服务验签通过。仅供 P2.3 集成验证 |
 | 安装与真机 | **NOT RUN**。没有安装、替换、启动以上两个签名包，没有申请系统权限、管理真实 VPN 凭据、连接隧道或更改网络。P2.3、按应用分流、真实出口、恢复及普通用户测试均未验收 |
@@ -26,7 +26,7 @@
 ## 验证方法与限制
 
 - 使用隔离目录、独立偏好域和合成配置在 AppKit 离屏宿主加载实际 SwiftUI 视图。检查首次引导、浅深色、980 × 660 和 832 × 570、连接切换、WireGuard 空方案及范围、应用页、帮助、诊断、恢复、权限说明、五个设置分区与内部连接起始页。宿主未嵌入辅助服务，因此已有 VPN 主按钮显示「预览规则」。这项检查没有触发系统授权或流量。
-- Swift Debug、Release 均以 warnings-as-errors 通过，各 **364** 项。ExternalCore 102、ExternalPreview 8、ProviderConfiguration 138、ExternalControl 39、ExternalExecution 77。[新增 5 项](../../Packages/ExternalCore/Tests/ExternalPreviewTests/ConsumerExperienceTests.swift)覆盖多选与重绑、容量与重复拒绝、待恢复优先级、配置和地址范围、外观与引导偏好。
+- Swift Debug、Release 均以 warnings-as-errors 通过，各 **364** 项。ExternalCore 102、ExternalPreview 8、ProviderConfiguration 138、ExternalControl 39、ExternalExecution 77。新增 5 项（已移除）覆盖多选与重绑、容量与重复拒绝、待恢复优先级、配置和地址范围、外观与引导偏好。
 - Python 离线合同 342 项，339 通过，3 项仅适用于 Linux 的负向检查跳过。窗口测试不等同于真实 Finder 启动、窗口关闭与重开、菜单栏、辅助功能、实际应用扫描及交互验收。
 - 内部构建清单核对 158 份 Swift 文件和两个内嵌程序的哈希。控制版和内部版共 5 个正向签名身份检查及 11 个负向检查符合预期。反例包括错误团队、旧版与当前控制版冒用内部身份、旧联调宿主及其扩展、试用与仅审查标记混用。只涉及磁盘签名，不证明运行态通信已通过。
 - Xcode 联合编译仍报告上游 WireGuardAdapter 捕获方式、ManagedUnderlayMonitor 多余 try、旧式头文件映射、AppIntents 元数据及已签名程序跳过 strip 的既有警告。尚未公证、发布或开展普通用户计时。

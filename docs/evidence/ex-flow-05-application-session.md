@@ -6,7 +6,7 @@
 
 ## 代码范围
 
-- [共享窗口](../../Packages/ExternalCore/Sources/ExternalPreview/ExternalNavigationView.swift)在具备扩展的内部签名目标中提供应用开关。已有 VPN → 应用 → 选择应用 → 勾选要直连的应用 → 核对应用。权限和开启分别确认。停用的应用不参与，只要混入已启用的地址或关键字就拒绝整套方案。建议使用独立方案，避免影响已保存的地址选择。WireGuard 草稿规则始终保持独立和停用。
+- 共享窗口（已移除）在具备扩展的内部签名目标中提供应用开关。已有 VPN → 应用 → 选择应用 → 勾选要直连的应用 → 核对应用。权限和开启分别确认。停用的应用不参与，只要混入已启用的地址或关键字就拒绝整套方案。建议使用独立方案，避免影响已保存的地址选择。WireGuard 草稿规则始终保持独立和停用。
 - [会话控制](../../Packages/ExternalCore/Sources/ExternalPreview/ApplicationSplit.swift)核对规则修订、本机应用身份和 VPN 路径。[系统接口](../../integrations/external-flow/NativeApplicationProxy.swift)只打包在专用目标中。该目标沿用现有 Flow 宿主的签名和扩展标识，不含 Helper 或 Packet Tunnel。已有代理配置、运行中的另一客户端、路由恢复记录存在或不可读均阻止开启。权限不足无法判定时也拒绝，不擅自清理。新会话不再使用探针规则桥。
 - [有界协议](../../Packages/ExternalFlowWire/Sources/ExternalFlowWire/ApplicationFlow.swift)把应用标识和本次代码指纹留在内存通道。扩展只接受本会话首份清单，后续消息只能按序续期。主程序每轮复查方案和网络，间隔约两秒。扩展首次等待上限 15 秒，续期有效期 10 秒。关闭窗口保留会话。关闭分流、退出请求、睡眠和检查失败会触发停止。配置移除前重新核对代次，移除后复读。清理失败保留恢复标记，重开后由用户显式核查。不会卸载整个系统扩展。
 - [转发实现](../../Packages/ExternalFlow/Sources/ExternalFlowProvider/ExternalFlowRelayEngine.swift)只为本次确认且与来源代码身份一致的应用转发新 IPv4 TCP/UDP 连接。核对来源签名标识和构建标识，必要时尝试用系统审计令牌核对代码身份。无法确认、单独签名的子进程、未选中应用沿用系统路径。覆盖首字节 1～126、128～223 的 IPv4 地址，排除目的端口 53。保留现有 DNS 规则。选中的连接通过已核对的物理接口转发，受厂商强制保护限制。未增加按目标写路由的替代方式。

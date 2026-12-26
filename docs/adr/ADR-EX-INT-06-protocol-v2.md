@@ -1,5 +1,7 @@
 # ADR-EX-INT-06：External Helper 控制协议 v2（schema=2 + .v2 服务名）
 
+> 2026-12-26：这套 Helper、它的构建入口和界面已随 [界面 3.0](ADR-EX-UI-05-three-questions-one-page.md) 移除，本页只作为当时的记录。现在的后台服务是 VPNRouteService。
+
 日期：2026-10-14。状态：Accepted。关联 EX-INT-03B/03D、ADR-EX-INT-05；证据见 docs/evidence/ex-int-03b-helper-native-diagnostic.md。
 
 ## 背景

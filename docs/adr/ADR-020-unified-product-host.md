@@ -1,5 +1,7 @@
 # ADR-020 统一试用版的主程序、身份和会话边界
 
+> 2026-12-26：这套 Helper、它的构建入口和界面已随 [界面 3.0](ADR-EX-UI-05-three-questions-one-page.md) 移除，本页只作为当时的记录。现在的后台服务是 VPNRouteService。
+
 2026-12-21 · **Proposed，待验证** · S4-04、P-02/05/06、SEC-01～03、REL-01/02、T-E10、T-U01/02/04/07
 
 配套[产品统一与整合实施计划](../product-integration-plan.md)。沿用[单主程序架构](../architecture.md)、[新版窗口](ADR-EX-UI-01-consumer-window.md)和[External 优先顺序](ADR-EX-INT-01-external-first.md)。现有签名、协议、授权和数据格式继续有效。采纳本提案前须补齐下列验证结果。
@@ -10,9 +12,9 @@
 
 ## 为什么要先验证身份
 
-当前 [Helper 的身份检查](../../Packages/ExternalControl/Sources/ExternalControl/ExternalControlIdentity.swift)只接受签名匹配的 ExternalControl。WireGuard 的 [XPC](../../Packages/ProviderConfiguration/Sources/ProviderConfiguration/ManagedAuthenticatedXPC.swift)、[主程序私有钥匙串](../../Packages/ProviderConfiguration/Sources/ProviderConfiguration/ManagedAppKeychain.swift)和 [Packet Tunnel 标识](../../apps/macos/Config/Base.xcconfig)依赖另一组身份。改显示名或复制内嵌程序无法满足这些约束。
+当前 Helper 的身份检查（已移除）只接受签名匹配的 ExternalControl。WireGuard 的 [XPC](../../Packages/ProviderConfiguration/Sources/ProviderConfiguration/ManagedAuthenticatedXPC.swift)、[主程序私有钥匙串](../../Packages/ProviderConfiguration/Sources/ProviderConfiguration/ManagedAppKeychain.swift)和 [Packet Tunnel 标识](../../apps/macos/Config/Base.xcconfig)依赖另一组身份。改显示名或复制内嵌程序无法满足这些约束。
 
-2026-12-21 对本机 12 月 18 日的两份既有 Release 做了只读检查。控制版与 Helper 为 Developer ID Application，WireGuard 联调版与扩展为 Apple Development。四个组件分别通过 `codesign --verify --strict`。两个主程序与 Helper 的 Team 相同。用 [helper-build.py](../../tools/external/helper-build.py) 的 `requirement(APP_ID, team)` 生成调用方要求，再以 `codesign --verify --strict -R` 分别核对，控制版满足，WireGuard 联调版不满足。此项只验证磁盘签名，未注册服务、建立 XPC、打开钥匙串或激活扩展。
+2026-12-21 对本机 12 月 18 日的两份既有 Release 做了只读检查。控制版与 Helper 为 Developer ID Application，WireGuard 联调版与扩展为 Apple Development。四个组件分别通过 `codesign --verify --strict`。两个主程序与 Helper 的 Team 相同。用 helper-build.py（已移除） 的 `requirement(APP_ID, team)` 生成调用方要求，再以 `codesign --verify --strict -R` 分别核对，控制版满足，WireGuard 联调版不满足。此项只验证磁盘签名，未注册服务、建立 XPC、打开钥匙串或激活扩展。
 
 ## 方案与取舍
 

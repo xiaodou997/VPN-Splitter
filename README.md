@@ -4,10 +4,13 @@
 
 **日常只使用「应用程序」中的 VPN Splitter。** 单个签名 DMG 包含主程序、网络扩展和后台路由服务。更新沿用同一程序和本机规则。首次允许 macOS 的网络扩展与后台服务后，开启和关闭都在应用内完成。
 
-1. 在原来的 VPN 应用里保持连接，或者把 .ovpn / .conf 文件拖进 VPN Splitter，由它来连接（需要编入这项功能的版本，尚未真机验证，见 [OpenVPN](docs/evidence/ov-int-01-openvpn-product.md)、[WireGuard](docs/evidence/wg-int-12-wireguard-product.md)）。用原来的应用时，在 VPN Splitter 里添加不走 VPN 的应用、网站或 IP，都在同一份清单里。由 VPN Splitter 连接时，可以选择只让选中的应用走 VPN、只让选中的网站和 IP 走 VPN，或者除选中的以外都走 VPN。
-2. 打开上方的开关。首次按系统提示允许，允许后自动继续。网站和 IP 对所有应用生效，只处理填写的域名本身，同一 IP 上的其他网站也会一起受影响。
-3. 开着时遇到睡眠、换网络或原 VPN 重连，会自动重新核对并继续，不用再点。也可以直接改清单。想在重启电脑后也自动继续，在「设置 → 通用 → 启动」打开“登录时自动打开并恢复”（默认关闭，尚未真机验证，见 [ADR-EX-UI-04](docs/adr/ADR-EX-UI-04-open-at-login.md)）。
-4. 需要 VPN 才能打开的网站可能无法直接连接。遇到问题先关掉开关，再看「打不开怎么办？」。想知道某个网站现在走 VPN 还是直接连接，点首页下方的「查网站走哪条路」。系统权限在「设置 → 权限」，组件、诊断和检查残留在「设置 → 高级」。
+1. **用哪个 VPN**，在最上面选一个：`VPN 应用`（你原来的 VPN 应用，在它里面保持连接）、`OpenVPN` 或 `WireGuard`（把 .ovpn / .conf 文件拖进来，由 VPN Splitter 连接；尚未真机验证，见 [OpenVPN](docs/evidence/ov-int-01-openvpn-product.md)、[WireGuard](docs/evidence/wg-int-12-wireguard-product.md)）。同一时间只用一个。
+2. **怎么走**，用三段开关：`关闭`；`全局 VPN`，除选中的以外都走 VPN；`局部 VPN`，只有选中的走 VPN。用 `VPN 应用`时没有局部，因为原来的应用已经接管全部流量。首次按系统提示允许，允许后自动继续。
+3. **选中什么**，在下面添加应用、网站或 IP。全局和局部各有一份清单，三种 VPN 共用。网站和 IP 对所有应用生效；网站只处理填写的域名本身，还不支持 `*`；IP 可以填单个地址或网段，用 `VPN 应用`时每条最大 `/24`。同一 IP 上的其他网站也会一起受影响。
+4. 开着时遇到睡眠、换网络或原 VPN 重连，会自动重新核对并继续，不用再点。也可以直接改清单；用配置文件连接时，改完点「重新连接」生效。想在重启电脑后也自动继续，在「设置 → 通用 → 启动」打开“登录时自动打开并恢复”（默认关闭，尚未真机验证，见 [ADR-EX-UI-04](docs/adr/ADR-EX-UI-04-open-at-login.md)）。
+5. 需要 VPN 才能打开的网站可能无法直接连接。遇到问题先拨到「关闭」，再看右上角的帮助。想知道某个网站现在走 VPN 还是直接连接，点首页下方的「查网站走哪条路」。系统权限在「设置 → 权限」，组件、诊断和检查残留在「设置 → 高级」。
+
+用 OpenVPN 或 WireGuard 时还有两个限制，界面上会直接说明：全局时不能单独排除某个应用；局部时，应用和网站、IP 不能一起选。
 
 **卸载：** 先在「设置 → 高级 → 卸载」里点「卸载…」，再把「应用程序」里的 VPN Splitter 拖到废纸篓。只拖到废纸篓，可能会留下 VPN 配置、后台服务和登录项。清单和连接默认保留，重新安装后可以接着用；不需要时打开“同时删除清单、连接和密码”。macOS 会要求输入密码，有时要重启后才移除完。原来的 VPN 应用不受影响。这项功能尚未真机验证，见 [ADR-DIST-UNINST-01](docs/adr/ADR-DIST-UNINST-01-uninstall.md)。
 
@@ -76,7 +79,7 @@ swift test --package-path Packages/PolicyCore -c release -Xswiftc -warnings-as-e
 | OpenVPN .ovpn | VPN-Splitter | 证书或账号密码登录、服务器配置审核和本地分流；不支持一次性验证码 |
 | 现有官方/定制客户端 | 原客户端 | 经验证的全局 VPN + DIRECT 例外 |
 
-用配置文件连接时，IPv6 跟随同一份清单（[ADR-MG-IP6-01](docs/adr/ADR-MG-IP6-01-ipv6-in-a-connection.md)，待真机验证）；保持已有 VPN 时只处理 IPv4。连上后首页显示服务器、时长和流量（[ADR-MG-INFO-01](docs/adr/ADR-MG-INFO-01-connection-info.md)，待真机验证）。不提供按 App/进程、多 VPN 叠加、完整 IPv6、REJECT 执行或系统级 Kill Switch。域名能力是受限 DNS-derived，不保证共享 IP 严格隔离；External Route Helper 对 DOMAIN-SUFFIX 仅解析规则写明的域名本身。External 不承诺 Include，默认不改第三方 DNS。不支持的策略拒绝启用。
+用配置文件连接时，IPv6 跟随同一份清单（[ADR-MG-IP6-01](docs/adr/ADR-MG-IP6-01-ipv6-in-a-connection.md)，待真机验证）；保持已有 VPN 时只处理 IPv4。连上后首页显示服务器、时长和流量（[ADR-MG-INFO-01](docs/adr/ADR-MG-INFO-01-connection-info.md)，待真机验证）。不提供多 VPN 叠加、完整 IPv6、REJECT 执行或系统级 Kill Switch。域名能力是受限 DNS-derived，不保证共享 IP 严格隔离。原来的 VPN 应用不能局部使用，默认不改第三方 DNS。不支持的策略拒绝启用。
 
 ## 设计、实现与证据
 

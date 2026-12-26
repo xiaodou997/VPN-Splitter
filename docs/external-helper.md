@@ -1,5 +1,7 @@
 # External 控制 App / Helper 开发入口
 
+> 2026-12-26：这套 Helper、它的构建入口和界面已随 [界面 3.0](adr/ADR-EX-UI-05-three-questions-one-page.md) 移除，本页只作为当时的记录。现在的后台服务是 VPNRouteService。
+
 EX-INT-03B/03D 已有从已保存方案、原生身份验证到受限会话/原路由事务及恢复核查的调用代码；不是已通过系统验收的日常版。旧 `external-run` 仍能使用规则管理，其 ad-hoc 身份不能注册或调用特权 Helper。本页不要求重做旧网络实验、不恢复 WG 签名。
 
 ## 已有持续试用签名版

@@ -1,5 +1,7 @@
 # External MVP 关闭 + WG 真机闭环运行手册
 
+> 2026-12-26：这套 Helper、它的构建入口和界面已随 [界面 3.0](adr/ADR-EX-UI-05-three-questions-one-page.md) 移除，本页只作为当时的记录。现在的后台服务是 VPNRouteService。
+
 日期：2026-10-18。性质：现场操作手册；每次实验后把结论与证据路径补进 docs/evidence/ 并更新 roadmap。本文不含任何秘密；真实凭据留本机。
 
 标记说明：🔐=需管理员密码；👤=只能用户亲手做（睡眠/切网/churn/系统批准）；🤖=可脚本/代理代劳。
