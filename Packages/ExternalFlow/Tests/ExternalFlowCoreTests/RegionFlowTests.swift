@@ -1,0 +1,149 @@
+// SPDX-License-Identifier: MIT
+#if os(macOS)
+import ExternalFlowCore
+@testable import ExternalFlowProvider
+import ExternalFlowWire
+import Foundation
+import Network
+import PolicyCore
+import XCTest
+
+/// Countries and regions in the proxy (ADR-RULE-GEO-01). In the small table 1.x is CN, 2.x is JP
+/// and everything else belongs to US; IPv6 2400::/8 is CN.
+final class RegionFlowTests: XCTestCase {
+    private let id = UUID()
+    private func table() throws -> RegionTable {
+        func le<T: FixedWidthInteger>(_ value: T) -> Data { withUnsafeBytes(of: value.littleEndian) { Data($0) } }
+        var data = Data("VSREGN01".utf8)
+        for number in [UInt32(202_612), 3, 4, 3] { data += le(number) }
+        data += Data("CNJPUS".utf8)
+        for start in [UInt64(0), 0x2400_0000_0000_0000, 0x2500_0000_0000_0000] { data += le(start) }
+        for start in [UInt32(0), 0x0100_0000, 0x0200_0000, 0x0300_0000] { data += le(start) }
+        return try RegionTable(data + Data([2, 0, 2, 2, 0, 1, 2]))
+    }
+    private var app: ApplicationFlowPlan.Identity { .init(identifier: "example.Browser", code: Data(repeating: 2, count: 20)) }
+    private func to(_ host: String, _ port: NWEndpoint.Port = 443) -> NWEndpoint { .hostPort(host: .init(host), port: port) }
+
+    func testAPlanTakesRegionsWithOrWithoutApplications() throws {
+        for apps in [[], [app]] {
+            for plan in [ApplicationFlowPlan(applications: apps, regions: ["CN", "JP"], interfaceIndex: 7, scoped: true, resolvers: [0x0101_0101],
+                                             direct: [.init(address: 0x0102_0300, prefix: 24)]),
+                         .init(applications: apps, regions: ["CN"], tunnel: .around), .init(applications: apps, regions: ["CN"], tunnel: .through)] {
+                var lease = ApplicationFlowLease(session: id, now: .now)
+                try lease.accept(ApplicationFlowRequest.read(JSONEncoder().encode(ApplicationFlowRequest(session: id, sequence: 0, plan: plan))), now: .now)
+                XCTAssertEqual(lease.plan, plan); XCTAssertEqual(plan.slotCount, apps.count + plan.regions.count)
+            }
+        }
+        // The resolvers count for regions also where no routes are needed.
+        XCTAssertNoThrow(try ApplicationFlowPlan(applications: [], regions: ["CN"], interfaceIndex: 7, resolvers: [1]).validated())
+        for plan in [ApplicationFlowPlan(applications: [], interfaceIndex: 7), .init(applications: [], tunnel: .through),
+                     .init(applications: [], regions: ["CN", "CN"], interfaceIndex: 7), .init(applications: [], regions: ["cn"], interfaceIndex: 7),
+                     .init(applications: [], regions: ["CHN"], interfaceIndex: 7), .init(applications: [], regions: ["CN"], interfaceIndex: 0),
+                     .init(applications: [app], interfaceIndex: 7, direct: [.init(address: 1, prefix: 32)]),
+                     .init(applications: [], regions: ["CN"], interfaceIndex: 7, direct: [.init(address: 1, prefix: 0)]),
+                     .init(applications: [], regions: ["CN"], interfaceIndex: 7, direct: .init(repeating: .init(address: 1, prefix: 32), count: 257))] {
+            XCTAssertThrowsError(try plan.validated())
+        }
+        // An extension from before regions takes its plan from another place, and a plan without them is refused here.
+        var top = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(ApplicationFlowRequest(session: id, sequence: 0,
+            plan: .init(applications: [app], interfaceIndex: 7)))) as? [String: Any])
+        var old = try XCTUnwrap(top["plan"] as? [String: Any])
+        old["regions"] = nil; top["plan"] = old
+        XCTAssertThrowsError(try ApplicationFlowRequest.read(JSONSerialization.data(withJSONObject: top)))
+        // What the table does not know is an error, never a region without addresses.
+        XCTAssertThrowsError(try RegionRelay(.init(applications: [], regions: ["DE"], tunnel: .around), table: table))
+        XCTAssertThrowsError(try RegionRelay(.init(applications: [], regions: ["CN"], tunnel: .around), table: { throw ApplicationFlowError.unavailable }))
+        XCTAssertNil(try RegionRelay(.init(applications: [app], tunnel: .around), table: { throw ApplicationFlowError.unavailable })) // Not even read.
+    }
+
+    func testWhatIsLeftAlone() throws {
+        let other = try XCTUnwrap(RegionRelay(.init(applications: [app], regions: ["JP", "CN"], interfaceIndex: 7, resolvers: [0x0101_0101],
+                                                    direct: [.init(address: 0x0102_0300, prefix: 24), .init(address: 0x0203_0405, prefix: 32)]), table: table))
+        // Behind the one part of the application.
+        XCTAssertEqual(other.slot(to("1.2.4.1")), 2); XCTAssertEqual(other.slot(to("2.1.1.1")), 1); XCTAssertNil(other.slot(to("9.9.9.9")))
+        // The system's DNS, the server of the other VPN, any DNS, and what has no address.
+        XCTAssertNil(other.slot(to("1.1.1.1"))); XCTAssertNil(other.slot(to("1.2.3.99"))); XCTAssertNil(other.slot(to("2.3.4.5")))
+        XCTAssertEqual(other.slot(to("2.3.4.6")), 1); XCTAssertNil(other.slot(to("1.2.4.1", 53))); XCTAssertNil(other.slot(to("1.2.4.1", 0)))
+        XCTAssertNil(other.slot(nil)); XCTAssertNil(other.slot(to("example.com")))
+        // IPv6 only next to our own tunnel.
+        XCTAssertNil(other.slot(to("2400::1")))
+        let own = try XCTUnwrap(RegionRelay(.init(applications: [], regions: ["CN"], tunnel: .around), table: table))
+        XCTAssertEqual(own.slot(to("2400:1234::1")), 0); XCTAssertNil(own.slot(to("2500::1")))
+
+        // This app and this process.
+        func token(_ process: pid_t) -> Data { (0..<8).reduce(into: Data()) { data, i in withUnsafeBytes(of: i == 5 ? process : 0) { data += Data($0) } } }
+        XCTAssertTrue(RegionRelay.isOwn("io.github.xiaodou997.VPNSplitter.FlowProbe", token: nil))
+        XCTAssertTrue(RegionRelay.isOwn("", token: token(getpid()))); XCTAssertFalse(RegionRelay.isOwn("", token: token(getpid() + 1)))
+        XCTAssertFalse(RegionRelay.isOwn("example.Browser", token: nil)); XCTAssertFalse(RegionRelay.isOwn("example.Browser", token: Data([1])))
+    }
+
+    /// The other places that one UDP socket sends to go where they would go without us.
+    func testOneSocketWithSeveralPlaces() throws {
+        let paths = try RelayTunnel.Paths(physical: "en0", tunnel: nil, outside: [.init("192.168.1.0/24"), .init("1.9.9.9/32")], listed: [.init("9.9.9.0/24")])
+        func way(_ host: String, _ tunnel: ApplicationFlowPlan.Tunnel?, _ paths: RelayTunnel.Paths?, _ port: NWEndpoint.Port = 443) throws -> RegionRelay.Way {
+            let plan = tunnel.map { ApplicationFlowPlan(applications: [], regions: ["CN"], tunnel: $0) } ?? .init(applications: [], regions: ["CN"], interfaceIndex: 7)
+            return try XCTUnwrap(RegionRelay(plan, table: table)).way(to(host, port), paths)
+        }
+        // Next to another VPN the system knows the rest.
+        XCTAssertEqual(try way("1.2.3.4", nil, nil), .selected); XCTAssertEqual(try way("8.8.8.8", nil, nil), .system)
+        XCTAssertEqual(try way("1.2.3.4", nil, nil, 53), .system)
+        // Out of our tunnel, and everything else into it. The local network and the server never go in.
+        XCTAssertEqual(try way("1.2.3.4", .around, paths), .selected); XCTAssertEqual(try way("8.8.8.8", .around, paths), .tunnel)
+        XCTAssertEqual(try way("192.168.1.5", .around, paths), .physical); XCTAssertEqual(try way("9.9.9.9", .around, paths), .selected)
+        XCTAssertEqual(try way("2400::1", .around, paths), .selected); XCTAssertEqual(try way("2500::1", .around, paths), .tunnel)
+        // Into our tunnel, and everything else out of it. What the list names never leaves by accident.
+        XCTAssertEqual(try way("1.2.3.4", .through, paths), .selected); XCTAssertEqual(try way("8.8.8.8", .through, paths), .physical)
+        XCTAssertEqual(try way("1.9.9.9", .through, paths), .physical); XCTAssertEqual(try way("9.9.9.9", .through, paths), .selected)
+        XCTAssertEqual(try way("2400::1", .through, paths), .refuse); XCTAssertEqual(try way("2500::1", .through, paths), .physical)
+        for tunnel in [ApplicationFlowPlan.Tunnel.around, .through] { XCTAssertEqual(try way("1.2.3.4", tunnel, nil), .refuse) }
+    }
+
+    /// An address without a direct route ends the connection of a selected application, and
+    /// leaves one to a region on the VPN.
+    func testARegionGoesOnWithoutADirectRoute() async throws {
+        let routes = ApplicationRouteQueue(), refused = to("9.9.9.9"), given = to("9.9.9.10")
+        _ = try routes.advance(granted: [])
+        async let first = routes.gives(refused, flow: UUID(), region: true)
+        async let second = routes.gives(given, flow: UUID(), region: true)
+        var batch: [UInt32] = []
+        while batch.count < 2 { batch += try routes.advance(granted: batch).requested; try await Task.sleep(for: .milliseconds(10)); if batch.count == 1 { continue } }
+        _ = try? routes.advance(granted: batch.filter { $0 != 0x0909_0909 }, refused: [0x0909_0909])
+        let answers = try await (first, second)
+        XCTAssertFalse(answers.0); XCTAssertTrue(answers.1)
+        do { _ = try await routes.gives(refused, flow: UUID(), region: false); XCTFail("An application asked for the direct path alone.") }
+        catch is ApplicationRouteQueue.Refused {}
+        // No answer in time.
+        let late = try await ApplicationRouteQueue().gives(given, flow: UUID(), region: true)
+        XCTAssertFalse(late)
+    }
+
+    func testCountsOfRegionsAreBehindThoseOfTheApplications() throws {
+        let plan = ApplicationFlowPlan(applications: [app], regions: ["CN", "JP"], interfaceIndex: 7)
+        let counters = ProbeCounters(), request = ApplicationFlowRequest(session: id, sequence: 0, plan: plan)
+        counters.recordRulesLoaded(1, slots: plan.slotCount)
+        // A program without any identity, one of them answered.
+        for (flow, answers) in [(UUID(), true), (UUID(), false)] {
+            counters.record(.tcp, source: nil, hasHostname: false, region: 1)
+            counters.recordRelayStarted(id: flow)
+            if answers { counters.responseHandler(slot: 1, id: flow)?(.now) }
+            counters.recordRelayEnded(.completed, id: flow)
+        }
+        let reply = counters.reply(request)
+        XCTAssertEqual(reply.sourceHits, [0, 2, 0]); XCTAssertEqual(reply.respondingFlows, [0, 1, 0])
+        XCTAssertNoThrow(try reply.verified(for: request, plan: plan))
+        // Never more than there were connections.
+        for hits in [[0, 3, 0], [0, 2], [1, 2, 0]] {
+            let wrong = ApplicationFlowReply(request: request, report: counters.snapshot(), sourceHits: hits, respondingFlows: hits.map { _ in 0 })
+            XCTAssertThrowsError(try wrong.verified(for: request, plan: plan))
+        }
+        let wrong = ApplicationFlowReply(request: request, report: counters.snapshot(), sourceHits: [0, 1, 1], respondingFlows: [0, 0, 2])
+        XCTAssertThrowsError(try wrong.verified(for: request, plan: plan))
+        // A connection that went on through the VPN says nothing about the direct path.
+        for _ in 0..<10 {
+            let flow = UUID()
+            counters.recordRelayStarted(id: flow); counters.aside(flow); counters.recordRelayEnded(.failed, id: flow)
+        }
+        XCTAssertFalse(counters.pathQuestion())
+    }
+}
+#endif

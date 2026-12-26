@@ -23,6 +23,8 @@ struct ManagedUnderlaySnapshot: Equatable, Sendable {
 @MainActor
 enum ToldPaths {
     static private(set) var all: [ManagedTunnelPath?] = []
+    /// What the routes of the last path already do as the list says.
+    static var listed: String { all.last??.listed.map(\.description).joined(separator: ",") ?? "-" }
     static func listen() { ManagedTunnelPaths.changed = { path, provider in precondition((path == nil) == (provider == nil)); all.append(path) } }
     /// "en0 -" is a network under a tunnel that takes everything, "- 10.0.0.0/8" none under one that does not.
     static func take() -> [String] {

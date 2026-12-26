@@ -45,6 +45,18 @@ final class RuleTransferTests: XCTestCase {
         for target in ["org", "*.example.org", "192.0.2.1"] { XCTAssertThrowsError(try SplitList(rules: [.init(kind: .domainSuffix, target: target)]).validated(), target) }
     }
 
+    /// Chosen from a list and not typed, and kept in a file like everything else.
+    func testACountryIsSavedByItsLetters() throws {
+        let rules = [ExternalSavedRule(kind: .region, target: "CN"), .init(kind: .region, target: "JP", enabled: false)]
+        XCTAssertEqual(rules.map(\.text), ["中国大陆", "日本"])
+        XCTAssertEqual(try ExternalSavedRule(kind: .region, target: " hk ").validated().target, "HK")
+        let back = try ExternalRuleTransfer.decode(ExternalRuleTransfer.encode(.init(rules: rules), way: .only), plainText: false)
+        XCTAssertEqual(back.rules.map(\.target), ["CN", "JP"]); XCTAssertEqual(back.rules.map(\.enabled), [true, false]); XCTAssertEqual(back.rules.map(\.kind), [.region, .region])
+        XCTAssertNoThrow(try SplitList(rules: rules).validated())
+        for code in ["", "C", "CHN", "C1", "中国", "ZZ"] { XCTAssertThrowsError(try ExternalSavedRule(kind: .region, target: code).validated(), code) }
+        XCTAssertThrowsError(try ExternalRuleTransfer.target("CN"))
+    }
+
     func testSeveralAtOnceOrNone() throws {
         let text = "\u{feff}# test, not read\r\n WWW.example.org \r\n198.51.100.4, https://a.example/x；b.example\n\nwww.example.org"
         let list = try ExternalRuleTransfer.decode(Data(text.utf8), plainText: true)

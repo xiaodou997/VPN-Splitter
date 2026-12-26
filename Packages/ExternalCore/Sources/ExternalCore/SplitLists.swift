@@ -10,7 +10,7 @@ public enum SplitWay: String, Codable, CaseIterable, Sendable {
     case only
 }
 
-/// The applications, websites and addresses that the user selected for one way. Order has no meaning.
+/// The applications, websites, addresses and regions that the user selected for one way. Order has no meaning.
 public struct SplitList: Codable, Equatable, Sendable {
     public static let maximumRules = 256
     /// The chosen components of the applications are remembered under it.
@@ -21,11 +21,11 @@ public struct SplitList: Codable, Equatable, Sendable {
     public var enabledRules: [ExternalSavedRule] { rules.filter(\.enabled) }
 
     /// Only what a list can really carry out: an application with an identity, one website, a
-    /// website with everything below it, or IPv4.
+    /// website with everything below it, IPv4, or a country.
     static func accepts(_ rule: ExternalSavedRule) -> Bool {
         switch rule.kind {
         case .application: rule.applicationIdentifier != nil
-        case .domain, .ipCIDR: true
+        case .domain, .ipCIDR, .region: true
         case .domainSuffix: isName(rule.target)
         case .domainKeyword: false
         }

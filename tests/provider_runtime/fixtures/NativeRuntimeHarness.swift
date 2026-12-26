@@ -277,6 +277,17 @@ private func applied6() -> String { String(Trace.shared.read().last { $0.hasPref
         ManagedUnderlayMonitor.latest!.become(.success(.init(gateway: "10.1.2.1", lan: "10.1.2.0/24", interface: "en7"))); await wait { count("network_followed") == 1 }
         precondition(ToldPaths.take() == ["en7 0.0.0.0/0"])
         run.stop(); precondition(ToldPaths.take() == ["end"]); await finished(); precondition(ToldPaths.take() == [])
+        // A list of countries alone: the tunnel is there, takes nothing by its address and leaves the
+        // resolvers of the Mac as they are. The other part passes in what belongs there (ADR-RULE-GEO-01).
+        run = try Run(rules: "", scope: .relayed); await run.connected()
+        precondition(applied() == "192.0.2.53" && applied6() == "none" && sites(run) == [], applied())
+        precondition(ToldPaths.listed == "192.0.2.53/32"); precondition(ToldPaths.take() == ["en0 0.0.0.0/0"])
+        run.stop(); await finished(); precondition(ToldPaths.take() == ["end"])
+        // What the list names is told with every change.
+        ManagedSiteLookup.become(vpn: ["a.invalid": ["198.51.100.20"]])
+        run = try Run(rules: "a.invalid\n10.77.0.0/24"); await run.connected(); await wait { sites(run) == [.used(1)] }
+        precondition(ToldPaths.listed.contains("198.51.100.20/32") && ToldPaths.listed.contains("10.77.0.128/25"), ToldPaths.listed)
+        run.stop(); await finished(); _ = ToldPaths.take()
         ManagedTunnelPaths.changed = nil
 
         // Reasons found before anything is changed.

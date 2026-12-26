@@ -204,6 +204,14 @@ private func profile(_ servers: String...) -> Data {
         engine.assign(); await wait { !run.provider.reasserting }
         precondition(ToldPaths.take() == ["en7 -"])
         run.stop(); precondition(ToldPaths.take() == ["end"]); await finished()
+        // A list of countries alone: a tunnel that takes nothing by its address, whatever the server
+        // proposes, and the resolvers of the Mac stay (ADR-RULE-GEO-01).
+        run = try await running(rules: "", scope: .relayed, dns: ["10.8.0.1"])
+        precondition(applied() == "192.0.2.53" && applied6() == "none" && ToldPaths.listed == "192.0.2.53/32", applied())
+        run.stop(); await finished(); _ = ToldPaths.take()
+        run = try await running(rules: "198.51.100.0/24", scope: .unlisted)
+        precondition(ToldPaths.listed.contains("198.51.100.0/24"), ToldPaths.listed)
+        run.stop(); await finished(); _ = ToldPaths.take()
         ManagedTunnelPaths.changed = nil
 
         // IPv6 follows the list, whether the server carries it or not.

@@ -68,13 +68,13 @@ private struct OpenVPNPlan {
             filter = rules.filter(direct: elsewhere, resolvers: resolvers)
             let (policy, sites6, sites) = rules.resolved(answers, wild: wild, filter: filter, ranges6: gate.ranges)
             self.sites = sites
-            guard policy.defaultAction == .vpn || !policy.rules.isEmpty || !resolvers.isEmpty || !rules.wildcards.isEmpty else { throw ManagedRunFailure.siteName }
+            guard rules.suffices(policy, resolvers: resolvers) else { throw ManagedRunFailure.siteName }
             draft = try PreparedOpenVPNPlan.prepare(
                 source: .init(address: assignment.address, prefix: assignment.prefix, servers: outside,
                               dnsServers: resolvers.map(\.description), domains: policy.defaultAction == .vpn ? [] : rules.domains,
                               answered: rules.wildcards, mtu: mtu,
                               ipv6: TunnelIPv6(defaultAction: policy.defaultAction, sites: sites6, assigned: own.map { [$0] } ?? [], mtu: mtu)),
-                policy: ManagedWireGuardInput.keepingDirect(policy, direct), context: context, underlay: underlay)
+                policy: ManagedWireGuardInput.keepingDirect(policy, direct), context: context, underlay: underlay, standsAlone: rules.standsAlone)
         } catch let error as ManagedRunFailure { throw error } catch let error as PolicyCompilationError {
             throw error.diagnostics.contains { $0.code == .infrastructureConflict } ? ManagedRunFailure.ruleConflict : .configuration
         } catch { throw ManagedRunFailure.configuration }
@@ -314,7 +314,7 @@ final class ManagedOpenVPNSession: ManagedTunnelSession {
         lost(); next = nil
         guard case .success(let network) = monitor.state else {
             event("network_waiting"); backend.engine.pause()
-            if let plan { ManagedTunnelPaths.use(nil, plan.filter, provider) }
+            if let plan { ManagedTunnelPaths.use(nil, plan.filter, plan.draft.listed, provider) }
             return
         }
         event("network_changed")
@@ -363,7 +363,7 @@ final class ManagedOpenVPNSession: ManagedTunnelSession {
             guard epoch.current() != nil else { return false }
             plan = value
             below.use(value.resolvers, value.filter, mtu: value.mtu)
-            ManagedTunnelPaths.use(network, value.filter, provider)
+            ManagedTunnelPaths.use(network, value.filter, value.draft.listed, provider)
             epoch.authorization.recordSites(value.sites)
             return true
         } catch { end(error as? ManagedRunFailure ?? .settings); return false }

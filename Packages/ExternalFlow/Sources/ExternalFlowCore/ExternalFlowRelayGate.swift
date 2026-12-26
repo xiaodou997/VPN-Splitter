@@ -17,6 +17,10 @@ public enum ExternalFlowRelayGate {
 
     public static func decide(match: ExternalFlowDecision, paused: Bool, hasInterface: Bool) -> Decision {
         guard case .direct = match else { return .passThrough }
+        return decide(paused: paused, hasInterface: hasInterface)
+    }
+    /// For a flow that is selected already.
+    public static func decide(paused: Bool, hasInterface: Bool) -> Decision {
         if paused { return .closedPaused }
         return hasInterface ? .relay : .refusedInterface
     }

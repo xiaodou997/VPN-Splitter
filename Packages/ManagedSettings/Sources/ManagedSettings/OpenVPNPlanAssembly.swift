@@ -26,7 +26,7 @@ public struct OpenVPNPlanSource: Equatable, Sendable {
 /// Planning only, like the WireGuard assembly: no permission to apply anything.
 public enum PreparedOpenVPNPlan {
     public static func prepare(source: OpenVPNPlanSource, policy: IPv4Policy, context: PlanContext,
-                               underlay: IPv4ConstraintInput, limits: CompilationLimits = .init()) throws -> ManagedSettingsDraft {
+                               underlay: IPv4ConstraintInput, standsAlone: Bool = false, limits: CompilationLimits = .init()) throws -> ManagedSettingsDraft {
         guard context.backendID == BackendCapabilities.openVPN.backendID else { throw SettingsError.wrongBackend }
         guard context.check(against: underlay.context) == .current else { throw SettingsError.contextChanged }
         guard underlay.wireGuardPeers == nil, underlay.infrastructure.allSatisfy({
@@ -55,6 +55,6 @@ public enum PreparedOpenVPNPlan {
             source.domains.isEmpty ? .tunnelDefault(servers: resolvers) : .tunnelMatching(servers: resolvers, domains: source.domains)
         return try ManagedSettingsDraft.prepare(plan, input: SettingsInput(context: context, addresses: [address], endpoints: servers,
             protocolPeers: [], dns: dns, mtu: .explicit(source.mtu), ipv6: source.ipv6),
-            maxRoutes: limits.maxRoutes)
+            standsAlone: standsAlone, maxRoutes: limits.maxRoutes)
     }
 }

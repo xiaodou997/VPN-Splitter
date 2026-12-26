@@ -24,6 +24,9 @@ public struct ManagedSettingsDraft: Equatable, Sendable {
 
     public var context: PlanContext { input.context }
 
+    /// What the routes alone already treat as the list says.
+    public var listed: [IPv4CIDR] { (mode == .include ? includedRoutes : excludedRoutes).map(\.cidr) }
+
     /// Include gives the interface host masks. The prefix in the configuration would
     /// otherwise route the VPN's own subnet, which counts only if a rule selects it.
     public var interfaceMasks: [String] {
@@ -37,7 +40,9 @@ public struct ManagedSettingsDraft: Equatable, Sendable {
         guard input == current else { throw SettingsError.infrastructureMismatch }
     }
 
-    public static func prepare(_ plan: ConstrainedIPv4PolicyPlan, input: SettingsInput,
+    /// `standsAlone`: a tunnel that takes nothing by its address, because a proxy passes in what
+    /// belongs there (ADR-RULE-GEO-01). Its one route leads to an address that exists nowhere else.
+    public static func prepare(_ plan: ConstrainedIPv4PolicyPlan, input: SettingsInput, standsAlone: Bool = false,
                                maxRoutes: Int = CompilationLimits.routeCeiling) throws -> Self {
         guard plan.context.check(against: input.context) == .current,
               plan.input.context.check(against: input.context) == .current else { throw SettingsError.contextChanged }
@@ -98,6 +103,7 @@ public struct ManagedSettingsDraft: Equatable, Sendable {
             try check(domains)
             try check(servers)
         }
+        if standsAlone, mode == .include, here.isEmpty { here = [try IPv4CIDR(address: TunnelNameServer.address, prefixLength: 32)] }
         let vpn = plan.routes.filter { $0.action == .vpn }.map(\.cidr)
         let direct = plan.routes.filter { $0.action == .direct }.map(\.cidr)
         guard !vpn.isEmpty || !here.isEmpty else { throw SettingsError.emptyVPN }

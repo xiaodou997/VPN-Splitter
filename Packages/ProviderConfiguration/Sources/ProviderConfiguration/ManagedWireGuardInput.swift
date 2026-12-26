@@ -195,7 +195,7 @@ public enum ManagedWireGuardInput {
                 context: context, constraints: .init(context: context, infrastructure: fixed, wireGuardPeers: peers),
                 limits: .init(maxRules: maximumRules + fixed.count))
             let count = checked.routes.filter { $0.action == .vpn }.count
-            guard count > 0 || !list.entries.isEmpty else { throw ManagedWireGuardInputError.policy }
+            guard count > 0 || !list.entries.isEmpty || list.standsAlone else { throw ManagedWireGuardInputError.policy }
             return count
         } catch let error as PolicyCompilationError { throw reason(error, list.policy) }
         catch let error as ManagedWireGuardInputError { throw error }

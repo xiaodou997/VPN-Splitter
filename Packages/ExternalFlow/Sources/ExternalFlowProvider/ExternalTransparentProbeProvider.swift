@@ -97,22 +97,25 @@ final class ProbeCounters: @unchecked Sendable {
                      respondingFlows: respondingFlows, unverifiedSources: unverifiedSources,
                      stoppedForFailures: health.stopped, requested: requested.requested, released: requested.released)
     }
+    /// `region`: the slot of the country or region that takes this flow. A part of an application
+    /// that is only observed has one of its own beside it.
     func record(_ transport: FlowTransport, source: String?, hasHostname: Bool,
-                evaluation: ExternalFlowEvaluation? = nil, unverified: Bool = false, slot: Int? = nil) {
+                evaluation: ExternalFlowEvaluation? = nil, unverified: Bool = false, slot: Int? = nil, region: Int? = nil) {
         let category = FlowSourceCategory.classify(source)
         lock.lock(); defer { lock.unlock() }
         guard report.total < 10_000_000 else { return }
         if unverified { unverifiedSources += 1 }
-        if let slot, sourceHits.indices.contains(slot) {
-            sourceHits[slot] += 1
-        }
+        for slot in [slot, region].compactMap({ $0 }) where sourceHits.indices.contains(slot) { sourceHits[slot] += 1 }
         report.record(transport: transport, category: category, hasSource: source?.isEmpty == false,
                       hasHostname: hasHostname, applicationMatched: evaluation?.matchedApplication == true,
                       skippedDomain: evaluation?.skippedDomain == true)
     }
-    func recordRulesLoaded(_ count: Int, sources: Int = 0) {
+    /// This flow goes the way it would go without us, so it says nothing about ours.
+    func aside(_ id: UUID) { lock.withLock { _ = responsesByActiveFlow.removeValue(forKey: id) } }
+    /// `slots`: the parts of the applications, then the regions.
+    func recordRulesLoaded(_ count: Int, slots: Int = 0) {
         lock.lock(); defer { lock.unlock() }
-        sourceHits = Array(repeating: 0, count: sources)
+        sourceHits = Array(repeating: 0, count: slots)
         respondingFlows = sourceHits
         report.rulesLoaded = count
         report.rulesRejected = 0
@@ -276,10 +279,9 @@ public final class ExternalTransparentProbeProvider: NETransparentProxyProvider,
         return false
     }
 
-    /// Next to our own tunnel the first endpoint already decides about local and IPv6 addresses.
-    /// Everywhere else the decision stays as it is.
+    /// The first endpoint decides about countries and regions, and next to our own tunnel also
+    /// about local and IPv6 addresses.
     public func handleNewUDPFlow(_ flow: NEAppProxyUDPFlow, initialRemoteFlowEndpoint remoteEndpoint: NWEndpoint) -> Bool {
-        guard beside else { return handleNewFlow(flow) }
         let context = current
         return context.engine.handle(flow, first: remoteEndpoint, counters: context.counters)
     }

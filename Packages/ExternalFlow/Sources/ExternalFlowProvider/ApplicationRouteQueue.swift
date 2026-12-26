@@ -181,7 +181,7 @@ final class ApplicationRouteQueue: @unchecked Sendable {
         return ip.rawValue.reduce(UInt32(0)) { ($0 << 8) | UInt32($1) }
     }
 
-    func require(_ endpoint: NWEndpoint, flow: UUID) async throws {
+    func require(_ endpoint: NWEndpoint, flow: UUID, within limit: Duration = .seconds(6)) async throws {
         guard case .hostPort(_, let port) = endpoint, let raw = Self.address(of: endpoint),
               port.rawValue != 53, port.rawValue != 0 else { throw ApplicationFlowError.invalid }
         let address = PolicyCore.IPv4Address(rawValue: raw)
@@ -189,7 +189,16 @@ final class ApplicationRouteQueue: @unchecked Sendable {
         // fake-IP destinations must never acquire a public route.
         guard !ExternalPlanner.isUnroutableForDirect(address) else { throw ApplicationFlowError.unavailable }
         guard ExternalPlanner.publicApplicationHost(address) else { return }
-        try await acquire(raw, flow: flow)
+        try await acquire(raw, flow: flow, within: limit)
+    }
+
+    /// False for a region that this address gets no direct route for, or not soon. Then the
+    /// connection goes on through the VPN, which is where it would be without the list. A selected
+    /// application asked for the direct path alone, so its connection ends instead.
+    func gives(_ endpoint: NWEndpoint, flow: UUID, region: Bool) async throws -> Bool {
+        guard region else { try await require(endpoint, flow: flow); return true }
+        do { try await require(endpoint, flow: flow, within: .milliseconds(1_500)); return true }
+        catch is Busy { return false } catch is Refused { return false }
     }
 
     /// Throws `Busy` when no address is free within the limit. The flow then no

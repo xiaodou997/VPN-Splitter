@@ -7,13 +7,16 @@ public enum ManagedTrafficScope: Sendable, CaseIterable {
     /// `listed`: only what the list names. `unlisted`: everything but that, which may be nothing.
     /// `applications`: everything the selected applications send. The system tells them
     /// apart, so the archive only says that it has to.
-    case listed, unlisted, applications
+    /// `relayed`: nothing by its address. The proxy of the same extension passes in what belongs
+    /// there, such as the connections to a country (ADR-RULE-GEO-01).
+    case listed, unlisted, applications, relayed
 
     var schema: String {
         switch self {
         case .listed: "managed-ipv4-include-draft-v1"
         case .unlisted: "managed-ipv4-bypass-draft-v1"
         case .applications: "managed-applications-draft-v1"
+        case .relayed: "managed-relayed-draft-v1"
         }
     }
     /// A list with websites. An extension that does not know them refuses it and leaves none out.
@@ -21,17 +24,19 @@ public enum ManagedTrafficScope: Sendable, CaseIterable {
         switch self {
         case .listed: "managed-include-draft-v2"
         case .unlisted: "managed-bypass-draft-v2"
-        case .applications: nil
+        case .applications, .relayed: nil
         }
     }
-    fileprivate var list: String { self == .listed ? "vpnCIDRs" : "directCIDRs" }
-    fileprivate var action: String { self == .listed ? "DIRECT" : "VPN" }
+    /// What is not named stays outside the tunnel.
+    var staysDirect: Bool { self == .listed || self == .relayed }
+    fileprivate var list: String { staysDirect ? "vpnCIDRs" : "directCIDRs" }
+    fileprivate var action: String { staysDirect ? "DIRECT" : "VPN" }
     /// How many entries of both kinds.
     fileprivate var count: ClosedRange<Int> {
         switch self {
         case .listed: 1...ManagedWireGuardInput.maximumRules
         case .unlisted: 0...ManagedWireGuardInput.maximumRules
-        case .applications: 0...0
+        case .applications, .relayed: 0...0
         }
     }
 }
@@ -46,6 +51,12 @@ public struct ManagedTrafficRules: Equatable, Sendable {
     public let sites: [String]
     /// Without their `*.`: the names themselves and everything below them (ADR-RULE-WILD-01).
     public let wildcards: [String]
+    /// The list alone gives the tunnel nothing to do, and yet it has to be there.
+    public var standsAlone: Bool { scope == .relayed }
+    /// There is something for this tunnel, or it is needed without: `policy` with the websites found so far.
+    public func suffices(_ policy: IPv4Policy, resolvers: [IPv4Address]) -> Bool {
+        policy.defaultAction == .vpn || !policy.rules.isEmpty || !resolvers.isEmpty || !wildcards.isEmpty || standsAlone
+    }
     /// Every website as the list writes it, in the order of a report.
     public var entries: [String] { sites + wildcards.map { "*." + $0 } }
     /// What the system has to look up elsewhere when the VPN's resolver answers for the list.
@@ -203,9 +214,9 @@ extension ManagedWireGuardInput {
             let rules = try values.enumerated().map { index, text -> PolicyRule in
                 let cidr = try IPv4CIDR(text)
                 guard text == cidr.description else { throw ManagedWireGuardInputError.policy }
-                return PolicyRule(id: "managed-\(scope == .listed ? "vpn" : "direct")-\(index + 1)", match: .ipv4(cidr), action: scope == .listed ? .vpn : .direct)
+                return PolicyRule(id: "managed-\(scope.staysDirect ? "vpn" : "direct")-\(index + 1)", match: .ipv4(cidr), action: scope.staysDirect ? .vpn : .direct)
             }
-            return .init(scope: scope, policy: IPv4Policy(defaultAction: scope == .listed ? .direct : .vpn, rules: rules), sites: sites, wildcards: wildcards)
+            return .init(scope: scope, policy: IPv4Policy(defaultAction: scope.staysDirect ? .direct : .vpn, rules: rules), sites: sites, wildcards: wildcards)
         } catch { throw ManagedWireGuardInputError.policy }
     }
 

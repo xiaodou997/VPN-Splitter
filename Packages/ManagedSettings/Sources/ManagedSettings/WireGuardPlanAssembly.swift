@@ -68,7 +68,7 @@ public struct PreparedWireGuardPlan: Equatable, Sendable {
 
     public static func prepare(source: WireGuardPlanSource, policy: IPv4Policy,
                                context: PlanContext, underlay: IPv4ConstraintInput,
-                               dnsSelection: WireGuardDNSSelection,
+                               dnsSelection: WireGuardDNSSelection, standsAlone: Bool = false,
                                limits: CompilationLimits = .init()) throws -> Self {
         guard context.backendID == BackendCapabilities.wireGuard.backendID else { throw SettingsError.wrongBackend }
         // Require an explicit topology snapshot, even when its contents are unobserved/empty.
@@ -142,7 +142,7 @@ public struct PreparedWireGuardPlan: Equatable, Sendable {
         let constrained = try IPv4ConstrainedPolicyCompiler.compile(policy, capabilities: .wireGuard,
             context: context, constraints: .init(context: context, infrastructure: requirements, wireGuardPeers: peers),
             limits: limits)
-        let settings = try ManagedSettingsDraft.prepare(constrained, input: input, maxRoutes: limits.maxRoutes)
+        let settings = try ManagedSettingsDraft.prepare(constrained, input: input, standsAlone: standsAlone, maxRoutes: limits.maxRoutes)
         return Self(source: source, policy: policy, underlay: underlay, dnsSelection: dnsSelection,
                     constrained: constrained, settings: settings)
     }

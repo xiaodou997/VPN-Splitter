@@ -261,6 +261,25 @@ final class ManagedWireGuardInputTests: XCTestCase {
             _ = try ManagedWireGuardInput.decode(plist(["schema": ManagedTrafficScope.applications.schema, "default": "VPN", "directCIDRs": ["192.0.2.0/24"]]))
         }
     }
+    /// ADR-RULE-GEO-01: the tunnel is there and takes nothing by its address.
+    func testARelayedScopeNamesNothingAndIsNeitherOfTheOthers() throws {
+        let archive = try ManagedWireGuardInput.encodePolicy("", scope: .relayed)
+        for allowed in ["0.0.0.0/0", "192.0.2.0/24"] {
+            let input = try ManagedWireGuardInput.prepare(configuration: source(allowed: allowed), policyArchive: archive)
+            XCTAssertEqual(input.rules.scope, .relayed); XCTAssertEqual(input.rules.policy, IPv4Policy(defaultAction: .direct, rules: [])); XCTAssertEqual(input.vpnRouteCount, 0)
+            XCTAssertTrue(input.rules.standsAlone && input.rules.suffices(input.rules.policy, resolvers: []))
+            XCTAssertEqual(input.rules.resolvers(["10.0.0.53"], direct: []), []) // The Mac keeps its own.
+            let binding = try ManagedDraftBinding(draft: UUID(), revision: UUID(), metadata: .wireGuard(input.metadata), targets: "", scope: .relayed)
+            try binding.check(.wireGuard(input))
+        }
+        let listed = try ManagedWireGuardInput.prepare(configuration: source(allowed: "0.0.0.0/0"), policyArchive: ManagedWireGuardInput.encodePolicy("192.0.2.0/24", scope: .listed)).rules
+        XCTAssertFalse(listed.standsAlone); XCTAssertTrue(listed.suffices(listed.policy, resolvers: []))
+        XCTAssertFalse(listed.suffices(IPv4Policy(defaultAction: .direct, rules: []), resolvers: []))
+        reject(.policyLimit) { _ = try ManagedWireGuardInput.encodePolicy("192.0.2.0/24", scope: .relayed) }
+        for change: [String: Any] in [["default": "VPN"], ["vpnCIDRs": ["192.0.2.0/24"]]] {
+            reject(.policy) { _ = try ManagedWireGuardInput.decode(plist(["schema": ManagedTrafficScope.relayed.schema, "vpnCIDRs": [String]()].merging(change) { $1 })) }
+        }
+    }
     func testApplicationRulesHoldAnIdentityOnly() {
         let rule = ManagedApplicationRule(identifier: "com.example.Mail", requirement: "identifier \"com.example.Mail\" and anchor apple generic")
         XCTAssertNotNil(rule); XCTAssertEqual("\(rule!)", "ManagedApplicationRule(<redacted>)")

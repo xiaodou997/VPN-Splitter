@@ -29,6 +29,20 @@ public enum ExternalSavedRuleKind: String, Codable, CaseIterable, Sendable {
     case domainSuffix = "DOMAIN-SUFFIX"
     case domainKeyword = "DOMAIN-KEYWORD"
     case application = "APPLICATION"
+    /// All addresses of one country or region, by its two letters (ADR-RULE-GEO-01).
+    case region = "GEOIP"
+
+    /// The proxy of the extension carries these out for every new connection, whichever VPN is
+    /// used. Websites and addresses are routes instead.
+    public var isProxied: Bool { self == .application || self == .region }
+}
+
+/// How this Mac calls a country or region.
+public enum RegionName {
+    private static let locale = Locale(identifier: "zh-Hans")
+    public static func of(_ code: String) -> String { locale.localizedString(forRegionCode: code) ?? code }
+    /// The order of a dictionary.
+    public static func precedes(_ a: String, _ b: String) -> Bool { a.compare(b, locale: locale) == .orderedAscending }
 }
 
 public struct ExternalSavedRule: Codable, Equatable, Identifiable, Sendable {
@@ -43,7 +57,13 @@ public struct ExternalSavedRule: Codable, Equatable, Identifiable, Sendable {
         self.applicationIdentifier = applicationIdentifier; self.enabled = enabled
     }
     /// As a person writes it.
-    public var text: String { kind == .domainSuffix ? "*." + target : target }
+    public var text: String {
+        switch kind {
+        case .domainSuffix: "*." + target
+        case .region: RegionName.of(target)
+        default: target
+        }
+    }
     private enum CodingKeys: String, CodingKey { case id, kind, target, applicationIdentifier, enabled }
     public init(from decoder: any Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
@@ -85,6 +105,10 @@ public struct ExternalSavedRule: Codable, Equatable, Identifiable, Sendable {
                 (48...57).contains(byte) || (97...122).contains(byte) || byte == 45 || byte == 46 || byte == 95
             }) else { throw ExternalProfileError.invalidRules }
             return Self(id: id, kind: kind, target: value, applicationIdentifier: nil, enabled: enabled)
+        case .region:
+            let code = trimmed.uppercased()
+            guard code.utf8.count == 2, code.utf8.allSatisfy({ (65...90).contains($0) }), code != "ZZ" else { throw ExternalProfileError.invalidRules }
+            return Self(id: id, kind: kind, target: code, applicationIdentifier: nil, enabled: enabled)
         case .application:
             guard (1...128).contains(trimmed.count), trimmed.utf8.count <= 512 else {
                 throw ExternalProfileError.invalidRules

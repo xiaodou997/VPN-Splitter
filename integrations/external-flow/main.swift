@@ -23,7 +23,7 @@ Task { @MainActor in
     // Selected applications go around the tunnel or into it (ADR-MG-APP-01).
     ManagedTunnelPaths.changed = { path, provider in
         RelayTunnel.shared.paths = path.map {
-            .init(physical: $0.physical, tunnel: provider?.virtualInterface, outside: $0.outside, ranges: $0.ranges)
+            .init(physical: $0.physical, tunnel: provider?.virtualInterface, outside: $0.outside, ranges: $0.ranges, listed: $0.listed)
         }
     }
     do {

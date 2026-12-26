@@ -4,13 +4,16 @@ import PolicyCore
 
 public enum RuleInputError: Error, Equatable, Sendable {
     case invalid(String), wildcard(String), broad(String), tooMany, empty, format, file, duplicate, normalized(String)
-    /// Applications and targets cannot use a VPN from a file together.
+    /// A region that the data of this app does not have, or a VPN that takes only a part of all addresses.
+    case region(String), regionRange
 
     public var message: String {
         switch self {
         case .invalid(let text): "没有看懂「\(text)」。请填一个网站、IPv4 地址或网段，例如 example.com 或 192.0.2.0/24。"
         case .wildcard(let text): "「\(text)」里的 * 只能放在最前面，后面跟一个点，例如 *.example.com。"
         case .broad(let text): "「\(text)」包含的网站太多，不能这样填。请至少写到网站的主域名，例如 *.example.com。"
+        case .region(let name): "这个版本没有「\(name)」的地区数据，不能按它分流。请安装最新的完整版本。"
+        case .regionRange: "这份配置文件只允许一部分地址走 VPN，所以不能选地区。请改为添加网站或 IP。"
         case .tooMany: "每份清单最多 \(SplitList.maximumRules) 项。"
         case .empty: "没有找到可以添加的内容。"
         case .format: "无法识别这个文件。请使用导出的 JSON，或每行一个网站或 IP 的 TXT。"

@@ -40,12 +40,12 @@ public struct ExternalSites: Equatable, Sendable {
     /// Without their `*.`. What they stand for is only known once a program asks (ADR-RULE-WILD-01).
     public let wildcards: [String]
 
-    /// Enabled rules only. Applications are a separate part of the session and are skipped here.
+    /// Enabled rules only. Applications and regions are a separate part of the session and are skipped here.
     public init(_ rules: [ExternalSavedRule]) throws {
         var blocks: Set<IPv4CIDR> = [], names: [String] = [], wildcards: [String] = []
         for rule in rules where rule.enabled {
             switch rule.kind {
-            case .application: continue
+            case .application, .region: continue
             case .domainKeyword: throw ExternalProfileError.invalidRules
             case .domainSuffix:
                 guard SplitList.accepts(rule) else { throw ExternalProfileError.invalidRules }

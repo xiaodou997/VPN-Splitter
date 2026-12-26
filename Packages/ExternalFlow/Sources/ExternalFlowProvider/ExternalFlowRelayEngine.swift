@@ -64,6 +64,7 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
         var generation = UUID()
         var lease: ApplicationFlowLease?
         var routes: ApplicationRouteQueue?
+        var regions: RegionRelay?
         var pathLost = false
         var monitor: NWPathMonitor?
         var timer: DispatchSourceTimer?
@@ -82,8 +83,12 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
         /// Where relayed connections go. Next to our own tunnel it says so, also after a change of networks.
         var interface: NWInterface? {
             guard let tunnel = lease?.plan?.tunnel else { return physical }
-            let paths = RelayTunnel.shared.paths
-            return tunnel == .through ? paths?.tunnel : available.first { $0.name == paths?.physical }
+            return tunnel == .through ? RelayTunnel.shared.paths?.tunnel : under
+        }
+        /// The network under our own tunnel.
+        var under: NWInterface? {
+            let name = RelayTunnel.shared.paths?.physical
+            return available.first { $0.name == name }
         }
         var tunnelGone: Bool { lease?.plan?.tunnel != nil && RelayTunnel.shared.paths == nil }
         var relays: [UUID: ExternalFlowRelay] = [:]
@@ -93,9 +98,13 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
     private let registry: ExternalFlowRelayRegistry
     private let limits: ExternalFlowRelayLimits
     private let monitorQueue = DispatchQueue(label: "io.github.xiaodou997.VPNSplitter.FlowRelay.Path")
+    private let table: () throws -> RegionTable
+    /// Places that connections to a region leave free for the selected applications.
+    private static let reserve = 64
 
-    init(limits: ExternalFlowRelayLimits = .default) {
+    init(limits: ExternalFlowRelayLimits = .default, table: @escaping () throws -> RegionTable = { try RegionTable.own.get() }) {
         self.limits = limits
+        self.table = table
         self.registry = ExternalFlowRelayRegistry(limits: limits)
     }
 
@@ -155,9 +164,10 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
                 guard let physical = s.physical, physical.index == Int(plan.interfaceIndex) else { throw ApplicationFlowError.unavailable }
             }
             if request.sequence == 0 {
-                s.policy = try ExternalFlowPolicy(rulesWire: plan.rules)
+                s.regions = try RegionRelay(plan, table: table)
+                s.policy = plan.rules.rules.isEmpty ? nil : try ExternalFlowPolicy(rulesWire: plan.rules)
                 s.routes = plan.scoped ? ApplicationRouteQueue() : nil
-                counters.recordRulesLoaded(plan.applications.count, sources: plan.sourceCount)
+                counters.recordRulesLoaded(plan.applications.count, slots: plan.slotCount)
             }
             let needed = try s.routes?.advance(granted: request.granted, refused: request.refused) ?? .init()
             s.lease = lease
@@ -208,6 +218,16 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
         /// Never taken over: these connections go where the system's DNS goes.
         let resolvers: [UInt32]
         let tunnel: ApplicationFlowPlan.Tunnel?
+        /// Nil while there is no room for more of them.
+        let regions: RegionRelay?
+
+        /// The slot of the region that this flow goes to. A selected application comes first. A
+        /// program that chose its network interface itself keeps it, as other VPNs do for their server.
+        func region(_ flow: NEAppProxyFlow, _ endpoint: NWEndpoint?) -> Int? {
+            guard owner == nil, let regions, let slot = regions.slot(endpoint), !flow.isBound,
+                  !RegionRelay.isOwn(flow.metaData.sourceAppSigningIdentifier, token: flow.metaData.sourceAppAuditToken) else { return nil }
+            return slot
+        }
     }
 
     private func admission(_ metadata: NEFlowMetaData) -> Admission {
@@ -216,10 +236,13 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
         return state.withLock { s in
             let source = s.lease?.sources?.match(identifier: identifier, code: code)
             let authorized = s.lease == nil || source?.owner != nil
+            // Left alone, they use the VPN as everything else does. Into the VPN nothing is left out.
+            let crowded = s.relays.count + s.udpRelays.count >= limits.maxConcurrent - Self.reserve
             return Admission(policy: authorized ? s.policy : nil, paused: s.paused || !s.valid,
                              interface: s.interface, generation: s.generation, application: s.lease != nil,
-                             slot: source?.slot, unverified: source == .unverified, owner: source?.owner, routes: authorized ? s.routes : nil,
-                             resolvers: s.lease?.plan?.resolvers ?? [], tunnel: s.lease?.plan?.tunnel)
+                             slot: source?.slot, unverified: source == .unverified, owner: source?.owner, routes: s.routes,
+                             resolvers: s.lease?.plan?.resolvers ?? [], tunnel: s.lease?.plan?.tunnel,
+                             regions: crowded && s.regions?.tunnel != .through ? nil : s.regions)
         }
     }
 
@@ -238,6 +261,7 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
         if ApplicationRouteQueue.address(of: flow.remoteFlowEndpoint).map(ticket.resolvers.contains) == true { return false }
         let fate = RelayAdmission.decide(flow.remoteFlowEndpoint, ticket.tunnel, RelayTunnel.shared.paths)
         if fate == .leave { return false }
+        let region = ticket.region(flow, flow.remoteFlowEndpoint)
         let (policy, paused, interface) = (ticket.policy, ticket.paused, ticket.interface)
         let signingIdentifier = ticket.owner ?? flow.metaData.sourceAppSigningIdentifier
         let descriptor = ExternalFlowDescriptor(
@@ -247,9 +271,10 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
         let evaluation = policy?.evaluateWithDiagnostics(descriptor)
         counters.record(.tcp, source: descriptor.sourceAppSigningIdentifier,
                         hasHostname: descriptor.remoteHostname != nil, evaluation: evaluation,
-                        unverified: ticket.unverified, slot: ticket.slot)
-        switch ExternalFlowRelayGate.decide(match: evaluation?.decision ?? .systemDefault,
-                                            paused: paused, hasInterface: interface != nil) {
+                        unverified: ticket.unverified, slot: ticket.slot, region: region)
+        let match = evaluation?.decision ?? .systemDefault, usable = interface != nil
+        switch region == nil ? ExternalFlowRelayGate.decide(match: match, paused: paused, hasInterface: usable)
+            : ExternalFlowRelayGate.decide(paused: paused, hasInterface: usable) {
         case .passThrough:
             return false
         case .closedPaused:
@@ -267,7 +292,7 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
         if ticket.application && fate == .refuse { Self.refuse(flow); return true }
         let id = UUID()
         let box = FlowBox(flow: flow)
-        Task { [self] in await run(box.flow, interface: interface, id: id, counters: counters, ticket: ticket) }
+        Task { [self] in await run(box.flow, interface: interface, id: id, counters: counters, ticket: ticket, region: region) }
         return true
     }
 
@@ -276,13 +301,14 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
     /// cannot match; only APPLICATION/DOMAIN-class rules take UDP over.
     /// Gate, pause semantics and the shared concurrency registry are the same
     /// as for TCP.
-    /// `first` is the endpoint that the application named when it opened the socket. It only
-    /// counts next to our own tunnel, and nil keeps the decision to the application alone.
+    /// `first` is the endpoint that the application named when it opened the socket. It counts for
+    /// regions and next to our own tunnel; nil keeps the decision to the application alone.
     func handle(_ flow: NEAppProxyUDPFlow, first: NWEndpoint? = nil, counters: ProbeCounters) -> Bool {
         guard !counters.stoppedForFailures else { return false }
         let ticket = admission(flow.metaData)
         let fate = ticket.tunnel == nil ? .relay : RelayAdmission.decide(first, ticket.tunnel, RelayTunnel.shared.paths)
         if fate == .leave { return false }
+        let region = ticket.region(flow, first)
         let (policy, paused, interface) = (ticket.policy, ticket.paused, ticket.interface)
         let signingIdentifier = ticket.owner ?? flow.metaData.sourceAppSigningIdentifier
         let descriptor = ExternalFlowDescriptor(
@@ -292,9 +318,10 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
         let evaluation = policy?.evaluateWithDiagnostics(descriptor)
         counters.record(.udp, source: descriptor.sourceAppSigningIdentifier,
                         hasHostname: descriptor.remoteHostname != nil, evaluation: evaluation,
-                        unverified: ticket.unverified, slot: ticket.slot)
-        switch ExternalFlowRelayGate.decide(match: evaluation?.decision ?? .systemDefault,
-                                            paused: paused, hasInterface: interface != nil) {
+                        unverified: ticket.unverified, slot: ticket.slot, region: region)
+        let match = evaluation?.decision ?? .systemDefault, usable = interface != nil
+        switch region == nil ? ExternalFlowRelayGate.decide(match: match, paused: paused, hasInterface: usable)
+            : ExternalFlowRelayGate.decide(paused: paused, hasInterface: usable) {
         case .passThrough:
             return false
         case .closedPaused:
@@ -312,7 +339,7 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
         if fate == .refuse { Self.close(flow); return true }
         let id = UUID()
         let box = UDPFlowBox(flow: flow)
-        Task { [self] in await runUDP(box.flow, interface: interface, id: id, counters: counters, ticket: ticket) }
+        Task { [self] in await runUDP(box.flow, interface: interface, id: id, counters: counters, ticket: ticket, region: region) }
         return true
     }
 
@@ -322,7 +349,7 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
     }
 
     private func run(_ flow: NEAppProxyTCPFlow, interface: NWInterface, id: UUID,
-                     counters: ProbeCounters, ticket: Admission) async {
+                     counters: ProbeCounters, ticket: Admission, region: Int?) async {
         do { try await registry.admit() }
         catch {
             counters.recordRelayRefusedLimit()
@@ -342,9 +369,10 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
         }
         do {
             let endpoint = flow.remoteFlowEndpoint
-            try await ticket.routes?.require(endpoint, flow: id)
+            let direct = try await ticket.routes?.gives(endpoint, flow: id, region: region != nil) ?? true
+            if !direct { counters.aside(id) }
             let parameters = NWParameters(tls: nil, tcp: Self.tcpOptions())
-            parameters.requiredInterface = interface
+            if direct { parameters.requiredInterface = interface }
             let connection = NWConnection(to: endpoint, using: parameters)
             let relay = ExternalFlowRelay(
                 local: local, remote: ConnectionPipe(connection: connection), limits: limits,
@@ -352,7 +380,7 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
                     if routes?.underPressure == true { return true }
                     return await registry.underPressure
                 },
-                onResponse: counters.responseHandler(slot: ticket.slot, id: id))
+                onResponse: counters.responseHandler(slot: region ?? ticket.slot, id: id))
             guard state.withLock({ s in
                 guard s.generation == ticket.generation, !s.paused, s.valid, !counters.stoppedForFailures else { return false }
                 s.relays[id] = relay
@@ -407,7 +435,7 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
     }
 
     private func runUDP(_ flow: NEAppProxyUDPFlow, interface: NWInterface, id: UUID,
-                        counters: ProbeCounters, ticket: Admission) async {
+                        counters: ProbeCounters, ticket: Admission, region: Int?) async {
         do { try await registry.admit() }
         catch {
             counters.recordRelayUDPRefusedLimit()
@@ -425,15 +453,19 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
         }
         do {
             try await Self.open(flow)
+            let regions = region == nil ? nil : ticket.regions
             let source = UDPFlowSource(flow: flow) { [tunnel = ticket.tunnel, application = ticket.application] in
-                !application || RelayAdmission.decide($0, tunnel, RelayTunnel.shared.paths) == .relay
+                !application || regions != nil || RelayAdmission.decide($0, tunnel, RelayTunnel.shared.paths) == .relay
             }
+            // A socket that was taken over because of a region decides again for every endpoint.
+            var path: (@Sendable (NWEndpoint) -> UDPLinkFactory.Path)?
+            if let regions { path = { [state] in Self.path(regions.way($0, RelayTunnel.shared.paths), state) } }
             let busy = LockedBox(false), refused = LockedBox(false)
             let relay = ExternalFlowUDPRelay(
                 source: source,
-                factory: UDPLinkFactory(interface: interface, routes: ticket.routes, busy: busy, refused: refused),
+                factory: UDPLinkFactory(interface: interface, routes: ticket.routes, busy: busy, refused: refused, path: path),
                 limits: ExternalFlowUDPRelayLimits(idleTimeout: limits.idleTimeout),
-                onResponse: counters.responseHandler(slot: ticket.slot, id: id))
+                onResponse: counters.responseHandler(slot: region ?? ticket.slot, id: id))
             guard state.withLock({ s in
                 guard s.generation == ticket.generation, !s.paused, s.valid, !counters.stoppedForFailures else { return false }
                 s.udpRelays[id] = relay
@@ -446,6 +478,16 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
             } else if outcome == .failed && refused.withLock({ $0 }) { outcome = .cancelled }
         } catch {
             outcome = .failed
+        }
+    }
+
+    private static func path(_ way: RegionRelay.Way, _ state: LockedBox<State>) -> UDPLinkFactory.Path {
+        switch way {
+        case .selected: .selected
+        case .system: .system
+        case .refuse: .refused
+        case .tunnel: RelayTunnel.shared.paths?.tunnel.map(UDPLinkFactory.Path.on) ?? .refused
+        case .physical: state.withLock { $0.under }.map(UDPLinkFactory.Path.on) ?? .refused
         }
     }
 
@@ -647,15 +689,23 @@ private struct UDPLinkFactory: ExternalFlowUDPLinkFactory {
     let busy: LockedBox<Bool>
     /// Set when an endpoint can have no direct route.
     let refused: LockedBox<Bool>
+    enum Path { case selected, on(NWInterface), system, refused }
+    /// For a socket that was taken over because of a region. Nil: all of it goes the selected way.
+    let path: (@Sendable (NWEndpoint) -> Path)?
 
     func makeLink(endpoint: ExternalFlowUDPEndpoint) async throws -> any ExternalFlowUDPLink {
         let remote = endpoint.network
         let id = UUID()
         do {
-            try await routes?.require(remote, flow: id)
-            try Task.checkCancellation()
             let parameters = NWParameters.udp
-            parameters.requiredInterface = interface
+            switch path?(remote) ?? .selected {
+            case .selected:
+                if try await routes?.gives(remote, flow: id, region: path != nil) ?? true { parameters.requiredInterface = interface }
+            case .on(let other): parameters.requiredInterface = other
+            case .system: break
+            case .refused: throw ExternalFlowRelayEngineError.connectionFailed
+            }
+            try Task.checkCancellation()
             let connection = NWConnection(to: remote, using: parameters)
             try await ExternalFlowRelayEngine.established(connection)
             return UDPLink(connection: connection) { [routes] in routes?.finished(id) }

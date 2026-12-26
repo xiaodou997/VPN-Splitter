@@ -100,14 +100,14 @@ private struct FlowPlan {
             filter = rules.filter(direct: outside, resolvers: resolvers, ranges: ranges)
             let (policy, sites6, sites) = rules.resolved(answers, wild: wild, filter: filter, ranges6: gate.ranges)
             self.sites = sites
-            guard policy.defaultAction == .vpn || !policy.rules.isEmpty || !resolvers.isEmpty || !rules.wildcards.isEmpty else { throw ManagedRunFailure.siteName }
+            guard rules.suffices(policy, resolvers: resolvers) else { throw ManagedRunFailure.siteName }
             let source = WireGuardPlanSource(addresses: value.interface.addresses.map(\.stringRepresentation),
                 dnsServers: resolvers.map(\.description), searchDomains: [], mtu: mtu,
                 peers: zip(value.peers, accepted).map { .init(endpoint: $0.endpoint?.stringRepresentation, allowedIPs: $1) },
                 ipv6: TunnelIPv6(defaultAction: policy.defaultAction, sites: sites6, assigned: input.part.addresses6, mtu: mtu))
             draft = try PreparedWireGuardPlan.prepare(source: source, policy: ManagedWireGuardInput.keepingDirect(policy, direct),
                 context: context, underlay: underlay, dnsSelection: resolvers.isEmpty ? rules.wildcards.isEmpty ? .keepSystemExplicitly : .answerHere(rules.wildcards) :
-                    policy.defaultAction == .vpn ? .useConfigurationAsDefault : .useConfigurationFor(rules.domains)).settings
+                    policy.defaultAction == .vpn ? .useConfigurationAsDefault : .useConfigurationFor(rules.domains), standsAlone: rules.standsAlone).settings
         } catch let error as ManagedRunFailure { throw error } catch let error as PolicyCompilationError {
             throw error.diagnostics.contains { $0.code == .infrastructureConflict } ? ManagedRunFailure.ruleConflict : .configuration
         } catch { throw ManagedRunFailure.configuration }
@@ -278,7 +278,7 @@ final class ManagedPacketFlowSession: ManagedTunnelSession {
         guard let provider, let native, let old = plan else { return }
         guard case .success(let network) = monitor.state else {
             event("network_waiting"); provider.reasserting = true
-            ManagedTunnelPaths.use(nil, old.filter, provider)
+            ManagedTunnelPaths.use(nil, old.filter, old.draft.listed, provider)
             return
         }
         event("network_changed"); lookup?.cancel(); found = nil
@@ -318,7 +318,7 @@ final class ManagedPacketFlowSession: ManagedTunnelSession {
             guard epoch.current() != nil else { return }
             plan = next
             names.use(next.resolvers, next.filter, mtu: next.mtu)
-            ManagedTunnelPaths.use(next.network, next.filter, provider)
+            ManagedTunnelPaths.use(next.network, next.filter, next.draft.listed, provider)
             epoch.authorization.recordSites(next.sites)
             guard refresh else { return }
             backend.worker.refresh(next.configuration)
@@ -340,7 +340,7 @@ final class ManagedPacketFlowSession: ManagedTunnelSession {
                 if monitor.state != .success(plan.network) { changed = true }
                 epoch.authorization.recordSites(plan.sites)
                 sites.ask(plan.resolvers)
-                ManagedTunnelPaths.use(plan.network, plan.filter, provider)
+                ManagedTunnelPaths.use(plan.network, plan.filter, plan.draft.listed, provider)
             }
             follow()
         case .failed(let failure):

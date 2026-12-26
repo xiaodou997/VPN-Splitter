@@ -51,7 +51,7 @@ class Session(unittest.TestCase):
 
     def test_scenarios_with_a_double_of_the_engine(self):
         result = self.run_tool([str(self.scenarios.result())])
-        self.assertIn("openvpn-session=PASS scenarios=40", result)
+        self.assertIn("openvpn-session=PASS scenarios=42", result)
         print(result.strip())
 
     @unittest.skipUnless(ENGINE and TOOLS, "NOT RUN: needs the built engine")

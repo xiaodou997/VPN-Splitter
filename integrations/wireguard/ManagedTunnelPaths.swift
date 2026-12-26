@@ -12,6 +12,8 @@ struct ManagedTunnelPath: Equatable, Sendable {
     var outside: [IPv4CIDR]
     /// What the VPN accepts. Empty: everything.
     var ranges: [IPv4CIDR]
+    /// What the routes already treat as the list says.
+    var listed: [IPv4CIDR]
 }
 @MainActor
 enum ManagedTunnelPaths {
@@ -19,8 +21,8 @@ enum ManagedTunnelPaths {
     private static var last: ManagedTunnelPath?
 
     /// The system works with these settings now, or the network under them is gone.
-    static func use(_ network: ManagedUnderlaySnapshot?, _ filter: ManagedTrafficRules.Filter, _ provider: NEPacketTunnelProvider?) {
-        tell(.init(physical: network?.interface, outside: filter.direct, ranges: filter.ranges ?? []), provider)
+    static func use(_ network: ManagedUnderlaySnapshot?, _ filter: ManagedTrafficRules.Filter, _ listed: [IPv4CIDR], _ provider: NEPacketTunnelProvider?) {
+        tell(.init(physical: network?.interface, outside: filter.direct, ranges: filter.ranges ?? [], listed: listed), provider)
     }
     static func end() { tell(nil, nil) }
     private static func tell(_ next: ManagedTunnelPath?, _ provider: NEPacketTunnelProvider?) {

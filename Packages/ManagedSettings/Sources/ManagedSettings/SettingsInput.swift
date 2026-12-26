@@ -37,7 +37,8 @@ public struct TunnelIPv4Address: Equatable, Sendable {
 
 /// The server for the names below wildcards when the VPN has none of its own. It exists only
 /// inside the tunnel, where the provider answers for it. An address for examples (RFC 5737), so
-/// it is in nobody's way (ADR-RULE-WILD-01).
+/// it is in nobody's way (ADR-RULE-WILD-01). It is also the one route of a tunnel that takes
+/// nothing by its address; there nobody answers.
 public enum TunnelNameServer {
     public static let address = IPv4Address(rawValue: 0xC000_0235)
 }

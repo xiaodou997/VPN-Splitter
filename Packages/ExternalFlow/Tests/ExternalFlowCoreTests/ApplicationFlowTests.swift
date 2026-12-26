@@ -464,7 +464,7 @@ final class ApplicationFlowTests: XCTestCase {
 
     func testUnansweredUDPCompletionIsNeutralForPathHealth() {
         let c = ProbeCounters()
-        c.recordRulesLoaded(1, sources: 1)
+        c.recordRulesLoaded(1, slots: 1)
         func finish(_ outcome: ExternalFlowRelayOutcome, delivered: Bool = false) {
             let flow = UUID()
             c.record(.udp, source: "a", hasHostname: false, slot: 0)
@@ -568,7 +568,7 @@ final class ApplicationFlowTests: XCTestCase {
     /// middle of a download.
     func testRunningTransferKeepsTheSessionWhileOtherConnectionsFail() throws {
         let c = ProbeCounters(), start = ContinuousClock.now
-        c.recordRulesLoaded(1, sources: 1)
+        c.recordRulesLoaded(1, slots: 1)
         func begin() -> UUID {
             let flow = UUID()
             c.record(.tcp, source: "a", hasHostname: false, slot: 0)
@@ -589,7 +589,7 @@ final class ApplicationFlowTests: XCTestCase {
     func testApplicationFailuresLatchAcrossProtocolsAndResetOnlyInANewSession() throws {
         let c = ProbeCounters()
         let legacy = ProbeCounters()
-        c.recordRulesLoaded(2, sources: 2)
+        c.recordRulesLoaded(2, slots: 2)
         let policy = try ExternalFlowPolicy(rulesWire: plan.rules)
         let evaluation = policy.evaluateWithDiagnostics(
             .init(sourceAppSigningIdentifier: a.identifier, remoteHostname: nil, destinationIPv4: nil))
@@ -645,7 +645,7 @@ final class ApplicationFlowTests: XCTestCase {
         let next = ProbeCounters()
         let flow = UUID()
         for counters in [old, next] {
-            counters.recordRulesLoaded(2, sources: 2)
+            counters.recordRulesLoaded(2, slots: 2)
             for source in [a.sources[0], b.sources[0], b.sources[0]] {
                 let match = index.match(identifier: source.identifier, code: source.code)
                 let evaluation = match.owner.map { owner in

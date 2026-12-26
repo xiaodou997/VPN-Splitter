@@ -12,8 +12,8 @@ private func policy(_ cidr: String, _ action: PolicyAction, other: PolicyAction)
     try IPv4Policy(defaultAction: other, rules: [PolicyRule(id: "target", match: .ipv4(IPv4CIDR(cidr)), action: action)])
 }
 private func prepare(_ source: OpenVPNPlanSource = source(), _ policy: IPv4Policy, context value: PlanContext = context,
-                     underlay: [InfrastructureRequirement] = []) throws -> ManagedSettingsDraft {
-    try PreparedOpenVPNPlan.prepare(source: source, policy: policy, context: value, underlay: .init(context: context, infrastructure: underlay))
+                     underlay: [InfrastructureRequirement] = [], standsAlone: Bool = false) throws -> ManagedSettingsDraft {
+    try PreparedOpenVPNPlan.prepare(source: source, policy: policy, context: value, underlay: .init(context: context, infrastructure: underlay), standsAlone: standsAlone)
 }
 
 @Test func openVPNRoutesComeFromTheRulesAlone() throws {
@@ -79,6 +79,19 @@ private func prepare(_ source: OpenVPNPlanSource = source(), _ policy: IPv4Polic
     #expect(throws: SettingsError.invalidMTU) { try draft(some, list, mtu: 1279) }
     let twice = try #require(TunnelIPv6(defaultAction: .direct, sites: site, assigned: site + site, mtu: 1400))
     #expect(throws: SettingsError.invalidAddress) { try draft(twice, list) }
+}
+/// ADR-RULE-GEO-01: only a proxy passes something in.
+@Test func aTunnelCanStandAlone() throws {
+    let source = OpenVPNPlanSource(address: "10.8.0.6", prefix: 24, servers: ["198.51.100.20"], dnsServers: [], mtu: 1400)
+    let nothing = IPv4Policy(defaultAction: .direct, rules: [])
+    #expect(throws: SettingsError.emptyVPN) { try prepare(source, nothing) }
+    var draft = try prepare(source, nothing, standsAlone: true)
+    #expect(draft.includedRoutes.map(\.cidr.description) == ["192.0.2.53/32"] && draft.listed.map(\.description) == ["192.0.2.53/32"])
+    #expect(draft.excludedRoutes.isEmpty && draft.input.dns == .keepSystemExplicitly && draft.input.ipv6 == nil)
+    // It changes nothing for a tunnel that takes everything.
+    let rest = try policy("192.0.2.0/24", .direct, other: .vpn)
+    draft = try prepare(source, rest, standsAlone: true)
+    #expect(try draft == prepare(source, rest) && draft.listed.map(\.description).contains("192.0.2.0/24"))
 }
 @Test func namesBelowWildcardsAreAnsweredInsideTheTunnel() throws {
     func source(_ answered: [String]) -> OpenVPNPlanSource {

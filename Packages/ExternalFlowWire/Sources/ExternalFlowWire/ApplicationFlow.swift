@@ -52,9 +52,18 @@ public struct ApplicationFlowPlan: Codable, Equatable, Sendable {
         }
     }
 
+    /// Public addresses that already leave directly, such as the server of the other VPN.
+    public struct Network: Codable, Hashable, Sendable {
+        public let address: UInt32, prefix: Int
+        public init(address: UInt32, prefix: Int) { self.address = address; self.prefix = prefix }
+        public func contains(_ other: UInt32) -> Bool {
+            (1...32).contains(prefix) && (address ^ other) >> UInt32(32 - prefix) == 0
+        }
+    }
+
     // V4 decoded every identity as DIRECT. A new required key makes both
     // mixed-version combinations fail even outside preference negotiation.
-    private enum CodingKeys: String, CodingKey { case applications = "assignments", interfaceIndex, scoped, resolvers, tunnel }
+    private enum CodingKeys: String, CodingKey { case applications = "assignments", regions, interfaceIndex, scoped, resolvers, direct, tunnel }
     public let applications: [Identity]
     public let interfaceIndex: UInt32
     public let scoped: Bool
@@ -62,16 +71,24 @@ public struct ApplicationFlowPlan: Codable, Equatable, Sendable {
     /// port 53 does, because they can have no direct route (ADR-EX-FLOW-16).
     public let resolvers: [UInt32]
     public static let resolverLimit = 16
+    /// Countries and regions whose addresses count for every application (ADR-RULE-GEO-01).
+    public let regions: [String]
+    public static let regionLimit = 250
+    /// Regions leave these alone.
+    public let direct: [Network]
+    public static let directLimit = 256
     /// Nil next to the VPN of another application. Otherwise the extension knows the networks
     /// itself, so the plan names none.
     public let tunnel: Tunnel?
 
-    public init(applications: [Identity], tunnel: Tunnel) {
-        self.applications = applications; self.tunnel = tunnel
-        interfaceIndex = 0; scoped = false; resolvers = []
+    public init(applications: [Identity], regions: [String] = [], tunnel: Tunnel) {
+        self.applications = applications; self.regions = regions; self.tunnel = tunnel
+        interfaceIndex = 0; scoped = false; resolvers = []; direct = []
     }
-    public init(applications: [Identity], interfaceIndex: UInt32, scoped: Bool = false, resolvers: [UInt32] = []) {
+    public init(applications: [Identity], regions: [String] = [], interfaceIndex: UInt32, scoped: Bool = false,
+                resolvers: [UInt32] = [], direct: [Network] = []) {
         tunnel = nil
+        self.regions = regions; self.direct = direct
         self.resolvers = resolvers
         self.scoped = scoped
         self.applications = applications
@@ -86,10 +103,13 @@ public struct ApplicationFlowPlan: Codable, Equatable, Sendable {
     public func sourceIndex() throws -> SourceIndex {
         let owners = Set(applications.map(\.identifier))
         guard tunnel == nil ? interfaceIndex > 0 && interfaceIndex <= Int32.max : interfaceIndex == 0 && !scoped,
-              (1...ExternalFlowRulesWire.maxRules).contains(applications.count),
-              applications.contains(where: { $0.delivery == .direct }),
+              applications.count <= ExternalFlowRulesWire.maxRules, regions.count <= Self.regionLimit,
+              !regions.isEmpty || applications.contains(where: { $0.delivery == .direct }),
+              Set(regions).count == regions.count, regions.allSatisfy(RegionTable.isCode),
+              direct.isEmpty || tunnel == nil && !regions.isEmpty, direct.count <= Self.directLimit,
+              direct.allSatisfy({ (1...32).contains($0.prefix) }),
               owners.count == applications.count, owners.allSatisfy(Self.allowed),
-              scoped || resolvers.isEmpty, resolvers.count <= Self.resolverLimit,
+              scoped || !regions.isEmpty && tunnel == nil || resolvers.isEmpty, resolvers.count <= Self.resolverLimit,
               Set(resolvers).count == resolvers.count else {
             throw ApplicationFlowError.invalid
         }
@@ -106,15 +126,19 @@ public struct ApplicationFlowPlan: Codable, Equatable, Sendable {
                 count += 1
             }
         }
-        _ = try rules.validated()
+        if !rules.rules.isEmpty { _ = try rules.validated() }
         return SourceIndex(table: table)
     }
 
     private static func allowed(_ id: String) -> Bool {
-        ExternalFlowRulesWire.validIdentifier(id) && !id.lowercased().hasPrefix("io.github.xiaodou997.vpnsplitter")
+        ExternalFlowRulesWire.validIdentifier(id) && !isOwn(id)
     }
 
     public var sourceCount: Int { applications.reduce(0) { $0 + $1.sources.count } }
+    /// What a report counts: the parts of every application, and behind them the regions.
+    public var slotCount: Int { sourceCount + regions.count }
+
+    public static func isOwn(_ identifier: String) -> Bool { identifier.lowercased().hasPrefix("io.github.xiaodou997.vpnsplitter") }
 
     public var rules: ExternalFlowRulesWire {
         .init(profileName: "Applications", rules: applications.filter { $0.delivery == .direct }.enumerated().map { index, item in
@@ -150,10 +174,12 @@ public struct ApplicationFlowPlan: Codable, Equatable, Sendable {
 }
 
 public struct ApplicationFlowRequest: Codable, Sendable {
-    public static let preference = "VPNSplitterApplicationsV8"
+    public static let preference = "VPNSplitterApplicationsV9"
     /// In its place next to this app's own tunnel: the system has to be told about IPv6 before a plan arrives.
-    public static let tunnelPreference = "VPNSplitterApplicationsTunnelV1"
-    public static let maximumBytes = 32_768
+    public static let tunnelPreference = "VPNSplitterApplicationsTunnelV2"
+    public static let maximumBytes = 65_536
+    /// For the applications alone. The rest is for the regions and the networks of the plan.
+    public static let applicationBytes = 32_768
     public let session: UUID
     public let sequence: UInt64
     public let plan: ApplicationFlowPlan?
@@ -214,9 +240,8 @@ public struct ApplicationFlowReply: Codable, Sendable {
               plan.scoped || (requested.isEmpty && request.granted.isEmpty && request.refused.isEmpty && released.isEmpty),
               session == request.session, sequence == request.sequence,
               request.plan == nil || request.plan == plan,
-              (1...ExternalFlowRulesWire.maxRules).contains(plan.applications.count),
               report.rulesLoaded == plan.applications.count,
-              (1...256).contains(sourceHits.count), sourceHits.count == plan.sourceCount,
+              (1...256 + ApplicationFlowPlan.regionLimit).contains(sourceHits.count), sourceHits.count == plan.slotCount,
               sourceHits.allSatisfy({ (0...10_000_000).contains($0) }),
               respondingFlows.count == sourceHits.count,
               report.rulesRejected == 0, report.format == ExternalFlowProbeReport.schema,
@@ -235,11 +260,17 @@ public struct ApplicationFlowReply: Codable, Sendable {
                 slot += 1
             }
         }
+        // Every program counts for a region, also one without an identity or one whose
+        // connection to elsewhere is only observed.
+        let selected = sourceHits[slot...].reduce(0, +)
+        guard selected + direct <= report.total, zip(sourceHits, respondingFlows).dropFirst(slot).allSatisfy({ (0...$0).contains($1) }) else {
+            throw ApplicationFlowError.invalid
+        }
         let started = report.relayStarted + report.relayUDPStarted
         guard !stoppedForFailures || report.relayFailed + report.relayUDPFailed >= Self.failureLimit,
               direct == report.applicationMatches,
-              sourceHits.reduce(0, +) + unverifiedSources <= report.withSourceSigningIdentifier,
-              respondingFlows.reduce(0, +) <= started, started <= direct else {
+              sourceHits[..<slot].reduce(0, +) + unverifiedSources <= report.withSourceSigningIdentifier,
+              respondingFlows.reduce(0, +) <= started, started <= direct + selected else {
             throw ApplicationFlowError.invalid
         }
         return report
