@@ -12,6 +12,8 @@
 
 2026-12-27 · S4-04/S5-04 [EX-UI-06 意外停止时发系统通知](evidence/ex-ui-06-tell-when-it-stops.md)，决策见 [ADR-EX-UI-06](adr/ADR-EX-UI-06-tell-when-it-stops.md)。开着的 VPN 或分流自己停了时弹出系统通知，说明现在怎么走，不含网站名、地址和原因，点开看窗口。用户自己关闭、切换和自动恢复时不通知。默认打开，可以在设置里关掉。离线测试和 unsigned 编译通过，没有打包安装，真机未执行，测试项已加进 [VPN 配置文件测试单](mac-test-vpn-file.md)和[网站与 IP 测试单](mac-test-sites.md)。
 
+2026-12-27 · S4-02/03 [EX-INT-20 撤掉上次留下的临时路由](evidence/ex-int-20-clean-up-what-was-left.md)，决策见 [ADR-EX-INT-20](adr/ADR-EX-INT-20-clean-up-what-was-left.md)。用户的 Mac 上分流意外停止后留下 18 条临时路由，「检查并清理」只核对、不清理，只能重启。现在后台服务会逐条和内核核对，和记录完全一致的就撤掉；更新后旧服务清理不了时换新的。意外停止的触发原因还没有找到，日志已补上。离线测试和不含引擎的 unsigned 编译通过，没有打包安装，真机未执行，测试项已加进[网站与 IP 测试单](mac-test-sites.md)。
+
 下一步：先看用户的真机结果。路由会话里旧的域名刷新入口已没有界面使用，单独清理。
 
 2026-12-26 · S4-04/S5-04 [EX-UI-04 登录时自动打开并恢复](evidence/ex-ui-04-open-at-login.md)，决策见 [ADR-EX-UI-04](adr/ADR-EX-UI-04-open-at-login.md)。设置里新增一个默认关闭的开关。打开后，重启或重新登录时应用自动打开，并继续之前开着的分流或 VPN。注销、重启和关机不再被本应用的询问或清理挡住。离线测试和苹果 SDK 编译通过，没有打包安装，真机未执行，测试项已加进[网站与 IP 测试单](mac-test-sites.md)和 [VPN 配置文件测试单](mac-test-vpn-file.md)。
