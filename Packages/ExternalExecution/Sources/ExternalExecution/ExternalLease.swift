@@ -151,9 +151,9 @@ public enum ExternalLeaseResidue {
     /// the marker in any field is not touched. Returns how many rows it removed; only a
     /// new reading of the whole table can say that nothing is left.
     public static func remove(_ routes: [ExternalLeaseRoute], driver: any ExternalRouteOperating,
-                              uptime: TimeInterval = ProcessInfo.processInfo.systemUptime) throws -> Int {
+                              uptime: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) throws -> Int {
         let table = try driver.observe()
-        try table.checkFresh(now: uptime)
+        try table.checkFresh(now: uptime()) // Asked after the reading, which would else be from the future.
         var removed = 0
         for route in routes.reversed() where table.routes.contains(where: route.matches) {
             // After a gap in the notices the driver gives no more receipts.

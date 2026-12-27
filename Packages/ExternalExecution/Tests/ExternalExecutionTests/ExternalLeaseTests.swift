@@ -1501,7 +1501,7 @@ final class ExternalLeaseJournalTests: XCTestCase {
             let named = try journal.auditCandidates(), new = try Driver()
             XCTAssertEqual(named, p.additions)
             new.rows = old.rows
-            XCTAssertEqual(try ExternalLeaseResidue.remove(named, driver: new, uptime: 101), 2)
+            XCTAssertEqual(try ExternalLeaseResidue.remove(named, driver: new, uptime: { 101 }), 2)
             XCTAssertEqual(new.rows, try snapshot().routes)
             XCTAssertTrue(new.adds.isEmpty)
             try journal.clearAuditedAbsence(routes: named, observation: new.observe(), uptime: 101)
@@ -1518,13 +1518,35 @@ final class ExternalLeaseJournalTests: XCTestCase {
                 do { try ExternalLeaseFileJournal(directory: dir, owner: getuid()).begin(session: UUID(), routes: named) }
                 let journal = try ExternalLeaseFileJournal(directory: dir, owner: getuid()), driver = try Driver()
                 driver.rows.formUnion([ours, foreign])
-                XCTAssertEqual(try ExternalLeaseResidue.remove(journal.auditCandidates(), driver: driver, uptime: 101), 1)
+                XCTAssertEqual(try ExternalLeaseResidue.remove(journal.auditCandidates(), driver: driver, uptime: { 101 }), 1)
                 XCTAssertEqual(driver.adopts, [named[0]])
                 XCTAssertTrue(driver.rows.contains(foreign))
                 XCTAssertThrowsError(try journal.clearAuditedAbsence(routes: named, observation: driver.observe(), uptime: 101))
                 XCTAssertTrue(FileManager.default.fileExists(atPath: dir.appendingPathComponent("active").path))
             }
         }
+    }
+    /// With the clock of the service: the first signed version asked for the time before the
+    /// reading, and refused every table as one from the future.
+    func testTheTableIsReadBeforeTheTimeIsTaken() throws {
+        final class Reading: ExternalRouteOperating {
+            let driver: Driver
+            init(_ driver: Driver) { self.driver = driver }
+            func observe() throws -> ExternalObservation {
+                usleep(2_000)
+                driver.capturedAt = ProcessInfo.processInfo.systemUptime
+                return try driver.observe()
+            }
+            func drainEvents() -> Bool { driver.drainEvents() }
+            func add(_ route: ExternalLeaseRoute) -> ExternalAddResult { driver.add(route) }
+            func owns(_ token: UInt64) -> Bool { driver.owns(token) }
+            func remove(_ token: UInt64) -> ExternalRemoveResult { driver.remove(token) }
+            func adopt(_ route: ExternalLeaseRoute) -> UInt64? { driver.adopt(route) }
+        }
+        let named = try plan().additions, driver = try Driver()
+        driver.rows.insert(row(named[0]))
+        XCTAssertEqual(try ExternalLeaseResidue.remove(named, driver: Reading(driver)), 1)
+        XCTAssertEqual(driver.rows, try snapshot().routes)
     }
     func testARowWithoutOurMarkDoesNotKeepTheMarker() throws {
         let named = try plan().additions, ours = row(named[0])
@@ -1549,16 +1571,16 @@ final class ExternalLeaseJournalTests: XCTestCase {
         let named = try plan().additions
         func driver(_ change: (Driver) -> Void) throws -> Driver { let d = try Driver(); d.rows.insert(row(named[0])); change(d); return d }
         for d in [try driver { $0.refusesAdoption = true }, try driver { $0.eventFailure = true }, try driver { $0.removeRefused = true }] {
-            XCTAssertEqual(try ExternalLeaseResidue.remove(named, driver: d, uptime: 101), 0)
+            XCTAssertEqual(try ExternalLeaseResidue.remove(named, driver: d, uptime: { 101 }), 0)
             XCTAssertTrue(d.rows.contains(row(named[0])))
         }
         let blind = try driver { $0.observationFailure = true }
-        XCTAssertThrowsError(try ExternalLeaseResidue.remove(named, driver: blind, uptime: 101))
+        XCTAssertThrowsError(try ExternalLeaseResidue.remove(named, driver: blind, uptime: { 101 }))
         let stale = try driver { _ in }
-        XCTAssertThrowsError(try ExternalLeaseResidue.remove(named, driver: stale, uptime: 10_000))
+        XCTAssertThrowsError(try ExternalLeaseResidue.remove(named, driver: stale, uptime: { 10_000 }))
         XCTAssertTrue(blind.adopts.isEmpty && stale.adopts.isEmpty)
         let gone = try Driver()
-        XCTAssertEqual(try ExternalLeaseResidue.remove(named, driver: gone, uptime: 101), 0)
+        XCTAssertEqual(try ExternalLeaseResidue.remove(named, driver: gone, uptime: { 101 }), 0)
         XCTAssertTrue(gone.adopts.isEmpty)
     }
     func testAuditCannotSubstituteOtherCandidates() throws {
