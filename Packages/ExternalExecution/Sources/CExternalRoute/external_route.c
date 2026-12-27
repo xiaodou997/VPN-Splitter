@@ -76,10 +76,12 @@ static int application_target(er_spec s) {
         (ip >> 20) != 0xac1 && (ip >> 16) != 0xc0a8 && (ip >> 17) != (0xc6120000u >> 17) &&
         (ip >> 8) != 0xc00000 && (ip >> 8) != 0xc00002 && (ip >> 8) != 0xc63364 && (ip >> 8) != 0xcb0071;
 }
-static int spec_valid(er_spec s) {
-    return s.prefix >= 24 && s.prefix <= 32 && s.interface_index && s.tunnel_index &&
-        s.interface_index != s.tunnel_index && unicast(s.destination) && unicast(s.gateway) &&
+static int row_valid(er_spec s) {
+    return s.prefix >= 24 && s.prefix <= 32 && s.interface_index && unicast(s.destination) && unicast(s.gateway) &&
         s.destination == (s.destination & prefix_mask(s.prefix));
+}
+static int spec_valid(er_spec s) {
+    return row_valid(s) && s.tunnel_index && s.interface_index != s.tunnel_index;
 }
 double er_continuous_seconds(void) {
     mach_timebase_info_data_t info;
@@ -212,7 +214,7 @@ static int event(er_context *c, const unsigned char *b, size_t n) {
             // Its interface scope is a distinct kernel key. Any ambiguous
             // notification or change on the physical scope still revokes.
             const int clone = RTF_HOST | RTF_WASCLONED | RTF_IFSCOPE;
-            if (c->scoped_trial && m.index == s.tunnel_index &&
+            if (c->scoped_trial && s.tunnel_index && m.index == s.tunnel_index &&
                 (m.header.rtm_flags & clone) == clone && !(m.header.rtm_flags & (RTF_STATIC | RTF_PROTO2))) continue;
             c->owned[i].receipt = 0;
         }
@@ -444,6 +446,34 @@ er_result er_add(er_context *c, er_spec s) {
     }
     return result(0, (uint64_t)c->owned[slot].receipt);
 }
+/* A receipt for a row this product wrote on an earlier socket (ADR-EX-INT-20). The
+ * caller takes the spec from the root-only marker; the kernel's own row must be the
+ * same in every field, our flags included. Writes nothing. The slot is occupied
+ * before the GET, so a change by anyone else meanwhile revokes the receipt. */
+er_result er_adopt(er_context *c, er_spec s) {
+    if (!c) return result(1, 0);
+    if (!c->writable) { diagnose(c, ER_REASON_READ_ONLY, 0, 0); return result(1, 0); }
+    if (c->scoped_trial != 2 || c->poisoned || s.scoped > 1 || !row_valid(s) ||
+        (s.scoped && !application_target(s)) || c->sequence == INT_MAX) return result(1, 0);
+    int slot = c->used;
+    for (int i = 0; i < c->used; ++i) {
+        const er_spec old = c->owned[i].spec;
+        if (old.destination == s.destination && old.prefix == s.prefix) return result(1, 0);
+        if (!old.prefix) slot = i;
+    }
+    if (slot >= ER_SESSION_LIMIT) return result(1, 0);
+    begin_stage(c, ER_STAGE_REMOVE_GET); /* A scoped key is looked up in its scope. */
+    if (slot == c->used) ++c->used;
+    c->owned[slot] = (struct er_owned){s, c->sequence + 1};
+    struct er_message m;
+    int r = exchange(c, RTM_GET, s, &m);
+    if (r || !matches(&m, s) || !er_drain(c) || !c->owned[slot].receipt) {
+        if (!r) diagnose(c, ER_REASON_OWNERSHIP, 0, 0);
+        c->owned[slot] = (struct er_owned){{0}, 0};
+        return result(r == 2 ? 2 : 1, 0);
+    }
+    return result(0, (uint64_t)c->owned[slot].receipt);
+}
 er_result er_remove(er_context *c, uint64_t token) {
     if (!c) return result(1, 0);
     if (!c->writable) { diagnose(c, ER_REASON_READ_ONLY, 0, 0); return result(1, 0); }
@@ -477,6 +507,7 @@ void er_close(er_context *c) { (void)c; }
 int32_t er_drain(er_context *c) { (void)c; return 0; }
 int32_t er_owns(er_context *c, uint64_t token) { (void)c; (void)token; return 0; }
 er_result er_add(er_context *c, er_spec s) { (void)c; (void)s; return (er_result){1, 0}; }
+er_result er_adopt(er_context *c, er_spec s) { (void)c; (void)s; return (er_result){1, 0}; }
 er_result er_remove(er_context *c, uint64_t t) { (void)c; (void)t; return (er_result){1, 0}; }
 double er_continuous_seconds(void) { struct timespec ts; return clock_gettime(CLOCK_MONOTONIC, &ts) == 0 ? ts.tv_sec + ts.tv_nsec / 1e9 : -1; }
 #endif

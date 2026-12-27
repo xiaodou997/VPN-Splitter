@@ -125,8 +125,14 @@ public protocol ExternalRouteOperating: AnyObject {
     func add(_ route: ExternalLeaseRoute) -> ExternalAddResult
     func owns(_ token: UInt64) -> Bool
     func remove(_ token: UInt64) -> ExternalRemoveResult
+    /// A receipt for a row that is in the kernel exactly as our marker names it. Writes nothing.
+    func adopt(_ route: ExternalLeaseRoute) -> UInt64?
+    /// Fixed words and numbers about the first failure.
+    var diagnosticSummary: String { get }
 }
 public extension ExternalRouteOperating {
+    func adopt(_ route: ExternalLeaseRoute) -> UInt64? { nil }
+    var diagnosticSummary: String { "" }
     var applicationScope: Bool { false }
     var scopedTrial: Bool { false }
 }
@@ -137,6 +143,25 @@ public protocol ExternalLeaseJournaling: AnyObject {
     /// domain-derived routes; the marker always names the currently owned set.
     func amend(routes: [ExternalLeaseRoute]) throws
     func finish() throws
+}
+
+/// Rows an ended session left behind (ADR-EX-INT-20).
+public enum ExternalLeaseResidue {
+    /// `routes` come from the root-only marker, `driver` is new. A row that differs from
+    /// the marker in any field is not touched. Returns how many rows it removed; only a
+    /// new reading of the whole table can say that nothing is left.
+    public static func remove(_ routes: [ExternalLeaseRoute], driver: any ExternalRouteOperating,
+                              uptime: TimeInterval = ProcessInfo.processInfo.systemUptime) throws -> Int {
+        let table = try driver.observe()
+        try table.checkFresh(now: uptime)
+        var removed = 0
+        for route in routes.reversed() where table.routes.contains(where: route.matches) {
+            // After a gap in the notices the driver gives no more receipts.
+            guard driver.drainEvents(), let token = driver.adopt(route) else { continue }
+            if case .acknowledged = driver.remove(token) { removed += 1 }
+        }
+        return removed
+    }
 }
 
 /// One foreground lease, on one worker. No GUI/actor crosses its mutable state.
@@ -155,6 +180,9 @@ public final class ExternalLeaseTransaction {
     /// First cleanup failure: fixed stage/category only, never error descriptions or route values.
     public private(set) var cleanupDiagnostic: String?
     public var ownedCount: Int { owned.count }
+    /// The notices broke off, which voids every receipt at once. Nobody touched a row that we know of.
+    public var noticesLost: Bool { !driver.drainEvents() }
+    public var routeDiagnostic: String { driver.diagnosticSummary }
     public private(set) var refreshTruncated = false
     private struct Owned { var index: Int; let token: UInt64; let route: ExternalLeaseRoute; var row: ExternalRoute?; let refreshable: Bool }
     private let plan: ExternalLeasePlan

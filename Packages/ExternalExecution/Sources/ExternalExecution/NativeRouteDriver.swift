@@ -74,6 +74,16 @@ public final class NativeExternalRouteDriver: ExternalRouteOperating {
         default: return .uncertain
         }
     }
+    public func adopt(_ route: ExternalLeaseRoute) -> UInt64? {
+        let physical = route.interface.withCString { if_nametoindex($0) }
+        guard physical > 0, physical <= UInt16.max else { return nil }
+        // The tunnel may be gone by now. It only names clones that do not count as a change.
+        let vpn = UInt16(exactly: tunnel.withCString { if_nametoindex($0) }) ?? 0
+        let result = er_adopt(context, er_spec(destination: route.destination.networkAddress.rawValue, gateway: route.gateway.rawValue,
+                                               interface_index: UInt16(physical), tunnel_index: vpn, prefix: UInt8(route.destination.prefixLength),
+                                               scoped: route.scoped ? 1 : 0))
+        return result.status == 0 ? result.token : nil
+    }
     public func remove(_ token: UInt64) -> ExternalRemoveResult {
         switch er_remove(context, token).status {
         case 0: return .acknowledged

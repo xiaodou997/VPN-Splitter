@@ -52,6 +52,7 @@ private actor RouteOwner {
     private var deadline: ContinuousClock.Instant = .now + .seconds(10)
     private var stopped = false
     private let names = NameClaim()
+    private let log = Logger(subsystem: "io.github.xiaodou997.VPNSplitter", category: "service")
     private let changes = ExternalNetworkChanges()
     private var reviews = ExternalReviewSchedule(interval: .milliseconds(400))
 
@@ -76,8 +77,7 @@ private actor RouteOwner {
                         guard message.action == .audit, routes.allSatisfy({ (24...32).contains($0.destination.prefixLength) }) else {
                             throw RouteServiceError.cleanup
                         }
-                        try journal.clearAuditedAbsence(routes: routes, observation: ExternalSystemSnapshotReader().capture(),
-                                                        uptime: ProcessInfo.processInfo.systemUptime)
+                        try clear(routes, journal)
                     }
                     stopped = true
                 case .open:
@@ -172,8 +172,9 @@ private actor RouteOwner {
                 return false
             }
         } else { lease?.watch() }
-        if let lease, lease.state != .active {
-            report("review", lease.failure)
+        // Not bound: `stop` needs the lease to go away.
+        if let state = lease?.state, state != .active {
+            report("review", lease?.failure)
             stop()
             return false
         }
@@ -186,18 +187,50 @@ private actor RouteOwner {
         let word = (error as? any RawRepresentable)?.rawValue as? String ?? "other"
         let detail = [lease?.observationErrorCode, lease?.snapshotChangeSummary, lease?.snapshotRouteChangeShapes]
             .compactMap { $0 }.joined(separator: " ")
-        Logger(subsystem: "io.github.xiaodou997.VPNSplitter", category: "service")
-            .notice("session_ended step=\(step, privacy: .public) reason=\(word, privacy: .public) \(detail, privacy: .public)")
+        log.notice("session_ended step=\(step, privacy: .public) reason=\(word, privacy: .public) \(detail, privacy: .public)")
     }
 
     @discardableResult func stop() -> Bool {
         stopped = true
         changes.stop()
         names.release() // First: until the routes are gone, answers still fit them.
-        guard let lease else { return true }
-        lease.stop()
+        guard lease != nil else { return true }
+        // From here on the marker is free: nothing else holds the lease or its journal.
+        guard let lost = end() else { return true }
+        guard lost else { return false }
+        do {
+            let journal = try ExternalLeaseFileJournal.scopeTrialHost()
+            let routes = try journal.auditCandidates()
+            if !routes.isEmpty { try clear(routes, journal) }
+            return true
+        } catch {
+            report("clear", error)
+            return false
+        }
+    }
+
+    /// Nil when everything is undone, otherwise whether the notices were lost.
+    private func end() -> Bool? {
+        guard let lease else { return nil }
         self.lease = nil
-        return lease.state == .closed && lease.ownedCount == 0
+        lease.stop()
+        guard lease.state != .closed || lease.ownedCount > 0 else { return nil }
+        let lost = lease.noticesLost
+        log.notice("""
+            session_left rows=\(lease.ownedCount, privacy: .public) notices_lost=\(lost, privacy: .public) \
+            \(lease.cleanupDiagnostic ?? "", privacy: .public) \(lease.routeDiagnostic, privacy: .public)
+            """)
+        return lost
+    }
+
+    /// Removes the rows that are still exactly what the marker names, then the marker,
+    /// if a new reading shows that none of them is left (ADR-EX-INT-20).
+    private func clear(_ routes: [ExternalLeaseRoute], _ journal: ExternalLeaseFileJournal) throws {
+        let driver = try NativeExternalRouteDriver(applicationTunnel: "") // It adds nothing, so it needs no tunnel.
+        let removed = try ExternalLeaseResidue.remove(routes, driver: driver)
+        log.notice("residue named=\(routes.count, privacy: .public) removed=\(removed, privacy: .public) \(driver.diagnosticSummary, privacy: .public)")
+        try journal.clearAuditedAbsence(routes: routes, observation: ExternalSystemSnapshotReader().capture(),
+                                        uptime: ProcessInfo.processInfo.systemUptime, marked: true)
     }
 }
 

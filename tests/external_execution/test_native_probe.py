@@ -31,6 +31,7 @@ int32_t er_drain(er_context *c) { (void)c; return 1; }
 int32_t er_owns(er_context *c,uint64_t t) { (void)c;(void)t;return 0; }
 er_result er_probe(er_context *c,er_spec s) { (void)s; if(!c->query)abort(); gets+=status?1:2; return (er_result){status,0}; }
 er_result er_add(er_context *c,er_spec s) { (void)s; if(c->query)abort(); adds++; if(status!=3)c->attempts++; return (er_result){status,status?0:1}; }
+er_result er_adopt(er_context *c,er_spec s) { (void)c;(void)s; abort(); }
 er_result er_remove(er_context *c,uint64_t t) { (void)t; if(c->query)abort(); removes++; return (er_result){1,0}; }
 er_diagnostic er_get_diagnostic(const er_context *c) {
     er_diagnostic d={0}; d.stage=status?ER_STAGE_TARGET_GET:ER_STAGE_GATEWAY_GET;

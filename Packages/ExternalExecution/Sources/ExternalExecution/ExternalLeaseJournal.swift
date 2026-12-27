@@ -196,12 +196,14 @@ public final class ExternalLeaseFileJournal: ExternalLeaseJournaling {
             return header.routes
         } catch { throw ExternalLeaseFailure.journalFailed }
     }
+    /// `marked`: only rows with our PROTO2 mark can be ours. We never write one without it,
+    /// so a row of another program at the same place says that ours is gone (ADR-EX-INT-20).
     public func clearAuditedAbsence(routes: [ExternalLeaseRoute], observation: ExternalObservation,
-                                    uptime: TimeInterval) throws {
+                                    uptime: TimeInterval, marked: Bool = false) throws {
         try observation.checkFresh(now: uptime)
         guard activeFD >= 0, auditedRoutes == routes, count == routes.count, !routes.isEmpty,
               routes.allSatisfy({ item in !observation.routes.contains { row in
-                  row.destination.prefixLength >= item.destination.prefixLength && item.destination.contains(row.destination.networkAddress)
+                  (!marked || row.flags.contains("2")) && row.destination.prefixLength >= item.destination.prefixLength && item.destination.contains(row.destination.networkAddress)
               } }) else { throw ExternalLeaseFailure.recoveryRequired }
         try finish() // Removes only the audit marker, never a kernel route.
     }

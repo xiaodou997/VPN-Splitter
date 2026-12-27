@@ -40,6 +40,9 @@ void er_close(er_context *context); /* closes the socket, NEVER deletes routes *
 int32_t er_drain(er_context *context);
 int32_t er_owns(er_context *context, uint64_t token);
 er_result er_add(er_context *context, er_spec spec);
+/* A receipt for an existing row that equals the spec in every field; tunnel_index may be 0.
+ * Only for a session context, and only for a spec from the root-only marker. */
+er_result er_adopt(er_context *context, er_spec spec);
 er_result er_remove(er_context *context, uint64_t token);
 double er_continuous_seconds(void);
 void er_install_stop_handlers(void);

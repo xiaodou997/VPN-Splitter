@@ -390,6 +390,61 @@ static int mixed_session(void) {
     er_close(c); scenarios++;
     return scenarios;
 }
+/* ADR-EX-INT-20: a new socket takes over rows whose receipts were lost as a whole. */
+static int left_rows(void) {
+    int scenarios = 0;
+    reset(); scope_mode = 2; er_context *c = er_open_application();
+    er_spec host = wanted(0x09090909u, 32, 1), site = wanted(0x08080400u, 24, 0);
+    er_result a = er_add(c, host), b = er_add(c, site); assert(a.token && b.token);
+    enqueue(wanted(0x01020304u, 32, 0), 99, 0, 777, 0, -1); // a notice nobody can read
+    assert(!er_drain(c) && !er_owns(c, a.token) && !er_owns(c, b.token));
+    assert(er_remove(c, a.token).status == 1 && !delete_calls && table_count == 2);
+    assert(er_adopt(c, host).status == 1); // never on the socket that lost them
+    er_diagnostic d = er_get_diagnostic(c); assert(d.reason == ER_REASON_EVENT && d.reply_type == 99);
+    er_close(c); c = er_open_application();
+    host.tunnel_index = site.tunnel_index = 0; // the tunnel may be gone
+    a = er_adopt(c, host); b = er_adopt(c, site);
+    assert(!a.status && !b.status && a.token != b.token && er_owns(c, a.token) && er_owns(c, b.token));
+    assert(er_adopt(c, host).status == 1 && add_calls == 2 && !delete_calls);
+    assert(er_remove(c, a.token).status == 0 && er_remove(c, b.token).status == 0);
+    assert(!table_count && delete_calls == 2 && er_remove(c, a.token).status == 1); er_close(c); scenarios++;
+
+    // Any difference to what we wrote, or no row at all: no receipt, no DELETE.
+    for (int difference = 0; difference < 6; ++difference) {
+        reset(); scope_mode = 2; c = er_open_application();
+        er_spec s = wanted(0x09090909u, 32, 1); table[table_count++] = s;
+        switch (difference) {
+        case 0: table_count = 0; break;
+        case 1: table[0].gateway++; break;
+        case 2: table[0].interface_index = 4; break;
+        case 3: table[0].scoped = 0; break;
+        case 4: table[0].prefix = 24; table[0].destination = 0x09090900u; break;
+        case 5: inject_after_get = 1; break; // touched while it is taken over
+        }
+        const int before = table_count;
+        a = er_adopt(c, s); assert(a.status && !a.token && !er_owns(c, 1));
+        assert(!delete_calls && table_count == before); er_close(c);
+    }
+    scenarios++;
+    // The flags are part of it: a static row without our mark belongs to someone else.
+    struct er_message m; memset(&m, 0, sizeof(m)); er_spec s = wanted(0x09090909u, 32, 0);
+    m.destination = s.destination; m.prefix = 32; m.gateway = s.gateway; m.index = s.interface_index;
+    m.has_destination = m.has_gateway = 1; m.header.rtm_flags = RTF_UP | RTF_GATEWAY | RTF_STATIC | RTF_HOST | RTF_PROTO2;
+    assert(matches(&m, s)); m.header.rtm_flags &= ~RTF_PROTO2; assert(!matches(&m, s)); scenarios++;
+
+    // Touched after the takeover: the receipt is revoked like any other.
+    reset(); scope_mode = 2; c = er_open_application(); table[table_count++] = s;
+    a = er_adopt(c, s); assert(a.token); enqueue(s, RTM_CHANGE, 0, 777, 0, -1);
+    assert(er_remove(c, a.token).status == 1 && !delete_calls && table_count == 1); er_close(c); scenarios++;
+
+    // Only a session socket, and only targets a session could have written.
+    reset(); c = er_open(); assert(er_adopt(c, s).status == 1); er_close(c);
+    c = er_open_query(); assert(er_adopt(c, s).status == 1); er_close(c);
+    c = er_open_application(); assert(er_adopt(NULL, s).status == 1);
+    assert(er_adopt(c, wanted(0x0a000001u, 32, 1)).status == 1 && er_adopt(c, wanted(0x08080000u, 16, 0)).status == 1);
+    assert(!get_calls && !delete_calls); er_close(c); scenarios++;
+    return scenarios;
+}
 int main(void) {
     refresh_cycles();
     int scenarios = 0;
@@ -544,7 +599,7 @@ int main(void) {
     assert(er_remove(c, another.token).status == 0 && er_owns(c, added.token));
     assert(er_remove(c, added.token).status == 0 && delete_calls == 2 && !table_count);
     er_close(c); scenarios++;
-    scenarios += mixed_session();
+    scenarios += mixed_session() + left_rows();
     printf("routing-socket-adapter=PASS scenarios=%d source=ACTUAL darwin_kernel_io=TEST_DOUBLES network=NOT_APPLIED\n", scenarios);
     return 0;
 }

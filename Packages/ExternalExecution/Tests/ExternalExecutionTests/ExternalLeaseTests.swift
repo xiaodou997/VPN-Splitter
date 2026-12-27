@@ -49,6 +49,13 @@ private final class Driver: ExternalRouteOperating {
     var removeRefused = false; var removeRetainsRow = false; var omitAddRow = false
     var afterAdd: (() -> Void)?
     var afterRemove: (() -> Void)?
+    var adopts: [ExternalLeaseRoute] = []; var refusesAdoption = false
+    func adopt(_ route: ExternalLeaseRoute) -> UInt64? {
+        adopts.append(route)
+        guard !refusesAdoption else { return nil }
+        let token = next; next += 1; receipts[token] = route; live.insert(token)
+        return token
+    }
     init(_ initial: ExternalObservation? = nil) throws { rows = try (initial ?? snapshot()).routes }
     func observe() throws -> ExternalObservation {
         observeCount += 1
@@ -1470,6 +1477,89 @@ final class ExternalLeaseJournalTests: XCTestCase {
                 try next.clearAuditedAbsence(routes: routes, observation: snapshot(), uptime: 101)
             }
         }
+    }
+    /// ADR-EX-INT-20: one unreadable notice voided all receipts, so the session could undo nothing.
+    func testRowsOfASessionThatLostItsNoticesAreRemovedByANewSocket() throws {
+        try temporary { dir in
+            let p = try plan("198.51.100.4\n203.0.113.4"), old = try Driver()
+            do {
+                let lease = ExternalLeaseTransaction(plan: p, driver: old, journal: try ExternalLeaseFileJournal(directory: dir, owner: getuid()),
+                                                     now: { 11 }, uptime: { 101 })
+                lease.start(consent: true)
+                XCTAssertEqual(lease.state, .active)
+                XCTAssertFalse(lease.noticesLost)
+                old.eventFailure = true; old.live = []
+                lease.poll()
+                XCTAssertEqual(lease.state, .recoveryRequired)
+                XCTAssertTrue(lease.noticesLost)
+                XCTAssertEqual(lease.ownedCount, 2)
+                XCTAssertEqual(lease.cleanupDiagnostic, "stage=ownershipCheck reason=unconfirmed")
+                XCTAssertTrue(old.removes.isEmpty)
+            }
+            // The lease is gone and with it the lock.
+            let journal = try ExternalLeaseFileJournal(directory: dir, owner: getuid())
+            let named = try journal.auditCandidates(), new = try Driver()
+            XCTAssertEqual(named, p.additions)
+            new.rows = old.rows
+            XCTAssertEqual(try ExternalLeaseResidue.remove(named, driver: new, uptime: 101), 2)
+            XCTAssertEqual(new.rows, try snapshot().routes)
+            XCTAssertTrue(new.adds.isEmpty)
+            try journal.clearAuditedAbsence(routes: named, observation: new.observe(), uptime: 101)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: dir.appendingPathComponent("active").path))
+        }
+    }
+    func testARowUnlikeTheMarkerStaysAndKeepsIt() throws {
+        let named = try plan("198.51.100.4\n203.0.113.4").additions, ours = row(named[0]), other = row(named[1])
+        func like(gateway: String? = nil, interface: String? = nil, flags: String? = nil) -> ExternalRoute {
+            .init(destination: other.destination, gateway: gateway ?? other.gateway, interface: interface ?? other.interface, flags: flags ?? other.flags)
+        }
+        for foreign in [like(gateway: "192.0.2.9"), like(interface: "en8"), like(flags: "UGHS"), like(flags: "UGHS2I"), like(flags: "UGHD2")] {
+            try temporary { dir in
+                do { try ExternalLeaseFileJournal(directory: dir, owner: getuid()).begin(session: UUID(), routes: named) }
+                let journal = try ExternalLeaseFileJournal(directory: dir, owner: getuid()), driver = try Driver()
+                driver.rows.formUnion([ours, foreign])
+                XCTAssertEqual(try ExternalLeaseResidue.remove(journal.auditCandidates(), driver: driver, uptime: 101), 1)
+                XCTAssertEqual(driver.adopts, [named[0]])
+                XCTAssertTrue(driver.rows.contains(foreign))
+                XCTAssertThrowsError(try journal.clearAuditedAbsence(routes: named, observation: driver.observe(), uptime: 101))
+                XCTAssertTrue(FileManager.default.fileExists(atPath: dir.appendingPathComponent("active").path))
+            }
+        }
+    }
+    func testARowWithoutOurMarkDoesNotKeepTheMarker() throws {
+        let named = try plan().additions, ours = row(named[0])
+        func like(_ gateway: String, _ flags: String) -> ExternalRoute {
+            .init(destination: ours.destination, gateway: gateway, interface: ours.interface, flags: flags)
+        }
+        for (left, clears) in [(like(ours.gateway, "UGHS"), true), (like("192.0.2.9", "UGHSI"), true),
+                               (like("192.0.2.9", "UGHS2"), false), (like(ours.gateway, "UGHS2I"), false)] {
+            try temporary { dir in
+                do { try ExternalLeaseFileJournal(directory: dir, owner: getuid()).begin(session: UUID(), routes: named) }
+                let journal = try ExternalLeaseFileJournal(directory: dir, owner: getuid())
+                XCTAssertEqual(try journal.auditCandidates(), named)
+                let table = try snapshot(rows: snapshot().routes.union([left]))
+                XCTAssertThrowsError(try journal.clearAuditedAbsence(routes: named, observation: table, uptime: 101))
+                if clears { try journal.clearAuditedAbsence(routes: named, observation: table, uptime: 101, marked: true) }
+                else { XCTAssertThrowsError(try journal.clearAuditedAbsence(routes: named, observation: table, uptime: 101, marked: true)) }
+                XCTAssertEqual(FileManager.default.fileExists(atPath: dir.appendingPathComponent("active").path), !clears)
+            }
+        }
+    }
+    func testLeftRowsStayWithoutAReceiptOrACurrentTable() throws {
+        let named = try plan().additions
+        func driver(_ change: (Driver) -> Void) throws -> Driver { let d = try Driver(); d.rows.insert(row(named[0])); change(d); return d }
+        for d in [try driver { $0.refusesAdoption = true }, try driver { $0.eventFailure = true }, try driver { $0.removeRefused = true }] {
+            XCTAssertEqual(try ExternalLeaseResidue.remove(named, driver: d, uptime: 101), 0)
+            XCTAssertTrue(d.rows.contains(row(named[0])))
+        }
+        let blind = try driver { $0.observationFailure = true }
+        XCTAssertThrowsError(try ExternalLeaseResidue.remove(named, driver: blind, uptime: 101))
+        let stale = try driver { _ in }
+        XCTAssertThrowsError(try ExternalLeaseResidue.remove(named, driver: stale, uptime: 10_000))
+        XCTAssertTrue(blind.adopts.isEmpty && stale.adopts.isEmpty)
+        let gone = try Driver()
+        XCTAssertEqual(try ExternalLeaseResidue.remove(named, driver: gone, uptime: 101), 0)
+        XCTAssertTrue(gone.adopts.isEmpty)
     }
     func testAuditCannotSubstituteOtherCandidates() throws {
         try temporary { dir in
