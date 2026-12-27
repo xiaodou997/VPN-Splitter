@@ -67,7 +67,7 @@ struct ConnectionImport: Identifiable, Sendable {
         switch content {
         case .wireGuard(let metadata, _):
             guard let part = try? ManagedConfigurationPart(metadata) else { return [] }
-            return (part.ignoresDNS ? ["局部 VPN 只选网站和 IP 时，文件里的 DNS 只用来查这些网站的地址。"] : []) +
+            return (part.ignoresDNS ? ["使用「\(SplitWay.only.name)」且只选网站和 IP 时，文件里的 DNS 只用来查这些网站的地址。"] : []) +
                 (part.ignoresIPv6 ? ["文件里的 MTU 小于 1280，IPv6 不能走 VPN。网站支持 IPv6 时，可能会直接连接。"] : []) +
                 (part.ignoresPeers ? ["已跳过只提供 IPv6 地址的服务器。"] : [])
         case .openVPN(_, _, let document):
@@ -163,7 +163,7 @@ struct ConnectionImportSheet: View {
         } else {
             Text("密钥保存在这台 Mac 的钥匙串里。").font(.callout).foregroundStyle(SplitStyle.muted)
         }
-        if !item.takesEverything { SplitNotice(text: "这份配置只允许一部分地址走 VPN，只能用「局部 VPN」。") }
+        if !item.takesEverything { SplitNotice(text: "这份配置只允许一部分地址走 VPN，只能用「\(SplitWay.only.name)」。") }
         if !item.notes.isEmpty { SplitNotice(text: item.notes.joined(separator: "\n")) }
     }
 

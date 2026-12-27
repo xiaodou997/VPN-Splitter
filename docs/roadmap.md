@@ -2,6 +2,10 @@
 
 ## 当前交付与下一步
 
+2026-12-27 · S4-04 [EX-UI-07 默认 VPN / 默认直连](adr/ADR-EX-UI-07-default-path.md)。三段开关现在是“关闭 / 默认 VPN / 默认直连”。“默认 VPN”选中的直连，“默认直连”选中的走 VPN。原清单和上次选择不变。已通过[离线回归和完整未签名编译](evidence/ex-ui-07-external-research.md)，没有打包安装，P0 由用户自行验证。下方历史记录保留当时的名称。
+
+2026-12-27 · [EX-IP6-01 / EX-INCLUDE-01 第三方 VPN 研究](external-ipv6-and-default-direct.md)。五项离线实验通过。IPv6 建议先分开诊断两种地址族的路径，再验证按应用直连。第三方“默认直连”不能简单反转现有清单，需先核实客户端支持、身份和出口。两项均未开放，保持原 VPN 的认证、路由和 DNS。
+
 2026-12-26 · S4-04/S5-04 [EX-UI-05 界面 3.0](evidence/ex-ui-05-three-questions-one-page.md)，决策见 [ADR-EX-UI-05](adr/ADR-EX-UI-05-three-questions-one-page.md)。窗口从上到下只有三件事：用哪个 VPN、怎么走、选中什么。三种 VPN 是并排的标签，关闭、全局 VPN、局部 VPN 是一个三段开关，应用、网站和 IP 是三类。清单合并成两份，三种 VPN 共用，旧清单第一次打开时自动搬过来。旧的开发版界面、Route Helper 和统一隧道候选已删除。离线测试和 unsigned 编译通过，没有打包安装，真机未执行。
 
 2026-12-26 · RULE/DNS [RULE-WILD-01 `*.example.com` 通配符](evidence/rule-wild-01-wildcard-sites.md)，决策见 [ADR-RULE-WILD-01](adr/ADR-RULE-WILD-01-wildcard-sites.md)。清单里可以写 `*.example.com`，包括它自己和所有子域名，三种 VPN 都支持。只接管这些域名的 DNS 查询，先更新路由再回答，关闭后系统恢复原来的查询方式。离线测试和 unsigned 编译通过，没有打包安装，真机未执行，测试项已加进[网站与 IP 测试单](mac-test-sites.md)和 [VPN 配置文件测试单](mac-test-vpn-file.md)。

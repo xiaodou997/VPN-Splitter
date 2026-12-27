@@ -56,9 +56,9 @@ struct SplitSummary: Equatable {
     static func resuming(managed: Bool) -> Self {
         .init(title: "正在恢复", detail: managed ? "网络可用后自动连接，不用再点" : "正在继续上次开着的分流，不用再点", tone: .busy)
     }
-    static func changing(_ way: SplitWay) -> Self { .init(title: "正在换成\(way.name)", detail: "先关闭原来的，再打开", tone: .busy) }
+    static func changing(_ way: SplitWay) -> Self { .init(title: "正在切换到「\(way.name)」", detail: "先关闭原来的，再打开", tone: .busy) }
     static func file(_ source: SplitSource, other: SplitSource?) -> Self {
-        .init(title: "添加 \(source.name) 配置文件", detail: other.map { "正在使用 \($0.name)，不受影响" } ?? "添加后，就可以选择全局或局部")
+        .init(title: "添加 \(source.name) 配置文件", detail: other.map { "正在使用 \($0.name)，不受影响" } ?? "添加后，可以选择「\(SplitWay.except.name)」或「\(SplitWay.only.name)」")
     }
     /// Another one is on.
     static func other(_ other: SplitSource, _ shown: SplitSource) -> Self {

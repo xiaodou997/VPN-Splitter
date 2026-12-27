@@ -33,7 +33,7 @@ struct SplitHelp: View {
 
     static func answers(_ source: SplitSource, _ way: SplitWay, account: Bool = false) -> [(String, String)] {
         let names = "example.com 只代表它自己，*.example.com 才包括 www 等子域名。浏览器用自己的加密 DNS 时，可能不按清单走。"
-        var all = [("怎么选？", "先在最上面选用哪个 VPN。「全局 VPN」是全部走 VPN，清单里选中的除外。「局部 VPN」是只有选中的走 VPN。清单可以选应用、网站、IP 和地区，命中任何一项就算选中。")]
+        var all = [("怎么选？", "「\(SplitWay.except.name)」下，选中的直连，其他走 VPN。「\(SplitWay.only.name)」下，选中的走 VPN，其他直连。清单里的应用、网站、IP 和地区，命中任何一项就算选中。")]
         if source == .app {
             all += [("清单里的应用打不开", "它可能需要 VPN 才能用。先在清单里关掉它，再重新打开应用。关掉后能用，就让它继续走 VPN。"),
                     ("清单里的应用还在走 VPN", "完全退出应用再打开，因为已经建立的连接不会改变。它启动的其他工具，以及无法确认身份的程序，继续走原来的 VPN。"),
@@ -45,7 +45,7 @@ struct SplitHelp: View {
                     ("网站下面写着「查不到地址」", "先看网址有没有写错。VPN 提供 DNS 时由它来查，它可能不认识这个网站。关掉这个网站就能照常打开，或请提供方确认。")]
         }
         all.append(("选了地区，还是走错了路", "地区看的是服务器的 IP 归属地，不是网站属于哪家公司，数据也不是绝对准确。" +
-                    (way == .except ? "全局时域名由 VPN 那边查询，国内网站可能得到国外的服务器地址，于是仍走 VPN。" : "") +
+                    (way == .except ? "使用「\(SplitWay.except.name)」时，VPN 的 DNS 可能为国内网站返回国外的服务器地址，于是仍走 VPN。" : "") +
                     "点「查网站走哪条路」能看到它的地址在哪里。需要固定走法时，把这个网站也加进清单。"))
         return all + [("其他网站也受影响", "它们和清单里的网站用着同一个 IP，系统按 IP 选路，分不开。需要分开时，改为选应用。"),
                 ("怎么确认生效了？", "点「查网站走哪条路」。也可以在走 VPN 和不走 VPN 的应用里，分别打开显示公网 IP 的网站，对比两边的地址。"),

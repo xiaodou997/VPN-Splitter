@@ -148,9 +148,9 @@ final class SplitProduct: ObservableObject {
     /// Nil when a press on it means something else than an explanation.
     func obstacle(_ position: SplitPosition) -> String? {
         if source == .app, position == .only {
-            return "原来的 VPN 应用已经接管了全部流量。想只让选中的走 VPN，请在上面换成 OpenVPN 或 WireGuard。"
+            return "VPN 应用只支持「\(SplitWay.except.name)」。要用「\(SplitWay.only.name)」，请换成 OpenVPN 或 WireGuard。"
         }
-        if position == .except, !takesEverything { return "这份配置文件只允许一部分地址走 VPN，不能用全局。请用「局部 VPN」。" }
+        if position == .except, !takesEverything { return "这份配置文件只允许部分地址走 VPN，请选择「\(SplitWay.only.name)」。" }
         return nil
     }
     var switchable: Bool {

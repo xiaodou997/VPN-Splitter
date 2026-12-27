@@ -21,7 +21,16 @@ enum SplitPosition: String, CaseIterable {
     case off, except, only
     init(_ way: SplitWay) { self = way == .except ? .except : .only }
     var way: SplitWay? { switch self { case .off: nil; case .except: .except; case .only: .only } }
-    var name: String { switch self { case .off: "关闭"; case .except: "全局 VPN"; case .only: "局部 VPN" } }
+    var name: String { switch self { case .off: "关闭"; case .except: "默认 VPN"; case .only: "默认直连" } }
+
+    /// The title describes unlisted traffic. The subtitle describes what the list changes.
+    func detail(for source: SplitSource) -> String {
+        switch self {
+        case .off: source == .app ? "不分流" : "不连接"
+        case .except: "选中的直连"
+        case .only: "选中的走 VPN"
+        }
+    }
 }
 
 /// What a list selects.

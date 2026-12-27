@@ -70,13 +70,13 @@ final class SiteAnswerTests: XCTestCase {
     func testBeforeTheSwitchIsOnItSaysWhatWillChange() throws {
         let rules = [site("example.com"), site("off.example.org", false)]
         func later(_ target: String, _ way: Way, _ mode: Mode) throws -> String? { try answer(target, [("93.184.216.34", way)], mode, rules, on: false).later }
-        XCTAssertEqual(try later("example.com", vpn, .app), "打开全局 VPN 后，它会直接连接。")
-        XCTAssertEqual(try later("example.net", vpn, .app), "打开全局 VPN 后不变，它不在清单里。")
-        XCTAssertEqual(try later("off.example.org", vpn, .app), "它在清单里，但开关关着。打开全局 VPN 后不变。")
-        XCTAssertEqual(try later("example.com", wifi, .only), "打开局部 VPN 后，它会走 VPN。")
-        XCTAssertEqual(try later("example.net", wifi, .only), "打开局部 VPN 后不变，它不在清单里。")
-        XCTAssertEqual(try later("example.com", wifi, .except), "打开全局 VPN 后不变。")
-        XCTAssertEqual(try later("example.net", wifi, .except), "打开全局 VPN 后，它会走 VPN。")
+        XCTAssertEqual(try later("example.com", vpn, .app), "切换到「默认 VPN」后，它会直接连接。")
+        XCTAssertEqual(try later("example.net", vpn, .app), "切换到「默认 VPN」后不变，它不在清单里。")
+        XCTAssertEqual(try later("off.example.org", vpn, .app), "它在清单里，但开关关着。切换到「默认 VPN」后不变。")
+        XCTAssertEqual(try later("example.com", wifi, .only), "切换到「默认直连」后，它会走 VPN。")
+        XCTAssertEqual(try later("example.net", wifi, .only), "切换到「默认直连」后不变，它不在清单里。")
+        XCTAssertEqual(try later("example.com", wifi, .except), "切换到「默认 VPN」后不变。")
+        XCTAssertEqual(try later("example.net", wifi, .except), "切换到「默认 VPN」后，它会走 VPN。")
         let now = try answer("example.com", [("93.184.216.34", wifi)], .only, rules, on: false)
         XCTAssertEqual(now.title, "直接连接"); XCTAssertEqual(now.reason, "VPN 还没有连接。"); XCTAssertFalse(now.differs)
         XCTAssertTrue(try answer("example.com", [("93.184.216.34", vpn)], .only, rules, on: false).reason.contains("其他 VPN"))
@@ -111,7 +111,7 @@ final class SiteAnswerTests: XCTestCase {
         XCTAssertEqual(partly.path, .unclear); XCTAssertFalse(partly.differs); XCTAssertEqual(partly.places, "中国大陆、日本")
         XCTAssertEqual(partly.rows.map(\.way), ["直接连接", "VPN（utun4）"])
         XCTAssertTrue(try answer("example.cn", [("1.2.3.4", vpn)], .app, [cn], relays: false).differs)
-        XCTAssertEqual(try answer("example.cn", [("1.2.3.4", vpn)], .app, [cn], on: false).later, "打开全局 VPN 后，它会直接连接，因为它的地址在中国大陆。")
+        XCTAssertEqual(try answer("example.cn", [("1.2.3.4", vpn)], .app, [cn], on: false).later, "切换到「默认 VPN」后，它会直接连接，因为它的地址在中国大陆。")
         // Its own entry says more than the country.
         XCTAssertEqual(try answer("example.cn", [("1.2.3.4", wifi)], .app, [cn, site("example.cn")]).list, "在清单里，要求直接连接")
         XCTAssertEqual(try answer("10.0.0.9", [("10.0.0.9", wifi)], .app, [cn]).places, "")
@@ -137,7 +137,7 @@ final class SiteAnswerTests: XCTestCase {
         let listed = try answer("example.com", [("93.184.216.34", vpn)], .only, mixed)
         XCTAssertEqual(listed.title, "走 VPN"); XCTAssertEqual(listed.list, "在清单里，要求走 VPN"); XCTAssertEqual(listed.reason, "它在清单里，已经生效。")
         XCTAssertTrue(try answer("example.com", [("93.184.216.34", wifi)], .only, mixed).differs)
-        XCTAssertEqual(try answer("example.com", [("93.184.216.34", wifi)], .only, mixed, on: false).later, "打开局部 VPN 后，它会走 VPN。")
+        XCTAssertEqual(try answer("example.com", [("93.184.216.34", wifi)], .only, mixed, on: false).later, "切换到「默认直连」后，它会走 VPN。")
         XCTAssertTrue(try answer("wiki.example.net", [("10.20.1.1", vpn)], .only, mixed).reason.contains("10.20.0.0/16"))
         let below = try answer("www.example.com", [("93.184.216.34", wifi)], .only, mixed)
         XCTAssertEqual(below.title, "看由哪个应用打开"); XCTAssertTrue(below.notes[0].contains("*.example.com"))

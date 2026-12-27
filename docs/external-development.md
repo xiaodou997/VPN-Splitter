@@ -1,5 +1,7 @@
 # 第三方 VPN：External 开发入口
 
+当前用 VPN 应用时只支持「默认 VPN」的 IPv4 例外。「默认直连」仍带锁，见[模式名称](adr/ADR-EX-UI-07-default-path.md)。[IPv6 与默认直连研究](external-ipv6-and-default-direct.md)列出了可复现的离线实验、当前限制和真机验证条件。
+
 按应用直连的正式入口是 [VPN Splitter](evidence/ex-flow-11-single-product.md)，应用包内含后台服务和扩展。开发使用 `external-flow-build --applications --sign` 及现有签名参数，生成 VPN Splitter.app。使用 `python3 -B tools/external/product-dmg.py --app "$APP" --identity "$IDENTITY"` 构建签名 DMG。脚本不自动提交公证、安装、注册或授权。
 
 要在同一个应用里连接 WireGuard，构建时再加 `--wireguard`。需要 Go，首次另加 `--fetch` 下载固定版本的引擎并核对哈希。签名描述文件须允许 packet-tunnel，缺少权限或引擎时构建失败，不产出安装包。见 [WG-INT-12](evidence/wg-int-12-wireguard-product.md)。

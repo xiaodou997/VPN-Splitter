@@ -165,7 +165,7 @@ struct SplitModeSwitch: View {
                         VStack(alignment: .leading, spacing: 1) {
                             Text(position.name).font(.system(size: small ? 14 : 15, weight: .semibold))
                                 .foregroundStyle(on && position != .off ? .white : faded(position) ? SplitStyle.muted : SplitStyle.ink)
-                            if !small { Text(detail(position)).font(.system(size: 12)).opacity(0.88) }
+                            if !small { Text(position.detail(for: product.source)).font(.system(size: 12)).opacity(0.88) }
                         }
                     }.foregroundStyle(on && position != .off ? .white : SplitStyle.muted)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -176,7 +176,7 @@ struct SplitModeSwitch: View {
                                     .matchedGeometryEffect(id: "place", in: space)
                             }
                         }.contentShape(.rect)
-                }.buttonStyle(.plain).accessibilityLabel(position.name).accessibilityHint(product.obstacle(position) ?? detail(position))
+                }.buttonStyle(.plain).accessibilityLabel(position.name).accessibilityHint(product.obstacle(position) ?? position.detail(for: product.source))
                     .accessibilityAddTraits(on ? .isSelected : [])
             }
         }.padding(inset).frame(width: small ? 320 : 528, height: small ? 52 : 70)
@@ -190,9 +190,6 @@ struct SplitModeSwitch: View {
     private func symbol(_ position: SplitPosition) -> String {
         guard product.obstacle(position) == nil else { return "lock" }
         return switch position { case .off: "power"; case .except: "globe"; case .only: "arrow.triangle.branch" }
-    }
-    private func detail(_ position: SplitPosition) -> String {
-        switch position { case .off: product.source == .app ? "不分流" : "不连接"; case .except: "选中的除外"; case .only: "只有选中的" }
     }
 }
 

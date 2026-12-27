@@ -109,7 +109,7 @@ struct SiteAnswer: Equatable {
             notes.removeAll { $0.hasPrefix("清单里有") }
             if !now.on {
                 reason = Self.off(path, external)
-                later = "打开\(now.way.name) 后，" + (whole ? "它会\(asks)，因为它的地址在\(name)。" : "它的几个地址只有一部分在\(name)，走哪条路要看连到哪一个。")
+                later = "切换到「\(now.way.name)」后，" + (whole ? "它会\(asks)，因为它的地址在\(name)。" : "它的几个地址只有一部分在\(name)，走哪条路要看连到哪一个。")
             } else if !now.relays {
                 differs = true
                 reason = "它的地址在\(name)，清单要求\(asks)，但地区现在没有生效。"
@@ -152,7 +152,7 @@ struct SiteAnswer: Equatable {
         }
         guard now.on else {
             reason = Self.off(path, external)
-            let start = "打开\(now.way.name) 后", after = isListed ? entry : other
+            let start = "切换到「\(now.way.name)」后", after = isListed ? entry : other
             var disabled = false
             if case .off = listed { disabled = true }
             later = (disabled ? "它在清单里，但开关关着。" : "") + (after != path ? "\(start)，它会\(Self.words(after))。"

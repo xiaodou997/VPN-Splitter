@@ -14,7 +14,7 @@
 
 WG-INT-10 正式集成 unsigned 已有 USER_REPORTED PASS，见 docs/evidence/wg-int-10-user-native-build.md；不是可用 VPN/签名/双出口验收。已有产物、48eee07 和 S0 单目标路径证据保留，不要求重做。无需先执行 provider-build --sign 才能推进 External。
 
-界面 3.0（docs/adr/ADR-EX-UI-05-three-questions-one-page.md）只有一个窗口，从上到下回答三件事：用哪个 VPN（VPN 应用 / OpenVPN / WireGuard 三个标签，同时只用一个）、怎么走（关闭 / 全局 VPN / 局部 VPN 三段开关）、选中什么（应用 / 网站 / IP / 地区）。清单只有两份，不走 VPN 的和走 VPN 的，三种 VPN 共用，存在 lists.json。用户文案统一叫“VPN 应用”，不再写“已有的 VPN 应用”。状态和文案都在 SplitProduct、SplitSummary、RuleRowStatus 里决定，视图不做判断。新功能放进这三层、设置或菜单，做不到的组合当场写明，不恢复侧边栏和工程状态页面。代码和离线测试完成，未打包安装，未真机验证。
+界面 3.0（docs/adr/ADR-EX-UI-05-three-questions-one-page.md）只有一个窗口，从上到下回答三件事：用哪个 VPN（VPN 应用 / OpenVPN / WireGuard 三个标签，同时只用一个）、怎么走（关闭 / 默认 VPN / 默认直连三段开关，见 docs/adr/ADR-EX-UI-07-default-path.md）、选中什么（应用 / 网站 / IP / 地区）。清单只有两份，不走 VPN 的和走 VPN 的，三种 VPN 共用，存在 lists.json。用户文案统一叫“VPN 应用”，不再写“已有的 VPN 应用”。状态和文案都在 SplitProduct、SplitSummary、RuleRowStatus 里决定，视图不做判断。新功能放进这三层、设置或菜单，做不到的组合当场写明，不恢复侧边栏和工程状态页面。代码和离线测试完成，未打包安装，未真机验证。
 
 EX-INT-01 在 Packages/ExternalCore 提供实际 macOS 只读采集、IPv4 路由形态识别和 PolicyCore DIRECT 预览。dev.sh external-run 打开和正式版相同的窗口，仅 ad-hoc 签名，没有系统权限，不能开启，数据存在自己的 Preview 目录里，不碰正式版的清单；external-build 只编译；external-test 是离线回归，无需 Go 或开发签名。原 run/test、WG/S1 源码和权限保持不变。不要把新预览说成已集成到 LocalDev 或已能应用分流。
 
@@ -34,7 +34,7 @@ LocalDev 独立工程在 apps/macos/LocalDev/，仅 ad-hoc 签名、无 NE entit
 
 macOS 26.0+、arm64、Swift/SwiftUI、纯 Swift PolicyCore、Developer ID/DMG、自有代码 MIT。主场景 Include；External 首发仅经验证的 Bypass。一次一个会话，不自动叠加隧道。
 
-不提供系统级 Kill Switch、完整 IPv6、REJECT 执行、URL 级或任意进程正则兼容。网站规则由系统解析成地址后按地址选路：`example.com` 只代表它自己；`*.example.com`（保存为 `DOMAIN-SUFFIX`）包括它和所有子域名，只接管这些域名的 DNS 查询，先更新路由再回答，见 docs/adr/ADR-RULE-WILD-01-wildcard-sites.md（代码完成、离线测试通过，未真机验证）。关键字、`www.*.com` 和 `*.com` 不支持，输入时拒绝并说明，不能当成 example.com。后台服务只登记本应用在 127.0.0.1 上的端口，不解析 DNS 报文。网站和 IP 的数量上限在应用、服务、恢复记录和 C 代码四处，改动时一起改。用 VPN 应用时，应用规则由透明代理执行，只有全局。用配置文件连接时，应用、网站和 IP 可以一起选：隧道按地址分流，选中的应用由同一扩展里的透明代理送出或送进隧道，只有应用的局部仍由系统按应用分配；代理没有运行时写明没有生效，VPN 照常，见 docs/adr/ADR-MG-APP-01-applications-in-a-connection.md（代码完成、离线测试通过，未真机验证；局部混选若真机不通过就撤回）。国家和地区（保存为 `GEOIP` 和两个字母）由同一个透明代理查目的地址，对所有应用生效，不写成路由；数据是 `third-party/dbip/regions.bin`，只用 `tools/external/regions.py` 生成，随扩展打包，应用不联网更新，要保留“IP Geolocation by DB-IP”的署名，见 docs/adr/ADR-RULE-GEO-01-regions.md（代码完成、离线测试通过，未真机验证）。不支持的策略在应用前拒绝，不能静默略过。DNS resolver 选择不等于数据路由。
+不提供系统级 Kill Switch、完整 IPv6、REJECT 执行、URL 级或任意进程正则兼容。网站规则由系统解析成地址后按地址选路：`example.com` 只代表它自己；`*.example.com`（保存为 `DOMAIN-SUFFIX`）包括它和所有子域名，只接管这些域名的 DNS 查询，先更新路由再回答，见 docs/adr/ADR-RULE-WILD-01-wildcard-sites.md（代码完成、离线测试通过，未真机验证）。关键字、`www.*.com` 和 `*.com` 不支持，输入时拒绝并说明，不能当成 example.com。后台服务只登记本应用在 127.0.0.1 上的端口，不解析 DNS 报文。网站和 IP 的数量上限在应用、服务、恢复记录和 C 代码四处，改动时一起改。用 VPN 应用时，应用规则由透明代理执行，只支持「默认 VPN」。用配置文件连接时，应用、网站和 IP 可以一起选：隧道按地址分流，选中的应用由同一扩展里的透明代理送出或送进隧道，「默认直连」只选应用时仍由系统按应用分配；代理没有运行时写明没有生效，VPN 照常，见 docs/adr/ADR-MG-APP-01-applications-in-a-connection.md（代码完成、离线测试通过，未真机验证；「默认直连」混选若真机不通过就撤回）。国家和地区（保存为 `GEOIP` 和两个字母）由同一个透明代理查目的地址，对所有应用生效，不写成路由；数据是 `third-party/dbip/regions.bin`，只用 `tools/external/regions.py` 生成，随扩展打包，应用不联网更新，要保留“IP Geolocation by DB-IP”的署名，见 docs/adr/ADR-RULE-GEO-01-regions.md（代码完成、离线测试通过，未真机验证）。不支持的策略在应用前拒绝，不能静默略过。DNS resolver 选择不等于数据路由。
 
 ## 实现与验证
 

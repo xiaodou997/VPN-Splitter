@@ -111,7 +111,7 @@ extension ManagedWireGuardInputError {
         case .outsideAllowedIPs: "这个 VPN 不提供这些地址。请检查 IP 地址或网段。"
         case .infrastructureConflict: "清单里有地址属于 VPN 服务器或系统保留地址，不能走 VPN。请先关掉它。"
         case .endpoint: "文件缺少服务器地址，或服务器只有 IPv6 地址。请向提供方确认。"
-        case .partialAllowedIPs: "这份配置只允许部分地址走 VPN。请改用「局部 VPN」。"
+        case .partialAllowedIPs: "这份配置只允许部分地址走 VPN。请改用「\(SplitWay.only.name)」。"
         case .configuration: "文件内容不完整或格式有误。请向提供方重新索取配置文件。"
         case .file: "请选择配置文件本身，大小不超过 64 KB。"
         case .ipv6: "此文件只含 IPv6 地址，暂不支持。请向提供方索取含 IPv4 的文件。"

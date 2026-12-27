@@ -134,7 +134,7 @@ struct SplitHome: View {
                 Menu {
                     ForEach(SplitWay.allCases, id: \.self) { way in
                         Button { product.show(way) } label: {
-                            let text = "\(way.entry) 的（\(way.name)用）"
+                            let text = "\(way.entry) 的（\(way.name)）"
                             if way == product.way { Label(text, systemImage: "checkmark") } else { Text(text) }
                         }
                     }
@@ -179,7 +179,7 @@ struct SplitHome: View {
     }
     private var explanation: String {
         let direct = product.way == .except
-        guard product.shownIsOn else { return "现在没有生效，打开\(product.way.name) 后开始。" }
+        guard product.shownIsOn else { return "切换到「\(product.way.name)」后才会使用这份清单。" }
         let place = kind == .address ? "地址" : "网站"
         return switch (kind, direct) {
         case (.application, true): "这些应用的流量直接连接。"

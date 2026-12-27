@@ -91,6 +91,20 @@ import ExternalCore
 final class SplitProductTests: XCTestCase {
     private let site = "9.9.9.9"
 
+    func testModeNamesKeepTheSameListsAndSavedValues() {
+        XCTAssertEqual(SplitPosition.allCases.map(\.name), ["关闭", "默认 VPN", "默认直连"])
+        XCTAssertEqual(SplitPosition.off.detail(for: .app), "不分流")
+        XCTAssertEqual(SplitPosition.off.detail(for: .wireGuard), "不连接")
+        for source in SplitSource.allCases {
+            XCTAssertEqual(SplitPosition.except.detail(for: source), "选中的直连")
+            XCTAssertEqual(SplitPosition.only.detail(for: source), "选中的走 VPN")
+        }
+        XCTAssertEqual(SplitWay(rawValue: "except")?.name, "默认 VPN")
+        XCTAssertEqual(SplitWay(rawValue: "except")?.entry, "不走 VPN")
+        XCTAssertEqual(SplitWay(rawValue: "only")?.name, "默认直连")
+        XCTAssertEqual(SplitWay(rawValue: "only")?.entry, "走 VPN")
+    }
+
     /// First use to a running split, an edit while it runs, and leaving.
     func testFromAnEmptyListToARunningSplit() async throws {
         let house = try House(); defer { house.cleanup() }
@@ -104,7 +118,7 @@ final class SplitProductTests: XCTestCase {
         product.turn(.except) // The list may still be on its way to the disk.
         XCTAssertEqual(product.position, .except); XCTAssertNil(product.notice)
         try await house.until { product.power.state == .on }
-        XCTAssertEqual(product.summary, .init(title: "全局 VPN", detail: "选中的 1 项直接连接，其他都走 VPN", tone: .on, vpn: "其他所有流量", direct: "选中的 1 项"))
+        XCTAssertEqual(product.summary, .init(title: "默认 VPN", detail: "选中的 1 项直接连接，其他都走 VPN", tone: .on, vpn: "其他所有流量", direct: "选中的 1 项"))
         XCTAssertEqual(product.status(product.rules[0]).tone, .quiet) // Connected, not yet answered.
 
         try product.editor.add("9.9.9.9, 9.9.9.9")
@@ -198,6 +212,7 @@ final class SplitProductTests: XCTestCase {
         product.turn(.except)
         XCTAssertTrue(product.notice?.text.contains("先在它里面断开") == true); XCTAssertEqual(product.power.state, .on)
         product.look(at: .app); XCTAssertNil(product.notice); XCTAssertEqual(product.position, .except)
+        XCTAssertTrue(product.obstacle(.only)?.contains("默认直连") == true)
         product.turn(.only) // Explained instead of done.
         XCTAssertEqual(product.position, .except); XCTAssertEqual(product.notice?.text, product.obstacle(.only)); XCTAssertEqual(product.way, .except)
         product.turn(.off); try await house.until { product.power.state == .off }
@@ -214,18 +229,19 @@ final class SplitProductTests: XCTestCase {
         product.look(at: .wireGuard)
         product.turn(.except) // Everything uses it; no list is needed.
         try await house.answer()
-        XCTAssertEqual(product.summary, .init(title: "全局 VPN", detail: "全部流量都走 VPN", tone: .on, vpn: "全部流量", direct: "没有流量"))
+        XCTAssertEqual(product.summary, .init(title: "默认 VPN", detail: "全部流量都走 VPN", tone: .on, vpn: "全部流量", direct: "没有流量"))
         product.turn(.only) // Nothing selected: the list is shown, and the connection stays.
         XCTAssertEqual(product.way, .only); XCTAssertEqual(product.position, .except); XCTAssertEqual(product.tunnel.phase, .connected)
         XCTAssertFalse(product.shownIsOn); XCTAssertTrue(product.notice?.text.contains("走 VPN 的应用、网站、IP 或地区") == true)
         try product.editor.add("intranet.example.com"); product.turn(.only)
-        XCTAssertEqual(product.position, .only); XCTAssertEqual(product.summary.title, "正在换成局部 VPN")
+        XCTAssertEqual(product.position, .only); XCTAssertEqual(product.summary.title, "正在切换到「默认直连」")
         try await house.until { product.tunnel.phase == .stopping }
         try await Task.sleep(for: .milliseconds(100)); XCTAssertEqual(house.vpn.deliveries, 1) // Not before the first is gone.
         house.vpn.become(.idle)
         try await house.answer()
         XCTAssertEqual(house.vpn.deliveries, 2); XCTAssertEqual(product.summary.vpn, "选中的 1 项"); XCTAssertEqual(product.connection, work)
         XCTAssertEqual(product.tunnel.run?.scope, .listed)
+        XCTAssertEqual(product.summary.title, "默认直连")
         product.turn(.off); XCTAssertEqual(product.position, .off); house.vpn.become(.idle)
         try await house.until { product.summary.title == "已关闭" }
 
