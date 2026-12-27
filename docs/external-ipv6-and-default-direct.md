@@ -11,6 +11,8 @@
 
 ## P1　第三方 VPN 的 IPv6
 
+2026-12-28 更新：[第一步的双栈选路诊断](evidence/ex-ip6-02-dual-stack-diagnosis.md)已实现并完成离线测试。下文描述研究时的起点和后续条件。IPv6 的真实应用转发仍待验证。
+
 ### 为什么要先分清原有出口
 
 一个在用的 IPv4 隧道可能完全不处理 IPv6。也可能有独立的 IPv6 隧道路由，或由原应用阻止 IPv6。只看一条 IPv4 默认路由、网卡名或有没有 AAAA，都无法区分这些情况。[Apple 的路由说明](https://developer.apple.com/documentation/networkextension/routing-your-vpn-network-traffic)描述了两种地址族各自的包含和排除规则，以及强制选路与普通路由的关系。

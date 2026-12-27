@@ -4,6 +4,7 @@ import Foundation
 import SystemConfiguration
 
 extension Notification.Name {
+    static let siteNetworkChanged = Self("VPNSplitter.SiteNetworkChanged")
     static let splitNetworkChanged = Self("VPNSplitter.NetworkChanged")
 }
 
@@ -15,14 +16,23 @@ final class ExternalNetworkEvents: ObservableObject {
     private var pending: Task<Void, Never>?
 
     @discardableResult
-    func subscribe() -> Bool {
+    func subscribe(site: Bool = false) -> Bool {
         if store != nil { return true }
-        guard let source = SCDynamicStoreCreate(nil, "VPN Splitter" as CFString, { _, _, _ in
-            NotificationCenter.default.post(name: .splitNetworkChanged, object: nil)
-        }, nil) else { return false }
-        let keys = ["State:/Network/Global/IPv4", "State:/Network/Global/DNS"]
-        let patterns = ["State:/Network/Service/[^/]+/IPv4", "State:/Network/Interface/[^/]+/IPv4",
+        // A site query observes both families, independently of the IPv4 route session.
+        let callback: SCDynamicStoreCallBack
+        if site {
+            callback = { _, _, _ in NotificationCenter.default.post(name: .siteNetworkChanged, object: nil) }
+        } else {
+            callback = { _, _, _ in NotificationCenter.default.post(name: .splitNetworkChanged, object: nil) }
+        }
+        guard let source = SCDynamicStoreCreate(nil, "VPN Splitter" as CFString, callback, nil) else { return false }
+        var keys = ["State:/Network/Global/IPv4", "State:/Network/Global/DNS"]
+        var patterns = ["State:/Network/Service/[^/]+/IPv4", "State:/Network/Interface/[^/]+/IPv4",
                         "State:/Network/Service/[^/]+/DNS"]
+        if site {
+            keys += ["State:/Network/Global/IPv6", "State:/Network/Global/Proxies"]
+            patterns += ["State:/Network/Service/[^/]+/IPv6", "State:/Network/Interface/[^/]+/IPv6"]
+        }
         guard SCDynamicStoreSetNotificationKeys(source, keys as CFArray, patterns as CFArray),
               SCDynamicStoreSetDispatchQueue(source, DispatchQueue.main) else { return false }
         store = source

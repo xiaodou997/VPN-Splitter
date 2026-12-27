@@ -118,7 +118,7 @@ final class SplitProductTests: XCTestCase {
         product.turn(.except) // The list may still be on its way to the disk.
         XCTAssertEqual(product.position, .except); XCTAssertNil(product.notice)
         try await house.until { product.power.state == .on }
-        XCTAssertEqual(product.summary, .init(title: "默认 VPN", detail: "选中的 1 项直接连接，其他都走 VPN", tone: .on, vpn: "其他所有流量", direct: "选中的 1 项"))
+        XCTAssertEqual(product.summary, .init(title: "默认 VPN", detail: "选中的 1 项直连，仅分流 IPv4", tone: .on, vpn: "其他 IPv4 流量", direct: "选中的 1 项"))
         XCTAssertEqual(product.status(product.rules[0]).tone, .quiet) // Connected, not yet answered.
 
         try product.editor.add("9.9.9.9, 9.9.9.9")

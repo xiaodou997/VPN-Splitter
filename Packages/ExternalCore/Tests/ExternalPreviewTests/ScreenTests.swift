@@ -83,6 +83,9 @@ final class ScreenTests: XCTestCase {
         try await house.saved()
         product.turn(.except); try await house.until { power.state == .on && product.sites.phase == .running }
         try await home("03-on"); try await home("03-on-addresses", .address); try await home("03-on-regions", .region); try await menu("03-on-menu")
+        let dual = SiteQuery(resolve: { _ in [try IPv4Address("203.0.114.42")] }, ways: { _ in [.tunnel("utun4")] },
+                             resolve6: { _ in [try IPv6Address("2001:db8::42")] }, ways6: { _ in [.direct("en0")] }, systemProxy: { false })
+        try await draw("20-query-dual", SiteQuerySheet(product: product, text: "example.net", query: dual), width: 520, height: 600)
         house.base.network.vpn = false; house.base.changes.note(); try await house.until { power.state == .paused(.vpn) }
         try await home("04-waits")
         house.base.network.vpn = true
@@ -135,7 +138,7 @@ final class ScreenTests: XCTestCase {
         // One question about a website, with answers that need no network.
         func question(_ name: String, _ text: String, _ addresses: [UInt32], _ way: ExternalIPv4PathProbe.Way) async throws {
             let query = SiteQuery(resolve: { _ in addresses.map(IPv4Address.init(rawValue:)) }, ways: { $0.map { _ in way } }, systemProxy: { false })
-            try await draw(name, SiteQuerySheet(product: product, text: text, query: query), width: 480, height: 470)
+            try await draw(name, SiteQuerySheet(product: product, text: text, query: query), width: 520, height: 590)
         }
         try await question("20-query-list", "intranet.example.com", [0x5DB8_D822], .tunnel("utun4"))
         try await question("20-query-differs", "https://wiki.example.com/start", [0x5DB8_D823, 0x5DB8_D824], .direct("en0"))

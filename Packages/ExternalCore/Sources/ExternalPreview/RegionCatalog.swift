@@ -41,6 +41,7 @@ struct RegionCatalog: Sendable {
     func has(_ code: String) -> Bool { code != RegionTable.unknown && table.codes.contains(code) }
     /// Nil for local addresses and those that belong to nobody.
     func code(_ address: IPv4Address) -> String? { table.code(ipv4: address.rawValue) }
+    func code(_ address: IPv6Address) -> String? { table.code(ipv6: UInt64(address.rawValue >> 64)) }
     /// Such as "2026 年 12 月".
     var date: String {
         let parts = table.month.split(separator: "-").compactMap { Int($0) }

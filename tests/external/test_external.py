@@ -15,6 +15,20 @@ ROOT = Path(__file__).resolve().parents[2]
 PACKAGE = ROOT / 'Packages/ExternalCore'
 
 class ExternalContracts(unittest.TestCase):
+    def test_ipv6_site_diagnosis_is_read_only(self):
+        probe = (PACKAGE / 'Sources/ExternalCore/ExternalIPv6PathProbe.swift').read_text()
+        preview = PACKAGE / 'Sources/ExternalPreview'
+        query = (preview / 'SiteQuery.swift').read_text() + (preview / 'SiteDiagnosis.swift').read_text()
+        for token in ['socket(AF_INET6, SOCK_DGRAM, 0)', 'getsockname(', 'getifaddrs(', 'IPV6_BOUND_IF']:
+            self.assertIn(token, probe)
+        for token in ['SOCK_STREAM', 'send(', 'sendto(', 'sendmsg(', 'write(', 'PF_ROUTE',
+                      'RTM_ADD', 'RTM_DELETE', 'connect443(', 'URLSession', 'Process()', 'NWConnection(',
+                      'UserDefaults', 'write(to:', 'Logger(', 'print(', 'setTunnelNetworkSettings(']:
+            self.assertNotIn(token, probe + query)
+        self.assertIn('ExternalSystemResolver.siteIPv6', query)
+        self.assertIn('case .v6: nil', query)
+        self.assertIn('State:/Network/Global/IPv6', (preview / 'NetworkEvents.swift').read_text())
+
     def test_package_uses_existing_policycore_without_remote_dependencies(self):
         package = json.loads(subprocess.check_output(['swift', 'package', '--package-path', str(PACKAGE), 'dump-package'], text=True, timeout=30))
         dependencies = {Path(d['fileSystem'][0]['path']).resolve() for d in package['dependencies']}

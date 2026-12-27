@@ -109,6 +109,11 @@ import PolicyCore
     init(_ environment: RouteEnvironment) { self.environment = environment }
 
     var isOpen: Bool { port != nil }
+    /// Read-only comparison for a site query. Never a grant to start or change a session.
+    var diagnosticPair: ExternalIPv6PathProbe.Pair? {
+        guard isOpen, lost == nil, let baseline else { return nil }
+        return .init(baseline.link, baseline.vpn)
+    }
     /// Hosts that no site covers. Only these have an interface-scoped row.
     var scopedHosts: Set<UInt32> {
         hosts.filter { host in !sites.contains { $0.contains(IPv4Address(rawValue: host)) } }

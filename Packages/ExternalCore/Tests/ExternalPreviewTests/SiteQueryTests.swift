@@ -15,24 +15,29 @@ final class SiteAnswerTests: XCTestCase {
     private enum Mode { case app, only, except }
     private func answer(_ target: String, _ ways: [(String, Way)], _ mode: Mode, _ rules: [ExternalSavedRule], on: Bool = true,
                         routes: [String] = [], editable: Bool = true, proxy: Bool = false, relays: Bool = true) throws -> SiteAnswer {
-        try SiteAnswer(SiteAnswer.target(target), ways.map { (address: try IPv4Address($0.0), way: $0.1) }, .init(source: mode == .app ? .app : .openVPN, way: mode == .only ? .only : .except, rules: rules, on: on,
+        try SiteAnswer(XCTUnwrap(SiteTarget(target).rule), ways.map { (address: try IPv4Address($0.0), way: $0.1) }, .init(source: mode == .app ? .app : .openVPN, way: mode == .only ? .only : .except, rules: rules, on: on,
             routes: routes.map { try IPv4CIDR($0) }, editable: editable, systemProxy: proxy,
             relays: relays, region: { $0.rawValue >> 24 == 1 ? "CN" : $0.rawValue >> 24 == 2 ? "JP" : nil }))
     }
 
     func testWhatCanBeAsked() throws {
         for text in ["example.com", " Example.com. ", "https://example.com/a?b=c#d", "http://user@example.com:8080", "example.com/path", "example.com:443"] {
-            let target = try SiteAnswer.target(text)
+            let target = try XCTUnwrap(SiteTarget(text).rule)
             XCTAssertEqual(target.kind, .domain, text); XCTAssertEqual(target.target, "example.com", text)
         }
-        XCTAssertEqual(try SiteAnswer.target("https://例子.中国/").target, "xn--fsqu00a.xn--fiqs8s")
-        XCTAssertEqual(try SiteAnswer.target("http://192.0.2.10:80/x").target, "192.0.2.10/32")
+        XCTAssertEqual(try SiteTarget("https://例子.中国/").rule?.target, "xn--fsqu00a.xn--fiqs8s")
+        XCTAssertEqual(try SiteTarget("http://192.0.2.10:80/x").rule?.target, "192.0.2.10/32")
         func refuses(_ text: String, _ expected: String) {
-            XCTAssertThrowsError(try SiteAnswer.target(text), text) { XCTAssertEqual(($0 as? SiteAnswer.Problem)?.message, expected, text) }
+            XCTAssertThrowsError(try SiteTarget(text), text) { XCTAssertEqual(($0 as? SiteAnswer.Problem)?.message, expected, text) }
         }
         for text in ["", "hello", "two words.com", "1.2.3", "file:///etc/hosts", "999.1.1.1"] { refuses(text, SiteAnswer.Problem.invalid.message) }
         refuses("192.0.2.0/24", SiteAnswer.Problem.network.message)
-        for text in ["2001:db8::1", "https://[2001:db8::1]/"] { refuses(text, SiteAnswer.Problem.ipv6.message) }
+        for text in ["2001:db8::1", "https://[2001:db8::1]/", "[2001:db8::1]:443"] {
+            XCTAssertEqual(try SiteTarget(text), .v6(try IPv6Address("2001:db8::1")))
+            XCTAssertNil(try SiteTarget(text).rule)
+        }
+        refuses("2001:db8::1/64", SiteAnswer.Problem.network.message)
+        for value in ["::", "ff02::1", "fe80::1", "::ffff:192.0.2.1"] { refuses(value, SiteAnswer.Problem.unsupported.message) }
     }
 
     /// The title is always what the system does. A list that is not followed is said so.
@@ -101,7 +106,7 @@ final class SiteAnswerTests: XCTestCase {
         let cn = ExternalSavedRule(kind: .region, target: "CN")
         let direct = try answer("example.cn", [("1.2.3.4", vpn)], .app, [cn])
         XCTAssertEqual(direct.path, .direct); XCTAssertEqual(direct.title, "直接连接"); XCTAssertEqual(direct.places, "中国大陆"); XCTAssertFalse(direct.differs)
-        XCTAssertEqual(direct.list, "地区「中国大陆」在清单里"); XCTAssertEqual(direct.rows[0].way, "直接连接")
+        XCTAssertEqual(direct.list, "地区「中国大陆」在清单里"); XCTAssertEqual(direct.rows[0].way, "VPN（utun4）")
         XCTAssertEqual(try answer("example.cn", [("1.2.3.4", vpn)], .except, [cn]).title, "直接连接")
         XCTAssertEqual(try answer("example.cn", [("1.2.3.4", wifi)], .only, [cn]).title, "走 VPN")
         // Elsewhere, partly there, not in effect, and before it is on.
@@ -109,7 +114,7 @@ final class SiteAnswerTests: XCTestCase {
         XCTAssertEqual(other.title, "走原来的 VPN"); XCTAssertEqual(other.places, "日本"); XCTAssertEqual(other.list, "不在清单里")
         let partly = try answer("example.net", [("1.2.3.4", vpn), ("2.2.3.4", vpn)], .app, [cn])
         XCTAssertEqual(partly.path, .unclear); XCTAssertFalse(partly.differs); XCTAssertEqual(partly.places, "中国大陆、日本")
-        XCTAssertEqual(partly.rows.map(\.way), ["直接连接", "VPN（utun4）"])
+        XCTAssertEqual(partly.rows.map(\.way), ["VPN（utun4）", "VPN（utun4）"])
         XCTAssertTrue(try answer("example.cn", [("1.2.3.4", vpn)], .app, [cn], relays: false).differs)
         XCTAssertEqual(try answer("example.cn", [("1.2.3.4", vpn)], .app, [cn], on: false).later, "切换到「默认 VPN」后，它会直接连接，因为它的地址在中国大陆。")
         // Its own entry says more than the country.
@@ -123,7 +128,7 @@ final class SiteAnswerTests: XCTestCase {
         XCTAssertEqual(mixed.path, .unclear); XCTAssertEqual(mixed.title, "不确定"); XCTAssertTrue(mixed.differs); XCTAssertEqual(mixed.rows.count, 2)
         XCTAssertFalse(try answer("example.net", [("93.184.216.34", wifi), ("93.184.216.35", vpn)], .app, rules).differs)
         XCTAssertEqual(try answer("example.com", [("93.184.216.34", .unknown)], .app, rules).title, "不确定")
-        XCTAssertEqual(try answer("example.com", [("93.184.216.34", .none)], .app, rules).title, "现在连不上")
+        XCTAssertEqual(try answer("example.com", [("93.184.216.34", .none)], .app, rules).title, "没有可用路径")
     }
 
     func testApplicationsDecideOrAreMentioned() throws {
@@ -174,11 +179,11 @@ final class SiteQueryTests: XCTestCase {
                               ways: { $0.map { _ in .tunnel("utun4") } }, systemProxy: { false })
         query.ask("https://example.com/private?secret", product); XCTAssertEqual(query.state, .looking)
         try await until(query) { if case .answered = $0 { true } else { false } }
-        guard case .answered(let target, let answer) = query.state else { return XCTFail() }
-        XCTAssertEqual(target.target, "example.com"); XCTAssertEqual(asked.names, ["example.com"]); XCTAssertEqual(answer.rows.count, 1)
-        XCTAssertEqual(answer.title, "走原来的 VPN"); XCTAssertTrue(answer.addable)
+        guard case .answered(let answer) = query.state else { return XCTFail() }
+        XCTAssertEqual(answer.name, "example.com"); XCTAssertEqual(asked.names, ["example.com"]); XCTAssertEqual(answer.sections.first?.rows.count, 1)
+        XCTAssertEqual(answer.sections.first?.title, "走隧道"); XCTAssertTrue(answer.addable)
         query.ask("192.0.2.10", product)
-        try await until(query) { if case .answered(let target, _) = $0 { target.kind == .ipCIDR } else { false } }
+        try await until(query) { if case .answered(let answer) = $0 { answer.name == "192.0.2.10" } else { false } }
         XCTAssertEqual(asked.names, ["example.com"])
         query.ask("nonsense", product); XCTAssertEqual(query.state, .failed(SiteAnswer.Problem.invalid.message))
         query.forget(); XCTAssertEqual(query.state, .idle)
@@ -190,13 +195,106 @@ final class SiteQueryTests: XCTestCase {
         let (product, cleanup) = try await house(); defer { cleanup() }
         let none = SiteQuery(resolve: { _ in throw ExternalError.domainResolutionFailed }, ways: { _ in XCTFail(); return [] }, systemProxy: { false })
         none.ask("typo.example.com", product)
-        try await until(none) { $0 == .failed(SiteAnswer.Problem.unanswered("typo.example.com").message) }
+        try await until(none) { $0 == .failed(SiteAnswer.Problem.failed.message) }
         let slow = SiteQuery(resolve: { _ in Thread.sleep(forTimeInterval: 0.6); return [] }, ways: { _ in [] }, systemProxy: { false }, patience: 2)
         slow.ask("slow.example.com", product)
         try await until(slow) { $0 == .failed(SiteAnswer.Problem.slow.message) }
         slow.ask("slow.example.com", product); slow.forget()
         try await Task.sleep(for: .milliseconds(300))
         XCTAssertEqual(slow.state, .idle)
+    }
+
+    func testDualStackDoesNotInferIPv6FromAWebsiteOrRegionRule() throws {
+        let rule = ExternalSavedRule(kind: .domain, target: "example.com")
+        let region = ExternalSavedRule(kind: .region, target: "CN")
+        let context = SiteAnswer.Situation(source: .app, way: .except, rules: [rule, region], on: true,
+                                           editable: true, relays: true, region6: { _ in "CN" })
+        let name = try SiteTarget("example.com")
+        let v4 = try IPv4Address("192.0.2.4"), v6 = try IPv6Address("2001:db8::4")
+        let a = try SiteDiagnosis(name, v4: .init(addresses: [v4], ways: [.direct("en0")]),
+                                   v6: .init(addresses: [v6], ways: [.tunnel("utun1")], comparison: .hasSource), now: context)
+        XCTAssertEqual(a.sections.map(\.title), ["直接连接", "走隧道"])
+        XCTAssertEqual(a.sections[1].places, "中国大陆")
+        XCTAssertEqual(a.sections[1].rows.first?.way, "隧道（utun1）")
+        XCTAssertTrue(a.sections[1].detail.contains("只分流 IPv4"))
+        XCTAssertTrue(a.sections[1].detail.contains("尚未验证能否直连"))
+        XCTAssertEqual(a.notice, "系统让 IPv4 直接连接，IPv6 走隧道。")
+        let b = try SiteDiagnosis(name, v4: .init(addresses: [v4], ways: [.tunnel("utun1")]),
+                                   v6: .init(addresses: [v6], ways: [.direct("en0")]), now: context)
+        XCTAssertTrue(b.sections[0].warning)
+        XCTAssertEqual(b.notice, "系统把 IPv4 交给隧道，IPv6 直接连接。")
+        XCTAssertFalse(b.addable)
+    }
+
+    func testIPv6OnlyAndPartialResultsAreNeverAddedAsIPv4Rules() throws {
+        let context = SiteAnswer.Situation(source: .app, way: .except, rules: [], on: true, editable: true)
+        let name = try SiteTarget("example.com")
+        let six = try IPv6Address("2001:db8::6")
+        let second = try IPv6Address("2001:db8:1::6")
+        let cases: [(SitePaths<IPv6Address>, String)] = [
+            (.init(addresses: [six], ways: [.none]), "没有可用路径"),
+            (.init(addresses: [six], ways: [.unknown]), "无法确定"),
+            (.init(addresses: [six, second], ways: [.direct("en1"), .tunnel("utun2")]), "各地址走法不同")
+        ]
+        for (paths, title) in cases {
+            let answer = try SiteDiagnosis(name, v4: .init(issue: .empty), v6: paths, now: context)
+            XCTAssertEqual(answer.sections.map(\.title), ["系统未返回地址", title])
+            XCTAssertNil(answer.notice)
+            XCTAssertFalse(answer.addable)
+        }
+        let many = (1...40).map { IPv6Address(rawValue: UInt128($0)) }
+        let limited = SitePaths<IPv6Address>.read({ many + many }, { _ in [] })
+        XCTAssertTrue(limited.truncated)
+        XCTAssertEqual(limited.ways, Array(repeating: .unknown, count: 32))
+        XCTAssertEqual(limited.addresses.count, 32)
+        XCTAssertThrowsError(try SiteDiagnosis(name, v4: .init(issue: .empty), v6: .init(issue: .empty), now: context)) {
+            XCTAssertEqual(($0 as? SiteAnswer.Problem)?.message, SiteAnswer.Problem.unanswered("example.com").message)
+        }
+    }
+
+    func testIPv6LiteralSkipsBothResolversAndNeverSavesAQuestion() async throws {
+        let (product, cleanup) = try await house(); defer { cleanup() }
+        let query = SiteQuery(resolve: { _ in XCTFail(); return [] }, ways: { _ in XCTFail(); return [] },
+                              resolve6: { _ in XCTFail(); return [] }, ways6: { _ in [.direct("en0")] }, systemProxy: { false })
+        query.ask("https://[2001:db8::42]:443/private", product)
+        try await until(query) { if case .answered = $0 { true } else { false } }
+        guard case .answered(let report) = query.state else { return XCTFail() }
+        XCTAssertEqual(report.name, "2001:db8::42")
+        XCTAssertEqual(report.sections.map(\.family), ["IPv6"])
+        XCTAssertFalse(report.addable)
+        XCTAssertTrue(product.rules.isEmpty)
+        query.invalidate()
+        guard case .failed = query.state else { return XCTFail() }
+    }
+
+    func testPartialFailureSlowFamilyAndInvalidation() async throws {
+        let (product, cleanup) = try await house(); defer { cleanup() }
+        let asked = Asked()
+        let query = SiteQuery(resolve: { _ in throw ExternalError.domainResolutionFailed }, ways: { _ in XCTFail(); return [] },
+                              resolve6: { name in
+                                  asked.note(name)
+                                  let ip = try IPv6Address("2001:db8::6")
+                                  return [ip, ip]
+                              }, ways6: { $0.map { _ in .tunnel("utun2") } }, systemProxy: { true })
+        query.ask("https://example.com/private?hidden", product)
+        try await until(query) { if case .answered = $0 { true } else { false } }
+        guard case .answered(let report) = query.state else { return XCTFail() }
+        XCTAssertEqual(asked.names, ["example.com"])
+        XCTAssertEqual(report.sections.map(\.title), ["查询失败", "走隧道"])
+        XCTAssertEqual(report.sections[1].rows.count, 1)
+        XCTAssertTrue(report.proxy)
+        let slow = SiteQuery(resolve: { _ in [try IPv4Address("192.0.2.6")] }, ways: { _ in [.direct("en0")] },
+                             resolve6: { _ in Thread.sleep(forTimeInterval: 0.65); return [] }, ways6: { _ in [] },
+                             systemProxy: { false }, patience: 6)
+        slow.ask("example.org", product)
+        try await until(slow) { if case .answered = $0 { true } else { false } }
+        guard case .answered(let partial) = slow.state else { return XCTFail() }
+        XCTAssertEqual(partial.sections.map(\.title), ["直接连接", "查询超时"])
+        slow.ask("example.com", product)
+        try await Task.sleep(for: .milliseconds(25))
+        slow.invalidate()
+        try await Task.sleep(for: .milliseconds(700))
+        XCTAssertEqual(slow.state, .failed("网络或分流设置已变化，请重新查询。"))
     }
 
     /// The real question to this Mac, about addresses that need no network and send nothing.
