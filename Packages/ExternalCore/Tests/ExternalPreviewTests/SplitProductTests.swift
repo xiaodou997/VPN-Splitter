@@ -14,6 +14,7 @@ import ExternalCore
     let product: SplitProduct
     let vpn = ConnectionPort()
     let items: LoginItems
+    let notes = Notes()
     private let secrets: SavedItems
     /// The Mac has a network.
     var online = true
@@ -52,7 +53,7 @@ import ExternalCore
             }, network: { .init(interface: gate.house?.online == false ? nil : "en0") }, defaults: base.defaults)
         product = SplitProduct(split: split, sites: sites, power: power, tunnel: tunnel,
             connections: ConnectionLibrary(drafts: ConnectionDrafts(directory: drafts), files: files, defaults: base.defaults),
-            lists: model, login: LoginStart(items.system, defaults: base.defaults), regions: ApplicationFixture.regions, defaults: base.defaults, pace: pace)
+            lists: model, login: LoginStart(items.system, defaults: base.defaults), alerts: StopAlerts(notes.system, defaults: base.defaults), regions: ApplicationFixture.regions, defaults: base.defaults, pace: pace)
         gate.house = self
     }
     /// A saved connection, by default one that may carry everything.

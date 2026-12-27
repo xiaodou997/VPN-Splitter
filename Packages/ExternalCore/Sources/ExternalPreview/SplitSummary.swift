@@ -2,6 +2,28 @@
 #if os(macOS)
 import ExternalCore
 
+/// Something that was on ended without a press, in the words of a notification (ADR-EX-UI-06).
+/// Others may read those on a locked screen, so they never have the reason, which can name a website.
+struct SplitStop: Equatable {
+    let source: SplitSource
+    let title: String
+    let text: String
+    private static let more = "点这里看原因。"
+
+    /// The VPN from a file. Not `clean`: macOS did not confirm that everything is undone.
+    static func vpn(_ source: SplitSource, clean: Bool) -> Self {
+        .init(source: source, title: "VPN 已断开", text: (clean ? "现在直接连接，不走 VPN。" : "有些设置可能没有撤销，上网可能不正常。") + more)
+    }
+    /// What went around the VPN of another application.
+    static let split = Self(source: .app, title: "分流已停止", text: "清单里的项目现在跟随原来的 VPN。" + more)
+    static let recovery = Self(source: .app, title: "分流没有正常关闭", text: "可能还留有临时设置。点这里检查并清理。")
+    /// `what` ended, everything else goes on.
+    static func part(_ what: String, _ source: SplitSource, _ way: SplitWay) -> Self {
+        let now = source == .app ? "它们现在跟随原来的 VPN，其他项目不受影响。" : way == .except ? "它们现在走 VPN。VPN 没有断开。" : "它们现在直接连接，不走 VPN。VPN 没有断开。"
+        return .init(source: source, title: what + "的分流已停止", text: now + more)
+    }
+}
+
 /// Everything the window and the menu bar say about the state, in one place: what it is,
 /// what follows from it, and what each side of the picture carries.
 struct SplitSummary: Equatable {

@@ -48,6 +48,8 @@ final class TunnelApplications: ObservableObject {
     }
     private var current: Run?
     private var job: Task<Void, Never>?
+    /// What worked and does not come back at once. Nil when it works again, or is not selected any more.
+    var onStop: ((_ what: String?) -> Void)?
 
     init(port: (any ApplicationProxyPort)?, defaults: UserDefaults = .standard, pace: SplitSwitch.Pace = .init(), beat: Duration = .seconds(2),
          regions: RegionCatalog? = .bundled,
@@ -88,12 +90,15 @@ final class TunnelApplications: ObservableObject {
 
     private func follow(_ run: Run, _ tunnel: ApplicationFlowPlan.Tunnel, _ list: @escaping List) async {
         var failures = 0
+        // What only comes and goes after its end was told is not told again.
+        var worked = false, told = false
         while run.wanted {
             // A save that is under way ends soon.
             let saved = try? await list()
             guard run.wanted else { return }
             guard let saved, saved.enabledRules.contains(where: \.kind.isProxied) else {
                 clear()
+                if worked { worked = false; told = false; onStop?(nil) }
                 await signal.wait(beat)
                 continue
             }
@@ -104,13 +109,15 @@ final class TunnelApplications: ObservableObject {
             run.work = work
             let result = await work.result
             guard run.wanted else { return }
-            guard case .failure(let reason) = result else { failures = 0; continue }
-            if ContinuousClock.now - began >= pace.proven { failures = 0 }
+            if phase == .on { worked = true }
+            guard case .failure(let reason) = result else { failures = 0; told = false; continue }
+            if ContinuousClock.now - began >= pace.proven { failures = 0; told = false }
             let passes = Self.passes(reason)
             // One failure that will pass is not worth a word.
             problem = passes && failures == 0 ? nil : Self.message(reason, tunnel, SplitKind.proxied(saved.enabledRules))
             traffic = [:]
             phase = passes ? .waiting : .failed
+            if worked, !told, problem != nil { told = true; onStop?(SplitKind.proxied(saved.enabledRules)) }
             let until = passes ? ContinuousClock.now + pace.retries[min(failures, pace.retries.count - 1)] : nil
             failures += 1
             while run.wanted, until.map({ ContinuousClock.now < $0 }) ?? true, await !changed(saved, list) {
@@ -142,7 +149,7 @@ final class TunnelApplications: ObservableObject {
                 _ = try reply.verified(for: request, plan: plan)
                 guard !reply.stoppedForFailures else { throw ApplicationSplitFailure.repeatedFailures }
                 show(reply, review)
-                if phase != .on { problem = nil; phase = .on }
+                if phase != .on { problem = nil; phase = .on; onStop?(nil) }
                 sequence += 1
                 await signal.wait(beat)
             } while await !changed(saved, list)

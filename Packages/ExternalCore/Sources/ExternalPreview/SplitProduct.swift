@@ -29,6 +29,8 @@ final class SplitProduct: ObservableObject {
     let lists: SplitListModel
     let removal: SplitRemoval
     let login: LoginStart
+    /// For the time when nobody looks at it.
+    let alerts: StopAlerts
     /// The ones this build has an engine for.
     let sources: [SplitSource]
     /// A build without the rights to change anything still shows everything.
@@ -52,20 +54,21 @@ final class SplitProduct: ObservableObject {
 
     init(split: ApplicationSplit, sites: SiteSplit, power: SplitSwitch, tunnel: ManagedConnection,
          connections: ConnectionLibrary, lists: SplitListModel, data: SplitData? = nil,
-         login: LoginStart = LoginStart(.absent), sources: [SplitSource] = SplitSource.allCases, works: Bool = true, regions: RegionCatalog? = .bundled,
+         login: LoginStart = LoginStart(.absent), alerts: StopAlerts = StopAlerts(.absent), sources: [SplitSource] = SplitSource.allCases, works: Bool = true, regions: RegionCatalog? = .bundled,
          defaults: UserDefaults = .standard, pace: SplitSwitch.Pace = .init()) {
         self.split = split; self.sites = sites; self.power = power
         self.tunnel = tunnel; self.connections = connections; self.lists = lists
-        self.login = login; self.sources = sources; self.works = works; self.regions = regions; self.pace = pace
+        self.login = login; self.alerts = alerts; self.sources = sources; self.works = works; self.regions = regions; self.pace = pace
         memory = SplitMemory(defaults: defaults)
         source = memory.source.flatMap { sources.contains($0) ? $0 : nil } ?? .app
-        removal = SplitRemoval(split: split, sites: sites, power: power, tunnel: tunnel, connections: connections, login: login, data: data)
+        removal = SplitRemoval(split: split, sites: sites, power: power, tunnel: tunnel, connections: connections, login: login, alerts: alerts, data: data)
         for changes in [split.objectWillChange, sites.objectWillChange, power.objectWillChange, tunnel.objectWillChange, tunnel.programs.objectWillChange,
-                        connections.objectWillChange, lists.objectWillChange, removal.objectWillChange, login.objectWillChange] {
+                        connections.objectWillChange, lists.objectWillChange, removal.objectWillChange, login.objectWillChange, alerts.objectWillChange] {
             subscriptions.append(changes.sink { [weak self] _ in self?.objectWillChange.send(); self?.signal.poke() })
         }
         let saved = lists.onSaved
         lists.onSaved = { [weak tunnel] in saved?(); tunnel?.programs.poke() }
+        followStops()
         adoptEarlierChoice()
     }
     convenience init() {
@@ -76,11 +79,14 @@ final class SplitProduct: ObservableObject {
                                                                        current: SplitMemory(defaults: .standard).earlier))
         }
         let lists = SplitListModel(store: store), works = ApplicationSplit.available
+        final class Click { weak var product: SplitProduct? }
+        let click = Click()
         self.init(split: split, sites: sites, power: SplitSwitch(split: split, sites: sites, lists: lists),
                   tunnel: ManagedConnection(split: split, files: files), connections: connections, lists: lists, data: .current(),
-                  login: LoginStart(.app), sources: SplitSource.allCases.filter {
+                  login: LoginStart(.app), alerts: StopAlerts(works ? .app { click.product?.openStop() } : .absent), sources: SplitSource.allCases.filter {
                       !works || $0 == .app || ManagedConnection.available && ($0 == .wireGuard || ManagedConnection.takesOpenVPN)
                   }, works: works)
+        click.product = self
     }
 
     /// The first start after a version before 3.0 goes on with the connection used there.
@@ -205,7 +211,7 @@ final class SplitProduct: ObservableObject {
     }
     private var free: Bool { power.state == .off && !tunnel.locked }
     private func begin(_ use: Use) {
-        power.dismiss(); tunnel.dismiss()
+        power.dismiss(); tunnel.dismiss(); alerts.clear()
         guard let kind = use.source.kind else { return power.turnOn(patient: resuming) }
         guard let draft = connections.current(kind), let now = lists.lists else { return }
         let run: ManagedRun
@@ -217,7 +223,35 @@ final class SplitProduct: ObservableObject {
     }
     private func turnOff() {
         job?.cancel(); wish = nil; resuming = false
-        power.turnOff(); tunnel.stop()
+        power.turnOff(); tunnel.stop(); alerts.clear()
+    }
+
+    // MARK: When it ends by itself (ADR-EX-UI-06)
+
+    private func followStops() {
+        power.onRun = { [alerts] in alerts.prepare() }
+        tunnel.onRun = { [alerts] in alerts.prepare() }
+        power.onStop = { [weak self] stop in
+            switch stop {
+            case .all: self?.tell(.split)
+            case .half(let what): self?.tell(.part(what, .app, .except))
+            case .recovery: self?.tell(.recovery)
+            }
+        }
+        tunnel.onStop = { [weak self] clean in
+            guard let self, let run = tunnel.run else { return }
+            tell(.vpn(run.source, clean: clean))
+        }
+        tunnel.programs.onStop = { [weak self] what in
+            guard let self, let what, let run = tunnel.run else { self?.alerts.clear(); return }
+            tell(.part(what, run.source, run.way))
+        }
+    }
+    private func tell(_ stop: SplitStop) { alerts.tell(stop, shown: stop.source == source) }
+    /// After a click on the notification: the window with the reason on it.
+    func openStop() {
+        if let stop = alerts.last { look(at: stop.source) }
+        alerts.openWindow()
     }
 
     // MARK: After a login (ADR-EX-UI-04)

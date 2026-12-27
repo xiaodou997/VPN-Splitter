@@ -51,11 +51,21 @@ struct SplitSettings: View {
             SplitSettingsRow(title: "在菜单栏显示", detail: "关闭窗口后，仍可在菜单栏切换。") {
                 Toggle(isOn: $preferences.menuBar) { EmptyView() }.toggleStyle(SplitSwitchStyle()).accessibilityLabel("在菜单栏显示")
             }
-            Divider()
+        }
+        SplitSettingsGroup(name: "提醒") {
             SplitSettingsRow(title: "开着时退出前提醒我", detail: "退出会同时关闭分流或断开 VPN。") {
                 Toggle(isOn: $preferences.remind) { EmptyView() }.toggleStyle(SplitSwitchStyle()).accessibilityLabel("开着时退出前提醒我")
             }
-        }
+            Divider()
+            SplitSettingsRow(title: "意外停止时通知我", detail: product.alerts.detail) {
+                if product.alerts.wanted, product.alerts.denied { Button("打开系统设置") { product.alerts.openSettings() } }
+                Toggle(isOn: Binding(get: { product.alerts.wanted }, set: { product.alerts.set($0) })) { EmptyView() }
+                    .toggleStyle(SplitSwitchStyle()).accessibilityLabel("意外停止时通知我")
+            }
+        }.task { await product.alerts.refresh() }
+            .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+                Task { await product.alerts.refresh() }
+            }
         SplitSettingsGroup(name: "启动") {
             SplitSettingsRow(title: "登录时自动打开并恢复", detail: product.login.detail) {
                 if product.login.status == .requiresApproval { Button("打开系统设置") { product.login.set(true) } } else {

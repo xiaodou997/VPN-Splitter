@@ -177,6 +177,7 @@ final class ScreenTests: XCTestCase {
         }
         UserDefaults.standard.removeObject(forKey: "splitSettingsTab")
         house.items.status = .requiresApproval; product.login.refresh()
+        house.notes.status = .denied; await product.alerts.refresh()
         try await draw("30-settings-login-denied", SplitSettings(product: product, preferences: preferences, components: licenses), width: 580, height: 520)
         // The uninstall, on parts that do nothing.
         try await draw("31-remove", SplitRemovalSheet(removal: SplitRemoval { _ in false }, offersConnections: true), width: 480)

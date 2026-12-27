@@ -155,6 +155,10 @@ final class ManagedConnection: ObservableObject {
     private var ending = false
     /// A failed start may come from the saved copy. The next one writes it again.
     private var saveAgain = false
+    /// The system has the tunnel. The server may still have to answer.
+    var onRun: (() -> Void)?
+    /// It was connected and ended without a press. False when something may be left of it.
+    var onStop: ((_ clean: Bool) -> Void)?
 
     init(enabled: Bool, files: ManagedConfigurationFiles?,
          openPort: @escaping @MainActor () throws -> any ManagedConnectionPort,
@@ -368,7 +372,8 @@ final class ManagedConnection: ObservableObject {
                 return
             }
             before = nil
-            phase = .connected; saveAgain = false; connected = true
+            phase = .connected; saveAgain = false
+            if !connected { connected = true; onRun?() }
             if let run, run.effect.relays { programs.start(run.way == .except ? .around : .through) { [weak self] in try await self?.list() } }
             observe()
         case .waiting: if !ending { phase = .waiting }
@@ -383,13 +388,16 @@ final class ManagedConnection: ObservableObject {
             Task {
                 let reason = asked ? nil : await port.lastFailure()
                 if settles { await settle() }
-                guard phase == .idle, !asked, !failed else { return }
-                if let reason {
+                guard phase == .idle, !asked else { return }
+                let clean = !failed && reason != .cleanup
+                if failed {} // The end itself went wrong, which counts more than why it came.
+                else if let reason {
                     fail(Self.message(reason), passing: Self.passes(reason))
                     if reason == .credentials || reason == .keyPassword { needs = .account }
                 }
                 else if connected { feedback = "VPN 已断开，网络恢复为直接连接。" }
                 else { fail("没有连接成功，网络设置没有改变。请重试。") }
+                if connected { onStop?(clean) }
             }
         }
     }

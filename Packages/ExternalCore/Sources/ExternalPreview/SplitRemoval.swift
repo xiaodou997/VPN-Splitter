@@ -121,12 +121,12 @@ final class SplitRemoval: ObservableObject {
 extension SplitRemoval {
     /// The parts of the product. `patience` is counted in tenths of a second.
     convenience init(split: ApplicationSplit, sites: SiteSplit, power: SplitSwitch, tunnel: ManagedConnection,
-                     connections: ConnectionLibrary, login: LoginStart, data: SplitData?, patience: Int = 900) {
+                     connections: ConnectionLibrary, login: LoginStart, alerts: StopAlerts, data: SplitData?, patience: Int = 900) {
         self.init { step in
             switch step {
             case .session:
                 if power.state == .recovery { power.recover() } else { power.turnOff() }
-                tunnel.stop()
+                tunnel.stop(); alerts.clear()
                 @MainActor func quiet() -> Bool {
                     let parts = power.parts
                     return !tunnel.locked && (power.state == .off || power.state == .recovery) && (!parts.locked || parts.recovery) &&

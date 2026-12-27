@@ -107,6 +107,13 @@ final class SplitSwitch: ObservableObject {
     private var allowedApps = false, allowedService = false
     private var job: Task<Void, Never>?
     private var whenOff: (() -> Void)?
+    /// It works, or works again after a pause.
+    var onRun: (() -> Void)?
+    /// Something that worked ended without a press, and does not come back by itself.
+    var onStop: ((Stop) -> Void)?
+    enum Stop: Equatable { case all, half(String), recovery }
+    /// The halves that worked since it was turned on, without those whose end was told.
+    private var ran: Set<Half> = []
 
     /// `workspace` is the list as it is on disk. `watch` reports network changes
     /// until it is called with nil.
@@ -149,10 +156,11 @@ final class SplitSwitch: ObservableObject {
     func turnOn(patient: Bool = false) {
         guard !wanted, job == nil, !parts.recovery, !parts.locked else { return }
         problem = nil; wanted = true; edited = false; renewed = false; ranBefore = patient
-        allowedApps = false; allowedService = false
+        allowedApps = false; allowedService = false; ran = []
         stage = .opening
         job = Task {
             await run()
+            if wanted, !ran.isEmpty { onStop?(.recovery) } // Nobody turned it off, but it could not go on.
             watch(nil)
             wanted = false; stage = .off; job = nil
             let next = whenOff
@@ -228,7 +236,10 @@ final class SplitSwitch: ObservableObject {
             let list: SavedSplitList
             do { list = try await saved() } catch { return end(.init(text: "清单没有保存成功，请检查后重新开启。")) }
             let apps = !Self.half(list, apps: true).isEmpty, targets = !Self.half(list, apps: false).isEmpty
-            guard apps || targets else { return end(.init(text: "清单里没有打开的项目，已关闭。")) }
+            guard apps || targets else {
+                ran = [] // The user switched off the last one.
+                return end(.init(text: "清单里没有打开的项目，已关闭。"))
+            }
             if let obstacle = await obstacle() {
                 guard case .paused = obstacle else { return }
                 stage = obstacle
@@ -260,6 +271,7 @@ final class SplitSwitch: ObservableObject {
         guard wanted else { return }
         self.problem = problem
         wanted = false
+        if !ran.isEmpty { onStop?(.all) }
     }
 
     /// Both parts have ended and cleaned up. False when one of them could not.
@@ -380,10 +392,14 @@ final class SplitSwitch: ObservableObject {
                 if part { apps = false } else { targets = false }
                 guard apps || targets else { return .ended(Self.explain(reason)) }
                 // The other half does what the user asked for. It goes on.
-                problem = .init(text: (part ? SplitKind.proxied(list.enabledRules) + "没有开启。" : "网站和 IP 没有开启。") + Self.explain(reason).text,
-                                remedy: Self.explain(reason).remedy)
+                let what = part ? SplitKind.proxied(list.enabledRules) : "网站和 IP ", worked = ran.remove(part ? .apps : .sites) != nil
+                problem = .init(text: what + (worked ? "的分流已停止。" : "没有开启。") + Self.explain(reason).text, remedy: Self.explain(reason).remedy)
+                if worked { onStop?(.half(what)) }
             }
+            if apps, split.phase == .running { ran.insert(.apps) }
+            if targets, sites.phase == .running { ran.insert(.sites) }
             let opening = apps && split.phase != .running || targets && sites.phase != .running
+            if !opening, stage != .on { onRun?() }
             stage = opening ? .opening : .on
             if !opening { ranBefore = true }
             await signal.wait()
