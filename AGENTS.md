@@ -48,7 +48,7 @@ S1-01 原生 Xcode 工程在 apps/macos/；操作见 docs/s1-01-build.md。tools
 
 PolicyCore 不依赖 UI、NetworkExtension、root 或系统网络 API。用户规则必须保持 first-match 等价；WireGuard 协议 AllowedIPs 与系统路由分离。IPv4ConstrainedPolicyCompiler 仅检查调用方提供的拓扑和 peer 集合，不能把 planning-only 输出直接安装；能力 presets 不是真实探测结果。
 
-Managed 通过 Network Extension，不启动第二个独立隧道。Helper 只接受身份/参数/epoch 验证后的结构化有限操作，不接受通用命令。route 退出码 0 不证明写入成功或归属。只撤销可安全认领的修改，歧义不删，不恢复整个旧路由表。正式版的后台服务可以按恢复记录逐条和内核核对，完全一致才撤，条件见 docs/adr/ADR-EX-INT-20-clean-up-what-was-left.md（代码完成、离线测试通过，未真机验证）；提示用户重启之前，先确认没有不用重启的办法。
+Managed 通过 Network Extension，不启动第二个独立隧道。Helper 只接受身份/参数/epoch 验证后的结构化有限操作，不接受通用命令。route 退出码 0 不证明写入成功或归属。只撤销可安全认领的修改，歧义不删，不恢复整个旧路由表。正式版的后台服务可以按恢复记录逐条和内核核对，完全一致才撤，条件见 docs/adr/ADR-EX-INT-20-clean-up-what-was-left.md（手动清理真机通过，会话意外结束后的自动清理未真机验证）；提示用户重启之前，先确认没有不用重启的办法。
 
 ## 安全与证据
 
