@@ -258,10 +258,15 @@ final class RouteSessionTests: XCTestCase {
         XCTAssertEqual(result.steps, ["ask", "replace", "ask"]); XCTAssertNil(result.error)
         result = await run(answers: [.cleanup, .cleanup], updated: true)
         XCTAssertEqual(result.steps, ["ask", "replace", "ask"]); XCTAssertEqual(result.error, .cleanup)
-        result = await run(answers: [.cleanup], updated: false)
-        XCTAssertEqual(result.steps, ["ask", "replace"]); XCTAssertEqual(result.error, .cleanup)
+        // It answered, but its own check did not get through.
+        result = await run(answers: [.changed, nil], updated: true)
+        XCTAssertEqual(result.steps, ["ask", "replace", "ask"]); XCTAssertNil(result.error)
+        for refusal in [RouteServiceError.cleanup, .changed] {
+            result = await run(answers: [refusal], updated: false)
+            XCTAssertEqual(result.steps, ["ask", "replace"]); XCTAssertEqual(result.error, refusal)
+        }
         // It may be busy with a session, or not answer at all. Then nobody takes its place.
-        for error in [RouteServiceError.busy, .timedOut, .unavailable, .rejected, .changed] {
+        for error in [RouteServiceError.busy, .timedOut, .unavailable, .rejected] {
             result = await run(answers: [error], updated: true)
             XCTAssertEqual(result.steps, ["ask"]); XCTAssertEqual(result.error, error)
         }

@@ -54,8 +54,8 @@ import PolicyCore
 
     /// A refusal of a service from before an update is not the last word.
     static func audit(ask: () async throws -> Void, replace: () async throws -> Bool) async throws {
-        do { try await ask() } catch RouteServiceError.cleanup {
-            guard try await replace() else { throw RouteServiceError.cleanup }
+        do { try await ask() } catch let refusal as RouteServiceError where [.cleanup, .changed].contains(refusal) {
+            guard try await replace() else { throw refusal }
             try await ask()
         }
     }
