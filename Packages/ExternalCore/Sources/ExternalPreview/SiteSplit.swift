@@ -284,7 +284,7 @@ struct SiteSelection: Equatable, Sendable {
                 phase = .idle
             } catch {
                 failed = true
-                feedback = "无法确认已清理。请保留记录并重新检查。\(Self.message(error))"
+                feedback = Self.message(error)
                 phase = .recovery
             }
         }

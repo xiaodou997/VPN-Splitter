@@ -106,7 +106,7 @@ final class SplitRemoval: ObservableObject {
         switch (step, error) {
         case (_, ManagedTransferError.busy): "另一个 VPN Splitter 正在运行。请先退出它，再重试。"
         case (.session, Failure.stillOn): "还没有停下来。请等一会儿再重试。"
-        case (.session, Failure.routes): "还不能确认临时设置已经撤销，所以后面的都没有动。请重启这台 Mac 再重试。"
+        case (.session, Failure.routes), (.session, ApplicationSplitFailure.leftover): "还不能确认临时设置已经撤销，所以后面的都没有动。请重启这台 Mac 再重试。"
         case (.session, _): "还不能确认临时设置已经撤销，所以后面的都没有动。\(SiteSplit.message(error))"
         case (.configurations, _): "没有移除成功。请重试，或在「系统设置 → VPN」里移除名称带 VPN Splitter 的配置。"
         case (.networkExtension, ApplicationSplitFailure.cancelled): "你取消了系统的确认，后面的都没有动。"

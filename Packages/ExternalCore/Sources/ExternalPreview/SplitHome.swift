@@ -99,7 +99,7 @@ struct SplitHome: View {
     @ViewBuilder private var messages: some View {
         if product.summary.recovers {
             HStack(spacing: 12) {
-                SplitNotice(text: product.notice?.text ?? "先核对并清理上次留下的临时设置。", warning: true)
+                SplitNotice(text: product.notice?.text ?? "上次留下的临时设置还没有清理。", warning: true)
                 Button("检查并清理") { product.power.recover() }.buttonStyle(SplitPrimaryStyle())
             }.padding(.bottom, 14)
         } else if let notice = product.notice {

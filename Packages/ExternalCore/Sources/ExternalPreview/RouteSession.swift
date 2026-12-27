@@ -52,6 +52,14 @@ import PolicyCore
     /// Well inside the 10 seconds after which the service ends a silent session.
     var silence: Duration = .seconds(3)
 
+    /// A refusal of a service from before an update is not the last word.
+    static func audit(ask: () async throws -> Void, replace: () async throws -> Bool) async throws {
+        do { try await ask() } catch RouteServiceError.cleanup {
+            guard try await replace() else { throw RouteServiceError.cleanup }
+            try await ask()
+        }
+    }
+
     nonisolated static var recoveryMarkerAbsent: Bool {
         var info = stat()
         return lstat("/private/var/run/io.github.xiaodou997.VPNSplitter.InterfaceTrial/active", &info) == -1 && errno == ENOENT
@@ -60,11 +68,11 @@ import PolicyCore
     static func system(capture: @escaping @MainActor () async throws -> ExternalObservation) -> Self {
         .init(capture: capture, connect: { NativeRoutePort(index: $0) },
               prepare: { try await RouteServiceClient.registerAgainIfUpdated() },
-              audit: {
+              audit: { try await audit(ask: {
                   let client = RouteServiceClient(session: UUID(), index: 0)
                   defer { client.close() }
                   try await client.send(.audit)
-              },
+              }, replace: { try await RouteServiceClient.replaceAfterRefusal() }) },
               markerAbsent: { recoveryMarkerAbsent },
               needsScopedHosts: { ExternalIPv4PathProbe.needsScopedHosts($0, sites: $1) },
               remove: { try await RouteServiceClient.removeIfRegistered() })
@@ -258,7 +266,9 @@ import PolicyCore
     func audit() async throws {
         try await serially {
             guard self.port == nil, !self.environment.markerAbsent() else { return }
-            try await self.environment.audit()
+            // The service has just tried. Another press would end the same way.
+            do { try await self.environment.audit() }
+            catch RouteServiceError.cleanup { throw ApplicationSplitFailure.leftover }
         }
     }
 

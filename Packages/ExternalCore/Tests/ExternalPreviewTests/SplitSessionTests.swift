@@ -229,11 +229,42 @@ final class RouteSessionTests: XCTestCase {
         XCTAssertFalse(routes.markerAsExpected)
         do { try await routes.join(.sites); XCTFail("Started over residue") }
         catch { XCTAssertEqual(error as? ApplicationSplitFailure, .scopeRecovery) }
+        // The service found rows that are not what it wrote down. Only a restart helps.
+        network.auditFails = true
+        do { try await routes.audit(); XCTFail("Refusal lost") }
+        catch { XCTAssertEqual(error as? ApplicationSplitFailure, .leftover) }
+        XCTAssertFalse(routes.markerAsExpected)
+        network.auditFails = false
         try await routes.audit()
         XCTAssertTrue(routes.markerAsExpected)
         network.keepsRowsAtTheEnd = false
         try await routes.join(.sites)
         try await routes.leave(.sites)
+    }
+
+    /// ADR-EX-INT-20: after an update the old service still runs, and it can only look.
+    @MainActor func testAServiceFromBeforeAnUpdateIsReplacedWhenItCannotCleanUp() async throws {
+        func run(answers: [RouteServiceError?], updated: Bool) async -> (steps: [String], error: RouteServiceError?) {
+            var steps: [String] = [], left = answers
+            do {
+                try await RouteEnvironment.audit(ask: { steps.append("ask"); if let error = left.removeFirst() { throw error } },
+                                                 replace: { steps.append("replace"); return updated })
+                return (steps, nil)
+            } catch { return (steps, error as? RouteServiceError) }
+        }
+        var result = await run(answers: [nil], updated: true)
+        XCTAssertEqual(result.steps, ["ask"]); XCTAssertNil(result.error)
+        result = await run(answers: [.cleanup, nil], updated: true)
+        XCTAssertEqual(result.steps, ["ask", "replace", "ask"]); XCTAssertNil(result.error)
+        result = await run(answers: [.cleanup, .cleanup], updated: true)
+        XCTAssertEqual(result.steps, ["ask", "replace", "ask"]); XCTAssertEqual(result.error, .cleanup)
+        result = await run(answers: [.cleanup], updated: false)
+        XCTAssertEqual(result.steps, ["ask", "replace"]); XCTAssertEqual(result.error, .cleanup)
+        // It may be busy with a session, or not answer at all. Then nobody takes its place.
+        for error in [RouteServiceError.busy, .timedOut, .unavailable, .rejected, .changed] {
+            result = await run(answers: [error], updated: true)
+            XCTAssertEqual(result.steps, ["ask"]); XCTAssertEqual(result.error, error)
+        }
     }
 
     @MainActor func testAFailedOpeningLeavesNoSession() async throws {
@@ -389,6 +420,13 @@ final class SiteSplitTests: XCTestCase {
         XCTAssertTrue(f.sites.locked)
         f.start([block])
         XCTAssertEqual(f.sites.phase, .recovery)
+        XCTAssertEqual(f.sites.feedback, "上次的临时设置还没有清理完。请点「检查并清理」。")
+        f.network.auditFails = true
+        f.sites.recover()
+        try await f.wait(.recovery)
+        XCTAssertEqual(f.sites.feedback, ApplicationSplitFailure.leftover.message)
+        XCTAssertTrue(ApplicationSplitFailure.leftover.message.contains("在方便时重启这台 Mac"))
+        f.network.auditFails = false
         f.sites.recover()
         try await f.wait(.idle)
         XCTAssertFalse(f.network.marker)

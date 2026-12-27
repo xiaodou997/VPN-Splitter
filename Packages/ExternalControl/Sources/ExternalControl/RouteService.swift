@@ -214,10 +214,19 @@ public enum RouteServiceIdentity {
     /// for a new registration when the executable has changed (ADR-EX-INT-18).
     /// The caller has checked that no session or recovery record exists.
     public static func registerAgainIfUpdated() async throws {
-        guard status == .enabled, try registeredCode != bundledCode() else { return }
+        _ = try await replaceIfUpdated { try await unregisterEvenIfSilent() }
+    }
+    /// The running service could not clean up. An older one may only be able to look, so
+    /// the one in this app takes its place (ADR-EX-INT-20). It holds no session: it takes one
+    /// connection at a time and has just answered ours. False when it is the same one.
+    public static func replaceAfterRefusal() async throws -> Bool {
+        try await replaceIfUpdated { try await service.unregister() }
+    }
+    private static func replaceIfUpdated(_ unregister: @escaping @MainActor () async throws -> Void) async throws -> Bool {
+        guard status == .enabled, try registeredCode != bundledCode() else { return false }
         // Not cancelled with the caller: never stop between the two steps.
         try await Task { @MainActor in
-            try await unregisterEvenIfSilent()
+            try await unregister()
             // macOS can refuse a registration for a moment after the removal.
             for delay in [0, 500, 1000, 2000] {
                 try await Task.sleep(for: .milliseconds(delay))
@@ -225,6 +234,7 @@ public enum RouteServiceIdentity {
                 catch RouteServiceError.registration where delay < 2000 { continue }
             }
         }.value
+        return true
     }
 
     private static func unregisterEvenIfSilent() async throws {
@@ -304,7 +314,7 @@ public enum RouteServiceIdentity {
         let data: Data = try await withCheckedThrowingContinuation { continuation in
             waiting = (request.id, continuation)
             timeout = Task { [weak self] in
-                do { try await Task.sleep(for: .seconds(request.action == .stop ? 45 : 8)) } catch { return }
+                do { try await Task.sleep(for: .seconds([.stop, .audit].contains(request.action) ? 45 : 8)) } catch { return }
                 self?.finish(request.id, result: .failure(RouteServiceError.timedOut))
             }
             let remote = connection.remoteObjectProxyWithErrorHandler { [weak self] error in

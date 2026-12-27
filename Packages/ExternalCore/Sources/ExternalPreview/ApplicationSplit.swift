@@ -13,7 +13,7 @@ import ExternalFlowWire
 enum ApplicationSplitFailure: Error {
     case conflict, unsupported, missing, changed, network, ownership, approval, install, response, timeout, capacity, bindings
     case vpnMissing, ambiguous, restart, cancelled, invalidExtension, interfaceMissing, restricted, names
-    case originalRoute, noDirectRoute, handshake, repeatedFailures, scopeRecovery, signer, removal, checkRefused, configurationRefused, regions
+    case originalRoute, noDirectRoute, handshake, repeatedFailures, scopeRecovery, leftover, signer, removal, checkRefused, configurationRefused, regions
     var message: String {
         switch self {
         case .checkRefused: "开启前要试着直接连接 223.5.5.5，但系统正用它做 DNS，或另有程序指定了它走哪条路，所以没有开启。请换一个 DNS 后再试。"
@@ -21,7 +21,8 @@ enum ApplicationSplitFailure: Error {
         case .removal: "macOS 没有移除网络扩展。请重试；仍不行时重启这台 Mac 再试。"
         case .regions: "这个版本的地区数据不完整，不能按地区分流。请重新安装完整的 VPN Splitter，或先关掉清单里的地区。"
         case .signer: "有应用换了开发者签名。请先从清单移除它，确认来源后再重新添加。"
-        case .scopeRecovery: "上次的临时路由还没有确认清理。请检查网络后再试。"
+        case .scopeRecovery: "上次的临时设置还没有清理完。请点「检查并清理」。"
+        case .leftover: "有些临时设置被其他程序改过，所以没有动。请在方便时重启这台 Mac，重启后它们就没有了。在那之前不能分流，原来的 VPN 可以照常使用。"
         case .originalRoute: "无法确认其他流量仍走原来的 VPN，所以没有继续。请检查原来的 VPN。"
         case .noDirectRoute: "当前网络不能绕过 VPN 直接连接，现在都走原来的 VPN。请检查网络，或换一个网络再试。"
         case .handshake: "试着直接连接 223.5.5.5 没有成功，所以没有开启。现在都走原来的 VPN。请检查网络后重试。"
@@ -722,7 +723,7 @@ final class ApplicationSplit: ObservableObject {
                     "已关闭，都重新走原来的 VPN。")
                 phase = .idle
             } catch {
-                feedback = "无法确认已清理。请保留记录并重新检查。\(Self.message(error))"
+                feedback = Self.message(error)
                 phase = .recovery
             }
         }
