@@ -10,6 +10,8 @@
 
 2026-12-27 · RULE/EX-02 [RULE-GEO-01 按国家或地区分流](evidence/rule-geo-01-regions.md)，决策见 [ADR-RULE-GEO-01](adr/ADR-RULE-GEO-01-regions.md)。清单里多了“地区”一类，例如全局 VPN 里选中国大陆，国内的服务器直接连接，其他的走 VPN。对所有应用生效，三种 VPN 都能用，改地区不用重新连接。由扩展里的透明代理查目的地址，不写成路由；数据来自 DB-IP，随应用打包。离线测试和 unsigned 编译通过，真机未执行，测试项已加进[网站与 IP 测试单](mac-test-sites.md)和 [VPN 配置文件测试单](mac-test-vpn-file.md)。
 
+2026-12-27 · S4-04/S5-04 [EX-UI-06 意外停止时发系统通知](evidence/ex-ui-06-tell-when-it-stops.md)，决策见 [ADR-EX-UI-06](adr/ADR-EX-UI-06-tell-when-it-stops.md)。开着的 VPN 或分流自己停了时弹出系统通知，说明现在怎么走，不含网站名、地址和原因，点开看窗口。用户自己关闭、切换和自动恢复时不通知。默认打开，可以在设置里关掉。离线测试和 unsigned 编译通过，没有打包安装，真机未执行，测试项已加进 [VPN 配置文件测试单](mac-test-vpn-file.md)和[网站与 IP 测试单](mac-test-sites.md)。
+
 下一步：先看用户的真机结果。路由会话里旧的域名刷新入口已没有界面使用，单独清理。
 
 2026-12-26 · S4-04/S5-04 [EX-UI-04 登录时自动打开并恢复](evidence/ex-ui-04-open-at-login.md)，决策见 [ADR-EX-UI-04](adr/ADR-EX-UI-04-open-at-login.md)。设置里新增一个默认关闭的开关。打开后，重启或重新登录时应用自动打开，并继续之前开着的分流或 VPN。注销、重启和关机不再被本应用的询问或清理挡住。离线测试和苹果 SDK 编译通过，没有打包安装，真机未执行，测试项已加进[网站与 IP 测试单](mac-test-sites.md)和 [VPN 配置文件测试单](mac-test-vpn-file.md)。
