@@ -171,7 +171,7 @@ private struct SplitAdvanced: View {
 
     var body: some View {
         SplitSettingsGroup(name: "VPN 应用") {
-            SplitSettingsRow(title: "试用 IPv6 分流", detail: "先关闭分流再切换。仅本次运行，不随登录恢复。试用地区、网站和 IP 的 IPv6 直连，应用规则仍限 IPv4。未真机验证。") {
+            SplitSettingsRow(title: "试用 IPv6 分流", detail: "仅用于「VPN 应用」的默认 VPN。应用、网站、IP 和地区均可试用。先关闭分流再切换，退出后重置。未真机验证。") {
                 Toggle(isOn: $product.tryIPv6) { EmptyView() }.toggleStyle(SplitSwitchStyle())
                     .disabled(!product.canChooseIPv6).accessibilityLabel("试用 IPv6 分流")
             }
@@ -224,11 +224,12 @@ private struct SplitAdvanced: View {
         if split.phase == .running, let report = split.report {
             let failures = report.relayFailed + report.relayUDPFailed
             let refused = report.relayRefusedLimit + report.relayUDPRefusedLimit + report.relayRefusedPaused + report.relayRefusedInterface
-            rows += [("应用连接", "直接连接 \(report.applicationMatches ?? 0) · 跟随原 VPN \(split.observedSystemFlows)"),
+            rows += [("应用规则", "匹配 \(report.applicationMatches ?? 0) 次 · 仅观察 \(split.observedSystemFlows) 次"),
                      ("开始转发", "TCP \(report.relayStarted) · UDP \(report.relayUDPStarted)"),
                      ("结果", "收到回应 \(split.respondingFlows.reduce(0, +)) · 失败 \(failures) · 拒绝 \(refused)"),
                      ("临时地址", "\(split.scopeCount) 个")]
-            if split.unverifiedSources > 0 { rows.append(("无法确认身份，跟随原 VPN", "\(split.unverifiedSources) 次")) }
+            if product.ipv6Active { rows.append(("IPv6 匹配应用规则", "\(split.ipv6ApplicationHits.reduce(0, +)) 次")) }
+            if split.unverifiedSources > 0 { rows.append(("无法确认应用身份", "\(split.unverifiedSources) 次")) }
         }
         if product.sites.phase == .running { rows.append(("网站地址", "\(product.sites.choice.addresses.values.reduce(0) { $0 + $1.count }) 个")) }
         return rows

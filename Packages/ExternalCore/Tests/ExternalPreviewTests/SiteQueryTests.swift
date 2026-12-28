@@ -226,6 +226,15 @@ final class SiteQueryTests: XCTestCase {
         XCTAssertFalse(b.addable)
     }
 
+    func testIPv6DiagnosisKnowsAnApplicationCanSelectAnUnlistedAddress() throws {
+        let now = SiteAnswer.Situation(source: .app, way: .except, rules: [ApplicationFixture.rule], on: true,
+                                       editable: true, relays: true, ipv6Active: true)
+        let ip = try IPv6Address("2600::1")
+        let result = try SiteDiagnosis(.v6(ip), v4: nil, v6: .init(addresses: [ip], ways: [.tunnel("utun1")]), now: now)
+        XCTAssertEqual(result.sections.first?.title, "走隧道")
+        XCTAssertTrue(result.sections.first?.list.contains("发起连接的应用") == true)
+    }
+
     func testIPv6OnlyAndPartialResultsAreNeverAddedAsIPv4Rules() throws {
         let context = SiteAnswer.Situation(source: .app, way: .except, rules: [], on: true, editable: true)
         let name = try SiteTarget("example.com")

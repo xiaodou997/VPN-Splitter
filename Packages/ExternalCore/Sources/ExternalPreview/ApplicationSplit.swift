@@ -205,9 +205,11 @@ final class ApplicationSplit: ObservableObject {
     private(set) var components: [UUID: [ComponentRow]] = [:]
     private(set) var assignments: [UUID: ApplicationFlowPlan.Delivery] = [:]
     @Published private(set) var sourceHits: [Int] = []
+    @Published private(set) var ipv6ApplicationHits: [Int] = []
     @Published private(set) var respondingFlows: [Int] = []
 
     func hits(_ row: ComponentRow) -> Int { sourceHits.indices.contains(row.id) ? sourceHits[row.id] : 0 }
+    func hits6(_ row: ComponentRow) -> Int { ipv6ApplicationHits.indices.contains(row.id) ? ipv6ApplicationHits[row.id] : 0 }
     func responses(_ row: ComponentRow) -> Int {
         respondingFlows.indices.contains(row.id) ? respondingFlows[row.id] : 0
     }
@@ -467,6 +469,7 @@ final class ApplicationSplit: ObservableObject {
         }
         self.selection = selection
         sourceHits = []
+        ipv6ApplicationHits = []
         respondingFlows = []
         reason = nil
         phase = .starting
@@ -649,6 +652,8 @@ final class ApplicationSplit: ObservableObject {
         if response.ipv6Unavailable == true, !ipv6Unavailable { ipv6Unavailable = true }
         if report != latest { report = latest }
         if sourceHits != response.sourceHits { sourceHits = response.sourceHits }
+        let six = response.ipv6ApplicationHits ?? []
+        if ipv6ApplicationHits != six { ipv6ApplicationHits = six }
         if respondingFlows != response.respondingFlows { respondingFlows = response.respondingFlows }
         if unverifiedSources != response.unverifiedSources { unverifiedSources = response.unverifiedSources }
     }
@@ -728,6 +733,7 @@ final class ApplicationSplit: ObservableObject {
                 components = [:]
                 assignments = [:]
                 sourceHits = []
+                ipv6ApplicationHits = []
                 respondingFlows = []
                 scopeCount = 0
                 if let activity { ProcessInfo.processInfo.endActivity(activity); self.activity = nil }

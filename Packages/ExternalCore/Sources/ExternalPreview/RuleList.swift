@@ -120,6 +120,7 @@ struct RuleRowStatus: Equatable {
         var running = false
         var followsVPN = false
         var connections = 0
+        var ipv6Matches: Int?
         var answers = 0
         /// Nil for an entry that is an address itself.
         var addresses: Int?
@@ -136,6 +137,11 @@ struct RuleRowStatus: Equatable {
         guard live.state == .on else { return .init() }
         guard live.running else { return .init(text: "没有生效", tone: .attention) }
         if rule.kind.isProxied {
+            if let six = live.ipv6Matches {
+                if live.followsVPN { return .init(text: "跟随其他应用，仍按网站、IP 和地区分流") }
+                if six > 0 { return .init(text: "IPv6 匹配 \(six) 次，实际出口待验证") }
+                return .init(text: live.connections > 0 ? "已匹配 IPv4，等待 IPv6 连接" : "双栈规则已下发，等待新连接")
+            }
             if live.followsVPN { return .init(text: "跟随原 VPN（在高级设置里选的）") }
             if live.answers > 0 { return .init(text: "正在直接连接", tone: .good) }
             return live.connections > 0 ? .init(text: "已直接连接，还没有收到回应") : .init(text: waiting(rule))

@@ -76,7 +76,7 @@ struct SplitSummary: Equatable {
             return on(way, count, "正在打开", effect.applications || effect.regions ? "通常几秒钟。macOS 询问代理配置时，请点「允许」，只需要一次" : "正在核对网络，通常几秒钟", .busy)
         case .on:
             if dual {
-                return .init(title: way.name, detail: "IPv6 试用中，应用规则仅限 IPv4", tone: .on,
+                return .init(title: way.name, detail: "已下发 \(count) 项规则，IPv6 试用中", tone: .on,
                              vpn: "其他流量跟随系统", direct: selected(count))
             }
             return .init(title: way.name, detail: "选中的 \(count) 项直连，仅分流 IPv4", tone: .on,

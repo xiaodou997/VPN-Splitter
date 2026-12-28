@@ -62,6 +62,7 @@ final class ProbeCounters: @unchecked Sendable {
     private var report = ExternalFlowProbeReport()
     private var unverifiedSources = 0
     private var sourceHits: [Int] = []
+    private var ipv6ApplicationHits: [Int]?
     private var respondingFlows: [Int] = []
 
     // Only application sessions have source slots. All state belongs to the
@@ -98,16 +99,20 @@ final class ProbeCounters: @unchecked Sendable {
         return .init(request: request, report: report, sourceHits: sourceHits,
                      respondingFlows: respondingFlows, unverifiedSources: unverifiedSources,
                      stoppedForFailures: health.stopped, requested: requested.requested, released: requested.released,
-                     ipv6Unavailable: ipv6Unavailable)
+                     ipv6Unavailable: ipv6Unavailable, ipv6ApplicationHits: ipv6ApplicationHits)
     }
     /// `region`: the slot of the country or region that takes this flow. A part of an application
     /// that is only observed has one of its own beside it.
     func record(_ transport: FlowTransport, source: String?, hasHostname: Bool,
-                evaluation: ExternalFlowEvaluation? = nil, unverified: Bool = false, slot: Int? = nil, region: Int? = nil) {
+                evaluation: ExternalFlowEvaluation? = nil, unverified: Bool = false, slot: Int? = nil, region: Int? = nil,
+                ipv6: Bool = false) {
         let category = FlowSourceCategory.classify(source)
         lock.lock(); defer { lock.unlock() }
         guard report.total < 10_000_000 else { return }
         if unverified { unverifiedSources += 1 }
+        if ipv6, evaluation?.matchedApplication == true, let slot, ipv6ApplicationHits?.indices.contains(slot) == true {
+            ipv6ApplicationHits?[slot] += 1
+        }
         for slot in [slot, region].compactMap({ $0 }) where sourceHits.indices.contains(slot) { sourceHits[slot] += 1 }
         report.record(transport: transport, category: category, hasSource: source?.isEmpty == false,
                       hasHostname: hasHostname, applicationMatched: evaluation?.matchedApplication == true,
@@ -116,9 +121,10 @@ final class ProbeCounters: @unchecked Sendable {
     /// This flow goes the way it would go without us, so it says nothing about ours.
     func aside(_ id: UUID) { lock.withLock { _ = responsesByActiveFlow.removeValue(forKey: id) } }
     /// `slots`: the parts of the applications, then the regions.
-    func recordRulesLoaded(_ count: Int, slots: Int = 0) {
+    func recordRulesLoaded(_ count: Int, slots: Int = 0, dualSources: Int? = nil) {
         lock.lock(); defer { lock.unlock() }
         sourceHits = Array(repeating: 0, count: slots)
+        ipv6ApplicationHits = dualSources.map { Array(repeating: 0, count: $0) }
         respondingFlows = sourceHits
         report.rulesLoaded = count
         report.rulesRejected = 0
@@ -126,6 +132,7 @@ final class ProbeCounters: @unchecked Sendable {
     func recordRulesRejected() {
         lock.lock(); defer { lock.unlock() }
         report.rulesLoaded = 0
+        ipv6ApplicationHits = nil
         report.rulesRejected += 1
     }
     func recordRelayRefusedInterface() { lock.lock(); report.relayRefusedInterface += 1; lock.unlock() }

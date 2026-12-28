@@ -8,6 +8,77 @@ import PolicyCore
 
 @MainActor
 final class IPv6SessionTests: XCTestCase {
+    func testApplicationAloneUsesDualLeaseOnlyWhileOptedIn() async throws {
+        let house = try House(); defer { house.cleanup() }
+        let product = house.product, port = house.base.port
+        try await house.saved()
+        house.base.network.tunnelIndex = 42
+        product.tryIPv6 = true
+        try product.editor.add([ApplicationFixture.app])
+        try await house.saved()
+        let app = try XCTUnwrap(product.rules.first)
+        product.turn(.except)
+        try await house.until { product.power.state == .on }
+        XCTAssertTrue(product.ipv6Active)
+        XCTAssertEqual(port.plan?.ipv6Tunnel, 42)
+        XCTAssertEqual(port.plan?.applications.first?.identifier, ApplicationFixture.id)
+        XCTAssertEqual(port.destinations, .init(revision: 0, blocks: []))
+        XCTAssertTrue(product.ipv6Hint(for: .application)?.contains("已核实") == true)
+        var off = app
+        off.enabled = false
+        XCTAssertTrue(product.status(off).text.contains("仍适用"))
+        XCTAssertTrue(product.status(app).text.contains("等待 IPv6"))
+        port.ipv6Match = true
+        try await house.until { product.status(app).text.contains("IPv6 匹配 1 次") }
+        XCTAssertTrue(product.status(app).text.contains("出口待验证"))
+        product.turn(.only)
+        XCTAssertTrue(product.ipv6Active)
+        XCTAssertTrue(product.notice?.text.contains("只支持") == true)
+        product.turn(.off)
+        try await house.until { product.power.state == .off }
+        XCTAssertNil(port.owner)
+        XCTAssertTrue(product.split.ipv6ApplicationHits.isEmpty)
+        product.tryIPv6 = false
+        product.turn(.except)
+        try await house.until { product.power.state == .on }
+        XCTAssertNil(port.plan?.ipv6Tunnel)
+        XCTAssertNil(port.destinations)
+        XCTAssertFalse(product.ipv6Active)
+        XCTAssertNil(product.ipv6Hint(for: .application))
+        XCTAssertFalse(product.status(app).text.contains("IPv6"))
+        product.turn(.off)
+        try await house.until { product.power.state == .off }
+    }
+
+    func testOlderExtensionCannotConfirmDualApplicationGrant() async throws {
+        let house = try House(); defer { house.cleanup() }
+        let product = house.product, port = house.base.port
+        try await house.saved()
+        house.base.network.tunnelIndex = 42
+        product.tryIPv6 = true
+        port.oldDualReply = true
+        try product.editor.add([ApplicationFixture.app])
+        try await house.saved()
+        product.turn(.except)
+        try await house.until { port.starts > 0 && product.power.problem != nil && product.power.state == .off }
+        XCTAssertNil(port.owner)
+        XCTAssertFalse(house.base.routes.ipv6.active)
+        XCTAssertFalse(house.base.network.marker)
+    }
+
+    func testAllObservedComponentsCannotBecomeDirectByOptingIn() async throws {
+        let selection = try ApplicationSelection(ApplicationFixture.saved([ApplicationFixture.rule]), dual: true)
+        var review = try ApplicationReview(selection: selection, installed: [ApplicationFixture.app])
+        review.groups[0].delivery = .system
+        XCTAssertFalse(review.ready)
+        XCTAssertThrowsError(try review.plan(interfaceIndex: 7, ipv6Tunnel: 42))
+        let mixed = try ApplicationSelection(ApplicationFixture.saved([ApplicationFixture.rule, ApplicationFixture.region]), dual: true)
+        review = try ApplicationReview(selection: mixed, installed: [ApplicationFixture.app])
+        review.groups[0].delivery = .system
+        XCTAssertTrue(review.ready)
+        XCTAssertEqual(try review.plan(interfaceIndex: 7, ipv6Tunnel: 42).applications.first?.delivery, .system)
+    }
+
     func testManualPrefixesRoundTripWithoutExpandingAndStayOutOfManaged() async throws {
         let host = try ExternalRuleTransfer.target("2400:0:1::9")
         XCTAssertEqual(host.kind, .ipCIDR6)

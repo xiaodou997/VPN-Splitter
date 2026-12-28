@@ -61,12 +61,12 @@ struct ApplicationReview: Sendable {
 
     let selection: ApplicationSelection
     var groups: [Group]
-    /// Regions alone need no application.
-    private var byRegion: Bool { !selection.regions.isEmpty || selection.dual }
-    var complete: Bool { (!groups.isEmpty || byRegion) && groups.allSatisfy { !$0.chosen.isEmpty } }
+    /// An opt-in alone must not make an observation-only application list executable.
+    private var hasTargets: Bool { !selection.regions.isEmpty || !selection.destinations.isEmpty }
+    var complete: Bool { (!groups.isEmpty || hasTargets) && groups.allSatisfy { !$0.chosen.isEmpty } }
     var directCount: Int { groups.filter { $0.delivery == .direct }.count }
     var canExchange: Bool { directCount > 0 && directCount < groups.count }
-    var ready: Bool { complete && (directCount > 0 || byRegion) }
+    var ready: Bool { complete && (directCount > 0 || hasTargets) }
 
     mutating func exchangeGroups() {
         guard canExchange else { return }

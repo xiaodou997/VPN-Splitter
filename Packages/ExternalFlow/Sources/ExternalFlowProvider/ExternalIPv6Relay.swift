@@ -39,13 +39,16 @@ struct ExternalIPv6Relay: Sendable {
         self.permit = permit
     }
 
-    func slot(_ endpoint: NWEndpoint?, bound: Bool, own: Bool) -> Int? {
+    /// Only a direct, verified component can select an otherwise unlisted target.
+    /// The application's slot wins a tie so a single flow is never counted twice.
+    func slot(_ endpoint: NWEndpoint?, bound: Bool, own: Bool, source: ApplicationFlowPlan.SourceMatch? = nil) -> Int? {
         guard !bound, !own, case .hostPort(.ipv6(let address), let port)? = endpoint,
               port.rawValue != 0, port.rawValue != 53, address.interface == nil else { return nil }
         let ip = Address(rawValue: address.rawValue.reduce(UInt128.zero) { $0 << 8 | UInt128($1) })
         guard ExternalIPv6Target.allowed(ip) else { return nil }
         let slot: Int
-        if let location = region?.slot(ipv6: UInt64(ip.rawValue >> 64)) { slot = first + location }
+        if case .verified(_, let index) = source { slot = index }
+        else if let location = region?.slot(ipv6: UInt64(ip.rawValue >> 64)) { slot = first + location }
         else if hosts.contains(ip) || networks.contains(where: { $0.contains(ip) }) { slot = other }
         else { return nil }
         guard permit(ip) else { unavailable(); return nil }

@@ -180,7 +180,7 @@ struct SplitHome: View {
     private var explanation: String {
         let direct = product.way == .except
         guard product.shownIsOn else { return "切换到「\(product.way.name)」后才会使用这份清单。" }
-        if kind != .application, let hint = product.ipv6Hint { return hint }
+        if let hint = product.ipv6Hint(for: kind) { return hint }
         let place = kind == .address ? "地址" : "网站"
         return switch (kind, direct) {
         case (.application, true): "这些应用的流量直接连接。"

@@ -23,7 +23,7 @@ final class IPv6SessionRoutes {
     var namesWithIPv6: Set<String> { Set(exact.filter { !$0.value.isEmpty }.keys) }
 
     static func participates(_ rule: ExternalSavedRule) -> Bool {
-        [.domain, .domainSuffix, .region, .ipCIDR6].contains(rule.kind)
+        [.application, .domain, .domainSuffix, .region, .ipCIDR6].contains(rule.kind)
     }
     func begin(_ rules: [ExternalSavedRule]) throws {
         clear()

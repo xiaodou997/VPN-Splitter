@@ -16,6 +16,8 @@ final class FakeApplicationPort: ApplicationProxyPort {
     /// The system does not answer when the session ends.
     var stuck = false
     var wrongReply = false
+    var ipv6Match = false
+    var oldDualReply = false
     var checks: [Bool] = []
     var pathFailure: ApplicationSplitFailure?
     var trip = false
@@ -78,9 +80,11 @@ final class FakeApplicationPort: ApplicationProxyPort {
         }
         var hits = Array(repeating: 0, count: lease?.plan?.slotCount ?? 1)
         hits[0] = trip ? 5 : 1
+        var six = request.ipv6.map { _ in Array(repeating: 0, count: lease?.plan?.sourceCount ?? 0) }
+        if ipv6Match, six?.isEmpty == false { six?[0] = 1 }
         return .init(request: wrongReply ? .init(session: UUID(), sequence: request.sequence) : request,
                      report: report, sourceHits: hits, respondingFlows: hits.map { min($0, answers) }, stoppedForFailures: trip,
-                     requested: asks.isEmpty ? [] : asks.removeFirst())
+                     requested: asks.isEmpty ? [] : asks.removeFirst(), ipv6ApplicationHits: oldDualReply ? nil : six)
     }
     func end(_ id: UUID) async throws {
         while stuck { try await Task.sleep(for: .milliseconds(5)) }

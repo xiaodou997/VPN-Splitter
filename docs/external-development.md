@@ -1,6 +1,6 @@
 # 第三方 VPN：External 开发入口
 
-用 VPN 应用时默认处理「默认 VPN」的 IPv4 例外。在「设置 → 高级」可显式开启[IPv6 试用](adr/ADR-EX-IP6-03-session-routes.md)，仅本次运行有效，未真机验证。[查网站](evidence/ex-ip6-02-dual-stack-diagnosis.md)已能分开观察 IPv4 和 IPv6。「默认直连」仍带锁，见[模式名称](adr/ADR-EX-UI-07-default-path.md)。[IPv6 与默认直连研究](external-ipv6-and-default-direct.md)列出了可复现的离线实验、当前限制和真机验证条件。
+用 VPN 应用时默认处理「默认 VPN」的 IPv4 例外。在「设置 → 高级」可显式开启 IPv6 试用，支持[地区、网站和 IP](adr/ADR-EX-IP6-03-session-routes.md)及[按应用选择](adr/ADR-EX-IP6-04-application-sources.md)，仅本次运行有效，未真机验证。[查网站](evidence/ex-ip6-02-dual-stack-diagnosis.md)已能分开观察 IPv4 和 IPv6。「默认直连」仍带锁，见[模式名称](adr/ADR-EX-UI-07-default-path.md)。[IPv6 与默认直连研究](external-ipv6-and-default-direct.md)列出了可复现的离线实验、当前限制和真机验证条件。
 
 按应用直连的正式入口是 [VPN Splitter](evidence/ex-flow-11-single-product.md)，应用包内含后台服务和扩展。开发使用 `external-flow-build --applications --sign` 及现有签名参数，生成 VPN Splitter.app。使用 `python3 -B tools/external/product-dmg.py --app "$APP" --identity "$IDENTITY"` 构建签名 DMG。脚本不自动提交公证、安装、注册或授权。
 

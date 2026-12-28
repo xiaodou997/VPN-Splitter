@@ -195,7 +195,9 @@ public struct IPv6Destinations: Codable, Equatable, Sendable {
 }
 
 public struct ApplicationFlowRequest: Codable, Sendable {
-    public static let ipv6Preference = "VPNSplitterApplicationsDualV1"
+    // DualV1 grants destinations only. Never interpret one of its IPv4
+    // application assignments as permission to relay IPv6.
+    public static let ipv6Preference = "VPNSplitterApplicationsDualV2"
     public let ipv6: IPv6Destinations?
     public static let preference = "VPNSplitterApplicationsV9"
     /// In its place next to this app's own tunnel: the system has to be told about IPv6 before a plan arrives.
@@ -234,6 +236,8 @@ public struct ApplicationFlowRequest: Codable, Sendable {
 public struct ApplicationFlowReply: Codable, Sendable {
     public let ipv6Revision: UInt64?
     public let ipv6Unavailable: Bool?
+    /// Subset of sourceHits, excluding region and destination slots. Not an egress test.
+    public let ipv6ApplicationHits: [Int]?
     public let session: UUID
     public let sequence: UInt64
     public let report: ExternalFlowProbeReport
@@ -247,7 +251,9 @@ public struct ApplicationFlowReply: Codable, Sendable {
     public let respondingFlows: [Int]
     public init(request: ApplicationFlowRequest, report: ExternalFlowProbeReport, sourceHits: [Int],
                 respondingFlows: [Int], unverifiedSources: Int = 0, stoppedForFailures: Bool = false,
-                requested: [UInt32] = [], released: [UInt32] = [], ipv6Unavailable: Bool = false) {
+                requested: [UInt32] = [], released: [UInt32] = [], ipv6Unavailable: Bool = false,
+                ipv6ApplicationHits: [Int]? = nil) {
+        self.ipv6ApplicationHits = ipv6ApplicationHits
         self.ipv6Unavailable = request.ipv6 == nil ? nil : ipv6Unavailable
         ipv6Revision = request.ipv6?.revision
         self.released = released
@@ -265,6 +271,7 @@ public struct ApplicationFlowReply: Codable, Sendable {
         _ = try report.validated()
         guard (plan.ipv6Tunnel != nil) == (request.ipv6 != nil), ipv6Revision == request.ipv6?.revision,
               (request.ipv6 != nil) == (ipv6Unavailable != nil),
+              ipv6ApplicationHits?.count == request.ipv6.map({ _ in plan.sourceCount }),
               requested.count <= 8, Set(requested).count == requested.count,
               released.count <= 8, Set(released).count == released.count, Set(released).isDisjoint(with: requested),
               plan.scoped || (requested.isEmpty && request.granted.isEmpty && request.refused.isEmpty && released.isEmpty),
@@ -284,9 +291,10 @@ public struct ApplicationFlowReply: Codable, Sendable {
             for _ in app.sources {
                 let hits = sourceHits[slot]
                 let responses = respondingFlows[slot]
-                guard (0...hits).contains(responses) else { throw ApplicationFlowError.invalid }
+                let six = ipv6ApplicationHits?[slot] ?? 0
+                guard (0...hits).contains(responses), (0...hits).contains(six) else { throw ApplicationFlowError.invalid }
                 if app.delivery == .direct { direct += hits }
-                else if responses != 0 { throw ApplicationFlowError.invalid }
+                else if responses != 0 || six != 0 { throw ApplicationFlowError.invalid }
                 slot += 1
             }
         }

@@ -83,6 +83,69 @@ final class RegionFlowTests: XCTestCase {
         }
     }
 
+    func testIPv6ApplicationVerifiesEveryComponentAndEachNewUDPTarget() throws {
+        let helper = ApplicationFlowPlan.Source(identifier: "example.Web", code: Data(repeating: 3, count: 20))
+        let browser = ApplicationFlowPlan.Identity(identifier: app.identifier, sources: app.sources + [helper])
+        let music = ApplicationFlowPlan.Identity(identifier: "example.Music",
+            sources: [.init(identifier: "example.Music", code: helper.code)], delivery: .system)
+        let plan = ApplicationFlowPlan(applications: [browser, music], regions: ["CN"], interfaceIndex: 7, ipv6Tunnel: 42)
+        let sources = try plan.sourceIndex()
+        let entries = IPv6Destinations(revision: 0, blocks: ["2600:1::/64"])
+        let blocked = try PolicyCore.IPv6Address("2600::9")
+        let relay = try ExternalIPv6Relay(plan, entries, table: table) { $0 != blocked }
+        let verified = sources.match(identifier: helper.identifier, code: helper.code)
+        let main = sources.match(identifier: app.identifier, code: app.sources[0].code)
+        func slot(_ host: String, _ source: ApplicationFlowPlan.SourceMatch, _ port: NWEndpoint.Port = 443) -> Int? {
+            relay.slot(to(host, port), bound: false, own: false, source: source)
+        }
+        XCTAssertEqual(slot("2600::1", main), 0)
+        XCTAssertEqual(slot("2600::1", verified), 1)
+        XCTAssertEqual(slot("2400::2", verified), 1) // Region and component, one hit.
+        XCTAssertEqual(slot("2600:1::2", main), 0)
+        for other in [sources.match(identifier: helper.identifier, code: app.sources[0].code),
+                      sources.match(identifier: music.identifier, code: helper.code),
+                      sources.match(identifier: "example.NewHelper", code: helper.code), .unselected] {
+            XCTAssertNil(slot("2600::1", other))
+            XCTAssertEqual(slot("2400::2", other), 3)
+            XCTAssertEqual(slot("2600:1::2", other), 4)
+        }
+        for host in ["2600::9", "192.0.2.4", "::ffff:192.0.2.4", "::1", "fd00::1", "2001:db8::42", "fe80::1", "ff02::1"] {
+            XCTAssertNil(slot(host, verified), host)
+        }
+        XCTAssertNil(slot("2600::1", verified, 53))
+        XCTAssertNil(relay.slot(to("2600::1"), bound: true, own: false, source: verified))
+        XCTAssertNil(relay.slot(to("2600::1"), bound: false, own: true, source: verified))
+        XCTAssertNil(relay.slot(nil, bound: false, own: false, source: verified))
+        XCTAssertEqual(slot("2600::2", verified), 1)
+    }
+
+    func testDualStackReportsOnlyVerifiedApplicationHitsAndRejectsOldReplies() throws {
+        XCTAssertEqual(ApplicationFlowRequest.ipv6Preference, "VPNSplitterApplicationsDualV2")
+        let music = ApplicationFlowPlan.Identity(identifier: "example.Music",
+            sources: [.init(identifier: "example.Music", code: app.sources[0].code)], delivery: .system)
+        let plan = ApplicationFlowPlan(applications: [app, music], interfaceIndex: 7, ipv6Tunnel: 42)
+        let request = ApplicationFlowRequest(session: id, sequence: 0, plan: plan, ipv6: .init(revision: 0, blocks: []))
+        let counters = ProbeCounters()
+        counters.recordRulesLoaded(2, slots: plan.slotCount, dualSources: plan.sourceCount)
+        let evaluation = try ExternalFlowPolicy(rulesWire: plan.rules).evaluateWithDiagnostics(
+            .init(sourceAppSigningIdentifier: app.identifier, remoteHostname: nil, destinationIPv4: nil))
+        counters.record(.tcp, source: app.identifier, hasHostname: false, evaluation: evaluation, slot: 0)
+        counters.record(.udp, source: app.identifier, hasHostname: false, evaluation: evaluation, slot: 0, ipv6: true)
+        counters.record(.tcp, source: music.identifier, hasHostname: false, slot: 1, ipv6: true)
+        counters.record(.tcp, source: app.identifier, hasHostname: false, unverified: true, ipv6: true)
+        let reply = try JSONDecoder().decode(ApplicationFlowReply.self, from: JSONEncoder().encode(counters.reply(request)))
+        XCTAssertEqual(reply.sourceHits, [2, 1, 0])
+        XCTAssertEqual(reply.ipv6ApplicationHits, [1, 0])
+        XCTAssertEqual(reply.unverifiedSources, 1)
+        XCTAssertNoThrow(try reply.verified(for: request, plan: plan))
+        let invalid: [[Int]?] = [nil, [], [0], [0, 0, 0], [-1, 0], [3, 0], [0, 1]]
+        for hits in invalid {
+            let wrong = ApplicationFlowReply(request: request, report: reply.report, sourceHits: reply.sourceHits,
+                                             respondingFlows: reply.respondingFlows, ipv6ApplicationHits: hits)
+            XCTAssertThrowsError(try wrong.verified(for: request, plan: plan))
+        }
+    }
+
     func testIPv6GrantCannotOutliveOrCrossASession() throws {
         let now = ContinuousClock.now
         let plan = ApplicationFlowPlan(applications: [], interfaceIndex: 7, ipv6Tunnel: 42)
@@ -93,7 +156,7 @@ final class RegionFlowTests: XCTestCase {
         XCTAssertEqual(decoded.plan?.ipv6Tunnel, 42)
         XCTAssertThrowsError(try lease.accept(.init(session: id, sequence: 0, plan: plan), now: now))
         try lease.accept(decoded, now: now)
-        let reply = ApplicationFlowReply(request: request, report: .init(), sourceHits: [0], respondingFlows: [0])
+        let reply = ApplicationFlowReply(request: request, report: .init(), sourceHits: [0], respondingFlows: [0], ipv6ApplicationHits: [])
         XCTAssertNoThrow(try reply.verified(for: request, plan: plan))
         let changed = IPv6Destinations(revision: 2, blocks: [])
         XCTAssertThrowsError(try reply.verified(for: .init(session: id, sequence: 0, plan: plan, ipv6: changed), plan: plan))

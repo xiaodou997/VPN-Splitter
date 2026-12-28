@@ -310,8 +310,9 @@ final class SplitProduct: ObservableObject {
         }
     }
     var ipv6Active: Bool { split.routes.ipv6.active && split.phase == .running }
-    var ipv6Hint: String? {
+    func ipv6Hint(for kind: SplitKind) -> String? {
         guard source == .app, ipv6Active else { return nil }
+        if kind == .application { return "只匹配已核实的应用组件。IPv6 仅处理新的 TCP 和 UDP 连接，路径不明时交给系统。" }
         return "IPv6 仅试用新的 TCP 和 UDP 连接。路径无法确认时，交给系统处理。"
     }
     var addressPrompt: String {
@@ -361,6 +362,9 @@ final class SplitProduct: ObservableObject {
             return .managed(rule, way, source, run: run, connected: tunnel.phase == .connected && !tunnel.unanswered, site: tunnel.sites[rule.text])
         }
         var live = RuleRowStatus.Live(state: power.state)
+        if !rule.enabled, power.state == .on, ipv6Active, rule.kind == .application {
+            return .init(text: "未选中应用，网站、IP 和地区规则仍适用")
+        }
         if rule.kind.isProxied {
             let rows = split.components[rule.id] ?? []
             live.running = split.phase == .running
@@ -375,6 +379,10 @@ final class SplitProduct: ObservableObject {
         if rule.enabled, power.state == .on, split.routes.ipv6.active, IPv6SessionRoutes.participates(rule) {
             let v6 = split.routes.ipv6
             if !ipv6Active || !v6.ready { return .init(text: "IPv6 规则等待扩展确认") }
+            if rule.kind == .application {
+                live.ipv6Matches = (split.components[rule.id] ?? []).reduce(0) { $0 + split.hits6($1) }
+                return .external(rule, live)
+            }
             if rule.kind == .ipCIDR6 { return .init(text: "IPv6 规则已下发，实际出口待验证") }
             if rule.kind == .region { return .init(text: "IPv4 和 IPv6 地区规则已下发，实际出口待验证") }
             if rule.kind == .domainSuffix {

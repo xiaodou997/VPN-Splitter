@@ -68,6 +68,8 @@ final class ScreenTests: XCTestCase {
         try await home("01-empty")
         house.base.network.tunnelIndex = 42
         product.tryIPv6 = true
+        try product.editor.add([ApplicationFixture.app])
+        house.base.port.ipv6Match = true
         try product.editor.add("2600:1::/64")
         try product.editor.add(regions: ["CN"])
         try await house.saved()
@@ -76,9 +78,11 @@ final class ScreenTests: XCTestCase {
         UserDefaults.standard.removeObject(forKey: "splitSettingsTab")
         product.turn(.except)
         try await house.until { power.state == .on && product.ipv6Active }
+        try await home("25-ipv6-applications")
         try await home("25-ipv6-addresses", .address)
         try await home("25-ipv6-regions", .region)
         try await off()
+        house.base.port.ipv6Match = false
         product.tryIPv6 = false
         try product.lists.edit(.except) { $0 = [] }
         try await house.saved()
