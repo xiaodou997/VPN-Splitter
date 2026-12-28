@@ -65,6 +65,7 @@ struct RegionPicker: View {
     let catalog: RegionCatalog?
     /// The list has them already.
     let saved: Set<String>
+    var single = false
     @State var chosen: [String] = []
     @State var query = ""
     let add: ([String]) throws -> Void
@@ -102,7 +103,7 @@ struct RegionPicker: View {
                 if !chosen.isEmpty { Text("已选 \(chosen.count) 个").foregroundStyle(.secondary) }
                 Spacer()
                 Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("添加") {
+                Button("选用") {
                     do { try add(chosen); dismiss() } catch { failure = RuleListEditor.message(error) }
                 }.buttonStyle(SplitPrimaryStyle()).keyboardShortcut(.defaultAction).disabled(chosen.isEmpty)
             }
@@ -125,7 +126,9 @@ struct RegionPicker: View {
         let there = saved.contains(region.code), checked = chosen.contains(region.code)
         return Button {
             failure = nil
-            if checked { chosen.removeAll { $0 == region.code } } else { chosen.append(region.code) }
+            if checked { chosen.removeAll { $0 == region.code } }
+            else if single { chosen = [region.code] }
+            else { chosen.append(region.code) }
         } label: {
             HStack(spacing: 11) {
                 SplitCode(code: region.code, size: 30)

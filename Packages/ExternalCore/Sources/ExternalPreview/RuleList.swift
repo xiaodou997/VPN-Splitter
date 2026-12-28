@@ -6,8 +6,65 @@ import ExternalCore
 import PolicyCore
 import ProviderConfiguration
 
-/// What the user can do with one of the two lists. Every action is checked first and then
-/// saved whole, so no screen keeps a half-finished change.
+/// Three independent conditions share one ordered table. Switching the input
+/// tab cannot carry an app selection over to a destination.
+enum RuleCategory: String, CaseIterable {
+    case app = "应用", target = "域名或 IP", region = "国家和地区"
+
+    init(_ kind: SplitKind) {
+        self = switch kind { case .application: .app; case .site, .address: .target; case .region: .region }
+    }
+}
+
+struct RuleDraft {
+    let original: ExternalSavedRule?
+    var category: RuleCategory
+    var apps: [RuleApplication] = []
+    var targets = ""
+    var countries: [String] = []
+    var path: RulePath
+
+    init(original: ExternalSavedRule?, kind: SplitKind, way: SplitWay) {
+        self.original = original
+        category = RuleCategory(original.map { SplitKind($0.kind) } ?? kind)
+        path = original?.path(way) ?? way.exception
+        guard let original else { return }
+        switch category {
+        case .app: apps = original.sourceApp.map { [$0] } ?? []
+        case .target: targets = original.text
+        case .region: countries = [original.target]
+        }
+    }
+
+    var empty: Bool {
+        switch category {
+        case .app: apps.isEmpty
+        case .target: targets.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        case .region: countries.isEmpty
+        }
+    }
+
+    func rows(for way: SplitWay) throws -> [ExternalSavedRule] {
+        if let original, category != RuleCategory(SplitKind(original.kind)) { throw ExternalProfileError.invalidRules }
+        let items: [ExternalSavedRule]
+        switch category {
+        case .app: items = apps.map { $0.rule(UUID()) }
+        case .region: items = countries.map { .init(kind: .region, target: $0) }
+        case .target: items = try ExternalRuleTransfer.targets(targets)
+        }
+        guard !items.isEmpty else { throw RuleInputError.empty }
+        guard original == nil || items.count == 1 else { throw RuleInputError.editSingle }
+        // A previously scoped rule may be edited without granting it to every app.
+        let scope = original?.routing?.application
+        let routing = scope == nil && path == way.exception ? nil : RuleRouting(path, application: scope)
+        return items.map {
+            ExternalSavedRule(id: original?.id ?? $0.id, kind: $0.kind, target: $0.target,
+                              applicationIdentifier: $0.applicationIdentifier, enabled: original?.enabled ?? true, routing: routing)
+        }
+    }
+}
+
+/// Every action is checked and saved whole. Only an explicit move may reorder existing rules.
 @MainActor
 struct RuleListEditor {
     let lists: SplitListModel
@@ -36,12 +93,12 @@ struct RuleListEditor {
         }
     }
 
-    /// One entry or several, new ones first. What the list already has is switched on; returns where they are.
+    /// Append new rows in input order. Re-enabling an existing condition keeps its rank.
     @discardableResult func add(_ text: String) throws -> SplitKind { try add(ExternalRuleTransfer.targets(text)) }
     @discardableResult func add(_ new: [ExternalSavedRule]) throws -> SplitKind {
         guard let first = new.first else { throw RuleInputError.empty }
         try check(new.filter(\.enabled))
-        var changed = false, place = 0
+        var changed = false
         try lists.edit(way, source: source) { rules in
             for rule in new {
                 if let i = rules.firstIndex(where: { Self.same($0, rule) }) {
@@ -50,9 +107,9 @@ struct RuleListEditor {
                 } else {
                     // Another copy of the same file must not bring the same number twice.
                     let id = rules.contains { $0.id == rule.id } ? UUID() : rule.id
-                    rules.insert(.init(id: id, kind: rule.kind, target: rule.target, applicationIdentifier: rule.applicationIdentifier,
-                                       enabled: rule.enabled, routing: rule.routing), at: place)
-                    place += 1; changed = true
+                    rules.append(.init(id: id, kind: rule.kind, target: rule.target, applicationIdentifier: rule.applicationIdentifier,
+                                       enabled: rule.enabled, routing: rule.routing))
+                    changed = true
                 }
             }
             guard rules.count(where: { $0.enabled && $0.kind == .ipCIDR6 }) <= ExternalIPv6Target.maximumManual else { throw RuleInputError.ipv6Limit }
@@ -103,9 +160,7 @@ struct RuleListEditor {
                 guard row.id == old.id, let i = items.firstIndex(of: old) else { throw ExternalProfileError.staleRevision }
                 items[i] = row
             } else {
-                // Offer a specific exception ahead of the first broader match.
-                let before = items.firstIndex { $0.covers(row) } ?? items.endIndex
-                items.insert(row, at: before)
+                items.append(row)
             }
             guard items.count(where: { $0.enabled && $0.kind == .ipCIDR6 }) <= ExternalIPv6Target.maximumManual else {
                 throw RuleInputError.ipv6Limit
@@ -294,7 +349,7 @@ struct RuleImportSheet: View {
                     Text(rule.enabled ? rule.path(way).name : "关闭").foregroundStyle(SplitStyle.muted)
                 }
             }.frame(height: 210).scrollContentBackground(.hidden).background(SplitStyle.background, in: .rect(cornerRadius: 12))
-            Text("清单里原来的项目不变。").foregroundStyle(SplitStyle.muted)
+            Text("新规则加到末尾。已有规则保留原位置，导入的启用项会重新打开。").foregroundStyle(SplitStyle.muted)
             if let error { SplitNotice(text: error, warning: true) }
             HStack {
                 Spacer()

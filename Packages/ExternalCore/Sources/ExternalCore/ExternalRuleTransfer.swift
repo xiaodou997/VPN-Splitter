@@ -3,6 +3,7 @@ import Foundation
 import PolicyCore
 
 public enum RuleInputError: Error, Equatable, Sendable {
+    case editSingle
     case orderedRange
     case invalid(String), wildcard(String), broad(String), tooMany, empty, format, file, duplicate, normalized(String)
     /// A region that the data of this app does not have, or a VPN that takes only a part of all addresses.
@@ -10,6 +11,7 @@ public enum RuleInputError: Error, Equatable, Sendable {
 
     public var message: String {
         switch self {
+        case .editSingle: "编辑时请只填一项。要一次添加多项，请用「添加规则」。"
         case .orderedRange: "这份配置只能访问部分网段。请使用默认直连方案，保留单一走法的规则。"
         case .invalid(let text): "没有看懂「\(text)」。请填一个网站、IPv4 地址或网段，例如 example.com 或 192.0.2.0/24。"
         case .wildcard(let text): "「\(text)」里的 * 只能放在最前面，后面跟一个点，例如 *.example.com。"

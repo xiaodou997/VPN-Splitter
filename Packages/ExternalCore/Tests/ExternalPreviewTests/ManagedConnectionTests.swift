@@ -265,17 +265,18 @@ final class ManagedConnectionTests: XCTestCase {
 
     func testWebsitesOfTheListSayHowTheyAreDoing() async throws {
         let link = try await prepare(); defer { clean() }
-        try await addRule("example.org"); try await addRule("shop.example.com") // The last one comes first.
+        try await addRule("example.org"); try await addRule("shop.example.com")
+        XCTAssertEqual(source.lists.rules(.only).filter { $0.kind == .domain }.map(\.target), ["example.org", "shop.example.com"])
         link.connect(source); try await wait { link.phase == .connecting }
         XCTAssertTrue(link.sites.isEmpty)
         port.answers = true; port.sites = [.used(2), .looking]
         port.become(.connected)
-        try await wait { link.answered && link.sites == ["shop.example.com": .used(2), "example.org": .looking] }
+        try await wait { link.answered && link.sites == ["example.org": .used(2), "shop.example.com": .looking] }
         port.sites = [.used(3), .unanswered] // It goes on after the server has answered.
-        try await wait { link.sites["example.org"] == .unanswered }
+        try await wait { link.sites["shop.example.com"] == .unanswered }
         port.sites = [.looking] // Of another list: not a state of these.
         try await Task.sleep(for: .milliseconds(1100))
-        XCTAssertEqual(link.sites, ["shop.example.com": .used(3), "example.org": .unanswered])
+        XCTAssertEqual(link.sites, ["example.org": .used(3), "shop.example.com": .unanswered])
         link.stop(); port.become(.idle)
         XCTAssertTrue(link.sites.isEmpty)
         // Nothing of the list could be used: said in words that name the websites.
@@ -291,7 +292,9 @@ final class ManagedConnectionTests: XCTestCase {
         XCTAssertNoThrow(try source.run())
         try source.editor.add("more.example.org"); try await wait { self.source.ready }
         XCTAssertThrowsError(try source.run()) { XCTAssertEqual($0 as? ManagedWireGuardInputError, .siteLimit) }
-        try source.editor.enable(try XCTUnwrap(source.lists.rules(.only).first), false)
+        let extra = try XCTUnwrap(source.lists.rules(.only).last)
+        XCTAssertEqual(extra.target, "more.example.org")
+        try source.editor.enable(extra, false)
         XCTAssertNoThrow(try source.run()); XCTAssertEqual(source.lists.rules(.only).count, 34)
     }
 

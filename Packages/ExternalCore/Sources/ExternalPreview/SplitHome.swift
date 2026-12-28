@@ -152,7 +152,7 @@ struct SplitHome: View {
                 Button("添加规则", systemImage: "plus") { sheet = .compose(nil, .application) }
                     .buttonStyle(SplitPrimaryStyle()).disabled(!editable)
             }.frame(height: 38)
-            Text(error ?? product.ruleGuide)
+            Text(error ?? (query.isEmpty ? product.ruleGuide : "搜索不改变匹配顺序。清空搜索后可移动规则。"))
                 .font(.system(size: 13)).foregroundStyle(error == nil ? SplitStyle.muted : SplitStyle.amber)
                 .fixedSize(horizontal: false, vertical: true)
         }.padding(.bottom, 10)
@@ -180,7 +180,7 @@ struct SplitHome: View {
                 }
                 ForEach(shown) { rule in
                     if let i = rules.firstIndex(where: { $0.id == rule.id }) {
-                        if rule.id != shown.first?.id { SplitLine().padding(.leading, 52) }
+                        if rule.id != shown.first?.id { SplitLine().padding(.leading, 72) }
                         OrderedRuleRow(rule: rule, index: i, way: product.way, status: product.status(rule),
                             canMove: query.isEmpty, count: rules.count,
                             toggle: { enable(rule, $0) }, edit: { sheet = .compose(rule, SplitKind(rule.kind)) },

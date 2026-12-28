@@ -66,14 +66,17 @@ final class ScreenTests: XCTestCase {
 
         // MARK: Next to the VPN of another application
         try await home("01-empty")
-        try product.editor.add([ApplicationFixture.app])
         let example = RuleApplication(name: "Chat", identifier: ApplicationFixture.id)
         let scoped = ExternalSavedRule(kind: .domainSuffix, target: "example.com", routing: .init(.vpn, application: example))
-        try product.editor.save(scoped, replacing: nil)
+        let shared = ExternalSavedRule(kind: .domainSuffix, target: "github.com", routing: .init(.vpn))
+        try product.editor.save(shared, replacing: nil)
+        try product.editor.add([ApplicationFixture.app])
         try product.editor.save(ApplicationFixture.region, replacing: nil)
         try await house.saved()
         try await home("26-order-off")
-        try await draw("26-order-editor", OrderedRuleEditor(product: product, original: scoped, kind: .site) {}, width: 490)
+        try await draw("26-order-editor", OrderedRuleEditor(product: product, original: shared, kind: .site) {}, width: 490)
+        try await draw("26-order-add", OrderedRuleEditor(product: product, original: nil, kind: .site) {}, width: 490)
+        try await draw("26-order-legacy", OrderedRuleEditor(product: product, original: scoped, kind: .site) {}, width: 490)
         try await draw("26-order-simulation", RuleSimulation(product: product), width: 480)
         product.turn(.except)
         try await house.until { power.state == .on }

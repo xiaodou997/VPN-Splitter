@@ -25,6 +25,27 @@ final class RegionFlowTests: XCTestCase {
     private var app: ApplicationFlowPlan.Identity { .init(identifier: "example.Browser", code: Data(repeating: 2, count: 20)) }
     private func to(_ host: String, _ port: NWEndpoint.Port = 443) -> NWEndpoint { .hostPort(host: .init(host), port: port) }
 
+    func testTheFirstMatchingRowWinsAcrossAllTypesInTheProvider() throws {
+        let application = ExternalSavedRule(kind: .application, target: "Browser", applicationIdentifier: app.identifier)
+        let domain = ExternalSavedRule(kind: .domainSuffix, target: "example.com", routing: .init(.vpn))
+        let ip = ExternalSavedRule(target: "1.2.3.4/32", routing: .init(.vpn))
+        let region = ExternalSavedRule(kind: .region, target: "CN")
+        let dest = to("1.2.3.4")
+        func selected(_ rows: [ExternalSavedRule], identified: Bool = true) throws -> RegionRelay.Way {
+            let order = try OrderedRules.encode(rows, way: .except, owners: [app.identifier])
+            let plan = ApplicationFlowPlan(applications: [app], regions: ["CN"], interfaceIndex: 7, order: order)
+            let source = try plan.sourceIndex().match(identifier: identified ? app.identifier : "other.app", code: app.sources[0].code)
+            let relay = try XCTUnwrap(OrderedRelay(plan, table: table))
+            let flow = try XCTUnwrap(relay.flow(dest, hostname: "api.example.com", source: source, bound: false, own: false, identified: true))
+            return flow.way(dest, paths: nil, ipv6: nil)
+        }
+        XCTAssertEqual(try selected([domain, application, region, ip]), .system)
+        XCTAssertEqual(try selected([application, domain, ip, region]), .selected)
+        XCTAssertEqual(try selected([application, domain, ip, region], identified: false), .system)
+        XCTAssertEqual(try selected([region, domain, ip, application]), .selected)
+        XCTAssertEqual(try selected([ip, region, application, domain]), .system)
+    }
+
     func testOrderedProxyNeverLetsAnApplicationOverrideAnEarlierSiteOrIP() throws {
         let browser = RuleApplication(name: "Browser", identifier: app.identifier)
         let row = browser.rule(UUID())

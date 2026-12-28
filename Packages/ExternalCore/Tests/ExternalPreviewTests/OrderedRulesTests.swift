@@ -30,9 +30,12 @@ import PolicyCore
         XCTAssertEqual(stored.format, SplitLists.orderedSchema)
         XCTAssertEqual(stored.except, original.except)
         XCTAssertEqual(stored.only, original.only)
-        XCTAssertEqual(p.rules.first, site)
+        // No automatic promotion even when an earlier row fully covers this legacy exception.
+        XCTAssertEqual(p.rules.last, site)
         XCTAssertTrue(p.effect.ordered)
-        let app = try XCTUnwrap(p.rules.last)
+        let app = try XCTUnwrap(p.rules.first)
+        XCTAssertTrue(p.status(site).text.contains("第 1 条覆盖"))
+        try p.editor.move(site.id, to: app.id)
         XCTAssertTrue(try p.simulate(application: ApplicationFixture.id, host: "api.example.com", address: "").contains("第 1 条"))
         XCTAssertTrue(try p.simulate(application: ApplicationFixture.id, host: "other.example", address: "").contains("直连"))
         try p.editor.move(app.id, to: site.id)
@@ -85,6 +88,73 @@ import PolicyCore
         try await house.until { p.power.state == .off }
         XCTAssertNil(port.owner)
         XCTAssertFalse(house.base.network.marker)
+    }
+
+    func testOneWebsiteForTenApplicationsAndCrossTypePrioritySurvivesReload() async throws {
+        let house = try House(); defer { house.cleanup() }
+        try await house.saved()
+        let product = house.product
+        var draft = RuleDraft(original: nil, kind: .application, way: .except)
+        draft.apps = (1...10).map { RuleApplication(name: "App \($0)", identifier: "org.example.app\($0)") }
+        let apps = try draft.rows(for: .except)
+        draft.category = .target
+        draft.targets = "*.example.org\n8.8.8.8"
+        draft.path = .vpn
+        let targets = try draft.rows(for: .except)
+        XCTAssertEqual(targets.map(\.kind), [.domainSuffix, .ipCIDR])
+        XCTAssertTrue(targets.allSatisfy { $0.sourceApp == nil })
+        try product.editor.add(targets)
+        try product.editor.add(apps)
+        draft.category = .region
+        draft.countries = ["JP", "CN"]
+        let areas = try draft.rows(for: .except)
+        XCTAssertTrue(areas.allSatisfy { $0.sourceApp == nil })
+        try product.editor.add(areas)
+        XCTAssertEqual(product.rules, targets + apps + areas)
+        func check(_ p: SplitProduct, _ i: Int) throws -> String {
+            try p.simulate(application: "org.example.app\(i)", host: "api.example.org", address: "9.9.9.9")
+        }
+        for i in 1...10 { XCTAssertTrue(try check(product, i).contains("第 1 条 · *.example.org → 跟随原 VPN")) }
+        try product.editor.move(apps[0].id, to: targets[0].id)
+        XCTAssertTrue(try check(product, 1).contains("第 1 条 · App 1 → 直连"))
+        for i in 2...10 { XCTAssertTrue(try check(product, i).contains("第 2 条 · *.example.org → 跟随原 VPN")) }
+        try product.editor.enable(apps[0], false)
+        XCTAssertTrue(try check(product, 1).contains("第 2 条"))
+        try product.editor.enable(apps[0], true)
+        try await house.saved()
+        let next = try House(after: house)
+        try await next.saved()
+        XCTAssertEqual(next.product.rules, product.rules)
+        XCTAssertTrue(try check(next.product, 1).contains("直连"))
+        XCTAssertTrue(try check(next.product, 10).contains("跟随原 VPN"))
+    }
+
+    func testNoImplicitSortAndEditingPreservesScopeAndRank() async throws {
+        let house = try House(); defer { house.cleanup() }
+        try await house.saved()
+        let p = house.product
+        try p.editor.add("*.example.com\n8.8.8.0/24")
+        let exact = try ExternalRuleTransfer.target("api.example.com")
+        try p.editor.save(exact, replacing: nil)
+        let ip = try ExternalRuleTransfer.target("8.8.8.8")
+        try p.editor.add([ip])
+        XCTAssertEqual(p.rules.map(\.target), ["example.com", "8.8.8.0/24", "api.example.com", "8.8.8.8/32"])
+        XCTAssertTrue(p.status(exact).text.contains("第 1 条覆盖"))
+        XCTAssertTrue(p.status(ip).text.contains("第 2 条覆盖"))
+        var old = exception
+        old.enabled = false
+        try p.editor.save(old, replacing: nil)
+        var edit = RuleDraft(original: old, kind: .site, way: .except)
+        edit.targets = "other.example\nanother.example"
+        XCTAssertThrowsError(try edit.rows(for: .except))
+        edit.targets = "other.example"
+        let changed = try XCTUnwrap(edit.rows(for: .except).first)
+        try p.editor.save(changed, replacing: old)
+        XCTAssertEqual(p.rules.last?.id, old.id)
+        XCTAssertEqual(p.rules.last?.sourceApp, old.sourceApp)
+        XCTAssertEqual(p.rules.last?.enabled, false)
+        XCTAssertEqual(p.rules.last?.target, "other.example")
+        try await house.saved()
     }
 
     func testManagedPlansCannotMixOldAddressRoutesWithNewOrder() async throws {

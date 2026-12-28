@@ -13,10 +13,10 @@ extension SplitProduct {
     var ruleGuide: String {
         if effect.ordered {
             if effect.rules.contains(where: { $0.kind == .domain || $0.kind == .domainSuffix }) {
-                return way == .except ? "首条匹配生效。无法确定域名且影响走法时，保留原路径。仅试用新连接。" :
-                    "首条匹配生效。无法确定域名且影响走法时，可能拒绝这次连接。仅试用新连接。"
+                return way == .except ? "从上到下，首条匹配生效。试用时若缺少域名且影响判断，保留原路径。" :
+                    "从上到下，首条匹配生效。试用时若缺少域名且影响判断，可能拒绝连接。"
             }
-            return "首条匹配生效。试用仅处理新的 TCP 和 UDP 连接，实际出口待验证。"
+            return "从上到下，首条匹配生效。仅试用新的 TCP 和 UDP 连接，实际出口待验证。"
         }
         return "从上往下，首条匹配的规则生效。拖动规则可调整优先级。"
     }

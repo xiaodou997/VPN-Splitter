@@ -196,7 +196,8 @@ final class SplitProductTests: XCTestCase {
         try product.editor.add("9.9.9.9, 9.9.9.9")
         try await house.until { product.sites.phase == .running && product.power.state == .on }
         XCTAssertEqual(product.rules.count, 2); XCTAssertEqual(product.summary.direct, "选中的 2 项")
-        XCTAssertEqual(product.status(product.rules[0]), .init(text: "正在直接连接", tone: .good)) // New entries come first.
+        XCTAssertEqual(product.rules.map(\.kind), [.application, .ipCIDR])
+        XCTAssertEqual(product.status(product.rules[1]), .init(text: "正在直接连接", tone: .good))
         XCTAssertEqual(house.base.port.starts, 1) // The application went on meanwhile.
 
         var asked = 0, left = false
@@ -440,9 +441,10 @@ final class SplitProductTests: XCTestCase {
         try product.editor.add("a.example\nb.example"); product.turn(.only); try await house.answer()
         XCTAssertNil(product.notice)
         try product.editor.add("c.example")
-        XCTAssertEqual(product.notice?.action, .reconnect); XCTAssertEqual(product.status(product.rules[0]).text, "重新连接后生效")
+        XCTAssertEqual(product.rules.map(\.target), ["a.example", "b.example", "c.example"])
+        XCTAssertEqual(product.notice?.action, .reconnect); XCTAssertEqual(product.status(product.rules[2]).text, "重新连接后生效")
         XCTAssertEqual(product.summary.vpn, "选中的 2 项") // What is really on.
-        try product.editor.remove(product.rules[0]); XCTAssertNil(product.notice) // As it was.
+        try product.editor.remove(product.rules[2]); XCTAssertNil(product.notice) // As it was.
         try product.editor.enable(product.rules[1], false); try await house.saved()
         XCTAssertEqual(house.vpn.deliveries, 1)
         product.reconnect(); house.vpn.become(.idle)

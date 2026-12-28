@@ -14,7 +14,7 @@
 
 WG-INT-10 正式集成 unsigned 已有 USER_REPORTED PASS，见 docs/evidence/wg-int-10-user-native-build.md；不是可用 VPN/签名/双出口验收。已有产物、48eee07 和 S0 单目标路径证据保留，不要求重做。无需先执行 provider-build --sign 才能推进 External。
 
-界面 4.0（docs/adr/ADR-RULE-ORDER-01-unified-rules.md）由用户确认替代 UI-07 的三段开关和无序清单。主窗口、菜单栏只显示关闭和开启。上方仍是 VPN 应用 / OpenVPN / WireGuard，同时只用一个，文案统一叫“VPN 应用”。原来的 except、only 各自保留为一个基础方案，各来源可以选择或复制方案，保存到 lists.json。按顺序首先匹配，应用和目标条件取交集，未指定应用的目标规则对所有应用生效。旧的同向规则继续按既有执行逻辑处理。不同走法或应用加目标使用独立协商的有序代理试用，不能给同一会话另外写全局网站和 IP 路由。网站需要系统提供的主机名。外部未匹配仍跟随原 VPN，不能用有序规则开放通用外部默认直连。状态与文案集中在 SplitProduct、SplitSummary、RuleRowStatus，不能把试算当作实际出口。下方旧界面记录按对应版本理解，未替代实际验收门槛。
+界面 4.0（docs/adr/ADR-RULE-ORDER-01-unified-rules.md）由用户确认替代 UI-07 的三段开关和无序清单。主窗口、菜单栏只显示关闭和开启。上方仍是 VPN 应用 / OpenVPN / WireGuard，同时只用一个，文案统一叫“VPN 应用”。原来的 except、only 各自保留为一个基础方案，各来源可以选择或复制方案，保存到 lists.json。按 ADR-RULE-ORDER-02 用一张表。新建只选一种条件（应用、域名或 IP、国家和地区），目标规则跨应用共享。严格按全表顺序首次命中，无类别优先级。新规则追加到末尾，编辑不自动移位。历史组合规则保留原应用范围，不自动扩大。旧的同向规则继续按既有执行逻辑处理。不同走法或应用加目标使用独立协商的有序代理试用，不能给同一会话另外写全局网站和 IP 路由。网站需要系统提供的主机名。外部未匹配仍跟随原 VPN，不能用有序规则开放通用外部默认直连。状态与文案集中在 SplitProduct、SplitSummary、RuleRowStatus，不能把试算当作实际出口。下方旧界面记录按对应版本理解，未替代实际验收门槛。
 
 EX-INT-01 在 Packages/ExternalCore 提供实际 macOS 只读采集、IPv4 路由形态识别和 PolicyCore DIRECT 预览。dev.sh external-run 打开和正式版相同的窗口，仅 ad-hoc 签名，没有系统权限，不能开启，数据存在自己的 Preview 目录里，不碰正式版的清单；external-build 只编译；external-test 是离线回归，无需 Go 或开发签名。原 run/test、WG/S1 源码和权限保持不变。不要把新预览说成已集成到 LocalDev 或已能应用分流。
 

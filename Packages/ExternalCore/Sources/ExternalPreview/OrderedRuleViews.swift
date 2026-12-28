@@ -27,9 +27,15 @@ struct OrderedRuleRow: View {
     }
     var body: some View {
         let path = rule.path(way), color = path == .direct ? SplitStyle.mint : SplitStyle.tint
-        let subtitle = rule.kind == .application ? "所有目标" : rule.routing?.application == nil ? "所有应用" : "仅此应用"
+        let type = RuleCategory(SplitKind(rule.kind))
+        let subtitle = type == .app ? "应用 · 所有目标" :
+            type.rawValue + (rule.routing?.application == nil ? " · 所有应用" : " · 仅此应用")
         HStack(spacing: 12) {
-            Text("\(index + 1)").monospacedDigit().foregroundStyle(SplitStyle.muted).frame(width: 24)
+            HStack(spacing: 6) {
+                Image(systemName: "line.3.horizontal").font(.caption2)
+                Text("\(index + 1)").monospacedDigit()
+            }.frame(width: 44).foregroundStyle(SplitStyle.muted)
+                .help(canMove ? "拖到其他规则上可调整优先级" : "清空搜索后可调整优先级")
                 .accessibilityLabel("优先级 \(index + 1)")
             if let app = rule.sourceApp { ExternalAppIcon(identifier: app.identifier) }
             else if rule.kind == .region { SplitCode(code: rule.target) }
@@ -60,8 +66,10 @@ struct OrderedRuleRow: View {
                 .toggleStyle(SplitSwitchStyle()).fixedSize().accessibilityLabel(title)
             Menu {
                 Button("编辑规则…", action: edit)
+                Button("移到最前") { move(-index) }.disabled(!canMove || index == 0)
                 Button("上移") { move(-1) }.disabled(!canMove || index == 0)
                 Button("下移") { move(1) }.disabled(!canMove || index + 1 == count)
+                Button("移到最后") { move(count - 1 - index) }.disabled(!canMove || index + 1 == count)
                 Divider()
                 Button("移除", role: .destructive, action: remove)
             } label: { Image(systemName: "ellipsis").frame(width: 28, height: 28) }
@@ -73,112 +81,107 @@ struct OrderedRuleRow: View {
 
 struct OrderedRuleEditor: View {
     @ObservedObject var product: SplitProduct
-    let original: ExternalSavedRule?
     let saved: () -> Void
-    @State private var app: RuleApplication?
-    @State private var kind: SplitKind
-    @State private var path: RulePath
-    @State private var value: String
-    @State private var countries: [String]
+    @State private var draft: RuleDraft
     @State private var apps = false
     @State private var regions = false
     @State private var error: String?
     @Environment(\.dismiss) private var dismiss
 
     init(product: SplitProduct, original: ExternalSavedRule?, kind: SplitKind, saved: @escaping () -> Void) {
-        self.product = product; self.original = original; self.saved = saved
-        _app = State(initialValue: original?.sourceApp)
-        _kind = State(initialValue: kind)
-        _path = State(initialValue: original?.path(product.way) ?? product.way.exception)
-        _value = State(initialValue: kind == .site || kind == .address ? original?.text ?? "" : "")
-        _countries = State(initialValue: kind == .region ? original.map { [$0.target] } ?? [] : [])
+        self.product = product; self.saved = saved
+        _draft = State(initialValue: RuleDraft(original: original, kind: kind, way: product.way))
+    }
+
+    private var editing: Bool { draft.original != nil }
+    private var appNames: String { draft.apps.map(\.name).joined(separator: "、") }
+    private var areaNames: String { draft.countries.map(RegionName.of).joined(separator: "、") }
+    private var guidance: String {
+        if let scope = draft.original?.routing?.application {
+            return "保留旧规则的范围，仅用于「\(scope.name)」。新建同一目标的规则可以用于所有应用。"
+        }
+        switch draft.category {
+        case .app: return "匹配所选应用的连接。排在它前面的规则仍然优先。"
+        case .target: return "所有应用共用。*.example.com 包括主域名和子域名。"
+        case .region: return "所有应用共用，按目标服务器的 IP 归属地匹配。"
+        }
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 15) {
-            SplitHeading(symbol: "arrow.triangle.branch", title: original == nil ? "添加规则" : "编辑规则")
-            Text("哪些应用").font(.headline)
-            HStack {
-                if let app {
-                    ExternalAppIcon(identifier: app.identifier)
-                    Text(app.name).lineLimit(1)
-                    Button("改为所有应用") { self.app = nil }
-                } else { Text("所有应用").foregroundStyle(SplitStyle.muted) }
-                Spacer()
-                Button(app == nil ? "指定应用…" : "更换…") { apps = true }
+        VStack(alignment: .leading, spacing: 16) {
+            SplitHeading(symbol: "arrow.triangle.branch", title: editing ? "编辑" + draft.category.rawValue + "规则" : "添加规则")
+            if !editing {
+                Picker("规则类型", selection: $draft.category) {
+                    ForEach(RuleCategory.allCases, id: \.self) { category in Text(category.rawValue).tag(category) }
+                }.pickerStyle(.segmented).labelsHidden().controlSize(.large)
+                    .onChange(of: draft.category) { error = nil }
             }
-            Text("访问什么目标").font(.headline)
-            Picker("访问目标", selection: $kind) {
-                ForEach(SplitKind.allCases, id: \.self) { item in Text(item == .application ? "全部目标" : item.name).tag(item) }
-            }.pickerStyle(.segmented).labelsHidden()
-            switch kind {
-            case .application:
-                Text(app == nil ? "先指定一个应用，或选择网站、IP、地区。" : "包括这个应用访问的所有目标。").foregroundStyle(SplitStyle.muted)
-            case .region:
-                HStack {
-                    Text(countries.isEmpty ? "未选择地区" : countries.map(RegionName.of).joined(separator: "、")).lineLimit(2)
-                    Spacer()
-                    Button("选择地区…") { regions = true }
+            VStack(alignment: .leading, spacing: 9) {
+                switch draft.category {
+                case .app:
+                    choice(appNames, symbol: "square.grid.2x2", action: "选择应用") { apps = true }
+                case .region:
+                    choice(areaNames, symbol: "globe", action: "选择地区") { regions = true }
+                case .target:
+                    if editing {
+                        TextField("域名、IP 或网段", text: $draft.targets).textFieldStyle(.roundedBorder).controlSize(.large)
+                    } else {
+                        TextEditor(text: $draft.targets)
+                            .font(.system(size: 14)).scrollContentBackground(.hidden)
+                            .padding(9).frame(height: 100).background(SplitStyle.background, in: .rect(cornerRadius: 10))
+                            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(SplitStyle.separator))
+                            .overlay(alignment: .topLeading) {
+                                if draft.targets.isEmpty {
+                                    Text("可混合填写域名、IP 和网段，每行一项\n例如 *.example.com 或 192.0.2.0/24")
+                                        .foregroundStyle(SplitStyle.muted).padding(.horizontal, 14).padding(.top, 10)
+                                        .allowsHitTesting(false)
+                                }
+                            }.accessibilityLabel("域名、IP 或网段")
+                    }
                 }
-            case .site, .address:
-                TextField(kind == .site ? "例如 example.com 或 *.example.com" : product.addressPrompt, text: $value)
-                    .textFieldStyle(.roundedBorder).controlSize(.large)
-                Text(kind == .site ? "以 *. 开头时包含主域名和子域名。只有域名参与匹配。" : "支持单个地址和 CIDR 网段。")
-                    .font(.callout).foregroundStyle(SplitStyle.muted)
+                Text(guidance).foregroundStyle(SplitStyle.muted).font(.callout).fixedSize(horizontal: false, vertical: true)
             }
-            Text("怎么连接").font(.headline)
-            Picker("走法", selection: $path) {
-                ForEach(RulePath.allCases, id: \.self) { item in Text(item.name).tag(item) }
-            }.pickerStyle(.segmented).labelsHidden()
-            Text(product.source == .app && path == .vpn ? "交给原 VPN 处理。VPN Splitter 不负责连接原 VPN。" :
-                "使用同一方案的连接会共享这次修改。").font(.callout).foregroundStyle(SplitStyle.muted)
-            if kind == .site && (app != nil || path == product.way.fallback || product.effect.ordered) {
-                Text(product.way == .only ? "试用有序匹配时，系统未提供域名且无法判断走法的连接可能被拒绝。" :
-                    "试用有序匹配时，系统未提供域名且无法判断走法的连接会保留原路径。")
-                    .font(.callout).foregroundStyle(SplitStyle.amber)
+            HStack {
+                Text("连接方式").font(.headline)
+                Spacer()
+                Picker("连接方式", selection: $draft.path) {
+                    ForEach(RulePath.allCases, id: \.self) { item in Text(item.name).tag(item) }
+                }.pickerStyle(.segmented).labelsHidden().frame(width: 230).controlSize(.large)
             }
             if let error { SplitNotice(text: error, warning: true) }
             HStack {
+                Text(editing ? "保存后保留原位置" : "新规则加到末尾，可拖动调整")
+                    .foregroundStyle(SplitStyle.muted).font(.callout)
                 Spacer()
                 Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
                 Button("保存", action: commit).buttonStyle(SplitPrimaryStyle()).keyboardShortcut(.defaultAction)
-                    .disabled(!product.editable || kind == .application && app == nil || kind == .region && countries.isEmpty)
+                    .disabled(!product.editable || draft.empty)
             }
         }.frame(width: 440).padding(24).background(SplitStyle.paper)
         .sheet(isPresented: $apps) {
-            ExternalApplicationPicker(choices: .init(saved: [], single: true)) { choice in
-                guard let first = choice.first else { throw RuleInputError.empty }
-                app = .init(name: first.displayName, identifier: first.signingIdentifier)
+            ExternalApplicationPicker(choices: .init(saved: [], single: editing)) { choice in
+                draft.apps = choice.map { .init(name: $0.displayName, identifier: $0.signingIdentifier) }
             }
         }
         .sheet(isPresented: $regions) {
-            RegionPicker(catalog: product.regions, saved: [], chosen: countries) { codes in
-                guard original == nil || codes.count == 1 else { throw ExternalProfileError.invalidRules }
-                countries = codes
-            }
+            RegionPicker(catalog: product.regions, saved: [], single: editing, chosen: draft.countries) { draft.countries = $0 }
         }
     }
+
+    private func choice(_ names: String, symbol: String, action: String, open: @escaping () -> Void) -> some View {
+        HStack(spacing: 12) {
+            SplitIcon(symbol: symbol, size: 36)
+            Text(names.isEmpty ? (editing ? "未选择" : "可一次选择多项") : names).lineLimit(2).help(names)
+            Spacer()
+            Button(names.isEmpty ? action + "…" : "重新选择…", action: open).buttonStyle(SplitQuietStyle())
+        }.padding(12).background(SplitStyle.background, in: .rect(cornerRadius: 12))
+    }
+
     private func commit() {
         do {
-            let rows: [ExternalSavedRule]
-            switch kind {
-            case .application:
-                guard let app else { throw RuleInputError.empty }
-                rows = [app.rule(UUID())]
-            case .region: rows = countries.map { .init(kind: .region, target: $0) }
-            case .site, .address:
-                rows = try ExternalRuleTransfer.targets(value)
-                guard rows.allSatisfy({ SplitKind($0.kind) == kind }) else { throw RuleInputError.invalid(value) }
-            }
-            let items = rows.map { row in
-                let scope = kind == .application ? nil : app
-                let options = scope == nil && path == product.way.exception ? nil : RuleRouting(path, application: scope)
-                return ExternalSavedRule(id: original?.id ?? row.id, kind: row.kind, target: row.target,
-                    applicationIdentifier: row.applicationIdentifier, enabled: original?.enabled ?? true, routing: options)
-            }
-            if items.count == 1 { try product.editor.save(items[0], replacing: original) }
-            else if original == nil { try product.editor.add(items) }
-            else { throw ExternalProfileError.invalidRules }
+            let items = try draft.rows(for: product.way)
+            if let original = draft.original { try product.editor.save(items[0], replacing: original) }
+            else { try product.editor.add(items) }
             saved(); dismiss()
         } catch { self.error = RuleListEditor.message(error) }
     }
