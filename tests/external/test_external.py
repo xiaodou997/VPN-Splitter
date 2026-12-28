@@ -94,14 +94,23 @@ class ExternalContracts(unittest.TestCase):
             self.assertNotIn(token, status)
         home = (ui / 'SplitHome.swift').read_text()
         self.assertEqual(re.findall(r'\.task \{([^}]*)\}', home), [' await product.split.refreshExtensionStatus() '])
-        for name in ['SplitHome.swift', 'SplitHero.swift', 'SplitProductApp.swift', 'SplitLandscape.swift', 'SplitSummary.swift']:
+        for name in ['SplitHome.swift', 'SplitHero.swift', 'SplitProductApp.swift', 'SplitLandscape.swift', 'SplitSummary.swift',
+                     'RulePlanManager.swift', 'RuleSimulation.swift', 'OrderedRuleViews.swift']:
             text = (ui / name).read_text()
             for token in ['turnOn(', '.connect(run', 'startVPNTunnel', 'saveToPreferences', 'SecItem', 'URLSession', 'Process()', 'register()']:
                 self.assertNotIn(token, text, name)
         # Nothing starts with the app but what the user left on for the next login.
         app = (ui / 'SplitProductApp.swift').read_text()
         self.assertEqual(app.count('product.resume()'), 1)
-        self.assertEqual(app.count('product.turn('), 2) # Both in the menu of the app.
+        # The two entries stay inside explicit menu actions. Starting also checks
+        # for a different managed connection before requesting the switch.
+        self.assertEqual(app.count('product.turn('), 1)
+        self.assertEqual(app.count('product.startFromControl()'), 1)
+        self.assertIn('Button("开启") { product.startFromControl() }', app)
+        self.assertIn('Button("关闭") { product.turn(.off) }', app)
+        self.assertNotIn('product.startFromControl()', home)
+        self.assertNotIn('product.turnOff()', home)
+        self.assertIn('if value { product.startFromControl() } else { product.turn(.off) }', (ui / 'SplitHero.swift').read_text())
         self.assertEqual(len(re.findall(r'^@main$', '\n'.join(p.read_text() for p in ui.glob('*.swift')), re.M)), 2) # One for each platform.
 
     def test_a_preview_keeps_away_from_the_data_of_the_product(self):

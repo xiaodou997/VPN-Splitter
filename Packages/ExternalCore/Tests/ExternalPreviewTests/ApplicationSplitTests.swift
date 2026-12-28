@@ -54,6 +54,7 @@ final class FakeApplicationPort: ApplicationProxyPort {
     private(set) var beside = false
     func startDualStack(_ id: UUID) async throws { try await start(id, beside: false) }
     var orderedStarts = 0
+    var orderedHits: [Int]?
     func startOrdered(_ id: UUID, beside: Bool, dual: Bool) async throws {
         orderedStarts += 1
         try await start(id, beside: beside)
@@ -89,7 +90,8 @@ final class FakeApplicationPort: ApplicationProxyPort {
         if ipv6Match, six?.isEmpty == false { six?[0] = 1 }
         return .init(request: wrongReply ? .init(session: UUID(), sequence: request.sequence) : request,
                      report: report, sourceHits: hits, respondingFlows: hits.map { min($0, answers) }, stoppedForFailures: trip,
-                     requested: asks.isEmpty ? [] : asks.removeFirst(), ipv6ApplicationHits: oldDualReply ? nil : six)
+                     requested: asks.isEmpty ? [] : asks.removeFirst(), ipv6ApplicationHits: oldDualReply ? nil : six,
+                     orderedHits: lease?.plan?.order == nil ? nil : orderedHits)
     }
     func end(_ id: UUID) async throws {
         while stuck { try await Task.sleep(for: .milliseconds(5)) }

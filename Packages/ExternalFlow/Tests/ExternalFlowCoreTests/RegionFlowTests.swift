@@ -25,6 +25,33 @@ final class RegionFlowTests: XCTestCase {
     private var app: ApplicationFlowPlan.Identity { .init(identifier: "example.Browser", code: Data(repeating: 2, count: 20)) }
     private func to(_ host: String, _ port: NWEndpoint.Port = 443) -> NWEndpoint { .hostPort(host: .init(host), port: port) }
 
+    func testFirstTargetCountsBothPathsOnlyWhenRankIsKnown() throws {
+        let domain = ExternalSavedRule(kind: .domainSuffix, target: "example.com", routing: .init(.vpn))
+        let appRow = RuleApplication(name: "Browser", identifier: app.identifier).rule(UUID())
+        let data = try OrderedRules.encode([domain, appRow], way: .except, owners: [app.identifier])
+        let plan = ApplicationFlowPlan(applications: [app], interfaceIndex: 7, order: data)
+        let relay = try XCTUnwrap(OrderedRelay(plan, table: table))
+        let dest = to("1.2.3.4")
+        let source = try plan.sourceIndex().match(identifier: app.identifier, code: app.sources[0].code)
+        let counts = ProbeCounters()
+        counts.recordRulesLoaded(1, slots: plan.slotCount, orderedRows: 2)
+        for name: String? in ["www.example.com", "elsewhere.com", nil] {
+            let flow = try XCTUnwrap(relay.flow(dest, hostname: name, source: source, bound: false, own: false, identified: true))
+            _ = flow.way(dest, paths: nil, ipv6: nil, matched: counts.matchedRow)
+            _ = flow.way(to("1.2.3.5"), paths: nil, ipv6: nil)
+        }
+        counts.matchedRow(2)
+        let request = ApplicationFlowRequest(session: id, sequence: 0, plan: plan)
+        let reply = try JSONDecoder().decode(ApplicationFlowReply.self, from: JSONEncoder().encode(counts.reply(request)))
+        XCTAssertEqual(reply.orderedHits, [1, 1])
+        XCTAssertNoThrow(try reply.verified(for: request, plan: plan))
+        for bad in [[-1], [], [10_000_000, 1], Array(repeating: 0, count: 257)] {
+            let wrong = ApplicationFlowReply(request: request, report: reply.report, sourceHits: reply.sourceHits,
+                                             respondingFlows: reply.respondingFlows, orderedHits: bad)
+            XCTAssertThrowsError(try wrong.verified(for: request, plan: plan))
+        }
+    }
+
     func testTheFirstMatchingRowWinsAcrossAllTypesInTheProvider() throws {
         let application = ExternalSavedRule(kind: .application, target: "Browser", applicationIdentifier: app.identifier)
         let domain = ExternalSavedRule(kind: .domainSuffix, target: "example.com", routing: .init(.vpn))

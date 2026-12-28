@@ -25,6 +25,7 @@ final class TunnelApplications: ObservableObject {
     /// What the user should know about it.
     @Published private(set) var problem: String?
     /// By rule.
+    @Published private(set) var orderedHits: [Int]?
     @Published private(set) var traffic: [UUID: Traffic] = [:]
     struct Traffic: Equatable {
         var connections = 0, answers = 0
@@ -84,6 +85,7 @@ final class TunnelApplications: ObservableObject {
 
     private func clear() {
         if problem != nil { problem = nil }
+        if orderedHits != nil { orderedHits = nil }
         if !traffic.isEmpty { traffic = [:] }
         if phase != .off { phase = .off }
     }
@@ -116,6 +118,7 @@ final class TunnelApplications: ObservableObject {
             // One failure that will pass is not worth a word.
             problem = passes && failures == 0 ? nil : Self.message(reason, tunnel, SplitKind.proxied(saved.enabledRules))
             traffic = [:]
+            orderedHits = nil
             phase = passes ? .waiting : .failed
             if worked, !told, problem != nil { told = true; onStop?(SplitKind.proxied(saved.enabledRules)) }
             let until = passes ? ContinuousClock.now + pace.retries[min(failures, pace.retries.count - 1)] : nil
@@ -164,6 +167,7 @@ final class TunnelApplications: ObservableObject {
         return now.enabledRules.filter(\.kind.isProxied) != old.enabledRules.filter(\.kind.isProxied)
     }
     private func show(_ reply: ApplicationFlowReply, _ review: ApplicationReview) {
+        if orderedHits != reply.orderedHits { orderedHits = reply.orderedHits }
         var slot = 0, now: [UUID: Traffic] = [:]
         for group in review.groups {
             var value = Traffic(follows: group.delivery == .system)

@@ -16,6 +16,29 @@ final class SplitListModel: ObservableObject {
     var onSaved: (() -> Void)?
     private let store: SplitListStore?
     private var saved: SplitLists?
+    private struct Change {
+        let source: SplitSource
+        let way: SplitWay
+        let before: SplitList
+        let after: SplitList
+    }
+    private var lastChange: Change?
+
+    func currentList(_ way: SplitWay, source: SplitSource) -> SplitList? {
+        guard let lists else { return nil }
+        return lists.selected(source.rawValue, way)?.list ?? lists[way]
+    }
+
+    func canUndo(_ way: SplitWay, source: SplitSource) -> Bool {
+        guard let change = lastChange, change.source == source, change.way == way else { return false }
+        return currentList(way, source: source) == change.after
+    }
+
+    func undo(_ way: SplitWay, source: SplitSource) throws {
+        guard let change = lastChange, canUndo(way, source: source) else { throw ExternalProfileError.staleRevision }
+        try edit(way, source: source) { $0 = change.before.rules }
+        lastChange = nil
+    }
 
     init(store: SplitListStore?) {
         self.store = store
@@ -31,6 +54,7 @@ final class SplitListModel: ObservableObject {
     func reload() {
         guard !busy else { return }
         guard let store else { failure = ExternalProfileError.unsafeStorage.message; return }
+        lastChange = nil
         busy = true; failure = nil
         Task {
             do { let value = try await store.load(); saved = value; lists = value }
@@ -41,6 +65,7 @@ final class SplitListModel: ObservableObject {
 
     /// One complete action. Nothing changes when `body` throws or the result is no valid list.
     func edit(_ way: SplitWay, source: SplitSource = .app, _ body: (inout [ExternalSavedRule]) throws -> Void) throws {
+        let before = currentList(way, source: source)
         try update { next in
             if let chosen = next.selected(source.rawValue, way), var library = next.library,
                let index = library.plans.firstIndex(where: { $0.id == chosen.id }) {
@@ -48,12 +73,16 @@ final class SplitListModel: ObservableObject {
                 next.library = library
             } else { try body(&next[way].rules) }
         }
+        if let before, let after = currentList(way, source: source), before != after {
+            lastChange = Change(source: source, way: way, before: before, after: after)
+        }
     }
     func update(_ body: (inout SplitLists) throws -> Void) throws {
         guard var next = lists else { throw ExternalProfileError.readFailed }
         try body(&next)
         next = try next.validated()
         guard next != lists else { return }
+        lastChange = nil
         lists = next; failure = nil
         save()
     }
@@ -68,6 +97,7 @@ final class SplitListModel: ObservableObject {
                     let value = try await store.save(next, expectedRevision: before.revision)
                     saved = value; lists?.revision = value.revision; changed = true
                 } catch {
+                    lastChange = nil
                     failure = Self.message(error)
                     if let now = try? await store.load() { saved = now }
                     lists = saved

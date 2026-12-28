@@ -1,5 +1,7 @@
 # 第三方 VPN：External 开发入口
 
+使用新版可从[原生交互检查](evidence/rule-order-03-interactions.md)进入。同步构建主程序和扩展后，有序代理才可提供逐行计数。老扩展没有这一字段时不显示模拟值。
+
 当前首页已经改为[有序规则与两态开关](evidence/rule-order-01-unified-rules.md)。使用 VPN 应用时末行固定跟随原 VPN。有序代理没有真机出口证据。下文原「默认 VPN」表示日常分流方案。
 
 用 VPN 应用时默认处理「默认 VPN」的 IPv4 例外。在「设置 → 高级」可显式开启 IPv6 试用，支持[地区、网站和 IP](adr/ADR-EX-IP6-03-session-routes.md)及[按应用选择](adr/ADR-EX-IP6-04-application-sources.md)，仅本次运行有效，未真机验证。[查网站](evidence/ex-ip6-02-dual-stack-diagnosis.md)已能分开观察 IPv4 和 IPv6。「默认直连」仍带锁，见[模式名称](adr/ADR-EX-UI-07-default-path.md)。[IPv6 与默认直连研究](external-ipv6-and-default-direct.md)列出了可复现的离线实验、当前限制和真机验证条件。

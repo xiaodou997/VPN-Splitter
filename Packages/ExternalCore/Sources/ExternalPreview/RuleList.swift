@@ -177,6 +177,41 @@ struct RuleListEditor {
             items.insert(item, at: j)
         }
     }
+    enum Batch {
+        case enable(Bool), set(RulePath), remove
+    }
+    /// Selected IDs may occur in another scheme copied from this one. Both
+    /// the plan identity and all rows must still match the selection snapshot.
+    func batch(_ operation: Batch, selected: Set<UUID>, in snapshot: SplitList) throws {
+        guard !selected.isEmpty, lists.currentList(way, source: source) == snapshot,
+              selected.isSubset(of: Set(snapshot.rules.map(\.id))) else { throw ExternalProfileError.staleRevision }
+        try lists.edit(way, source: source) { items in
+            var result: [ExternalSavedRule] = []
+            for var row in items {
+                guard selected.contains(row.id) else { result.append(row); continue }
+                switch operation {
+                case .remove: continue
+                case .enable(let enabled): row.enabled = enabled
+                case .set(let path):
+                    let owner = row.routing?.application
+                    row.routing = owner == nil && path == way.exception ? nil : RuleRouting(path, application: owner)
+                }
+                result.append(try row.validated())
+            }
+            // Always allow users to remove or disable incompatible rows.
+            switch operation {
+            case .remove, .enable(false): break
+            case .enable(true), .set:
+                let active = result.filter(\.enabled)
+                try check(active)
+                guard active.count(where: { $0.kind == .ipCIDR6 }) <= ExternalIPv6Target.maximumManual else {
+                    throw RuleInputError.ipv6Limit
+                }
+            }
+            items = result
+        }
+    }
+
     func set(_ path: RulePath, for row: ExternalSavedRule) throws {
         var next = row
         next.routing = .init(path, application: row.routing?.application)
@@ -327,21 +362,47 @@ struct RuleEditorSheet: View {
     }
 }
 
+extension ExternalRuleTransfer.Incoming {
+    /// Resolve the source list's implicit action before moving it to another default.
+    func adapted(to target: SplitWay, plainTextPath: RulePath) -> [ExternalSavedRule] {
+        rules.map { row in
+            var result = row
+            let path = row.routing?.path ?? way?.exception ?? plainTextPath
+            let owner = row.routing?.application
+            result.routing = owner == nil && path == target.exception ? nil : RuleRouting(path, application: owner)
+            return result
+        }
+    }
+}
+
 /// Shows what a file brings before it is added.
 struct RuleImportSheet: View {
+    @ObservedObject var product: SplitProduct
     let incoming: ExternalRuleTransfer.Incoming
-    let way: SplitWay
-    /// How many are there already.
-    let known: Int
-    let commit: () throws -> Void
+    @State private var path: RulePath
     @State private var error: String?
+
+    init(product: SplitProduct, incoming: ExternalRuleTransfer.Incoming) {
+        self.product = product; self.incoming = incoming
+        _path = State(initialValue: product.way.exception)
+    }
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            SplitHeading(symbol: "square.and.arrow.down", title: "导入到「\(way.name)」方案")
+            let way = product.way
+            let items = incoming.adapted(to: way, plainTextPath: path)
+            let known = product.known(items, way)
+            SplitHeading(symbol: "square.and.arrow.down", title: "导入到「\(product.planName)」")
+            if incoming.way == nil {
+                Picker("文本条目的走法", selection: $path) {
+                    ForEach(RulePath.allCases, id: \.self) { item in Text(item.name).tag(item) }
+                }.pickerStyle(.segmented)
+            } else if incoming.way != product.way {
+                Text("保留文件内各条规则的走法，未匹配时仍" + product.fallbackLabel + "。").foregroundStyle(SplitStyle.muted)
+            }
             Text("共 \(incoming.rules.count) 项，打开 \(incoming.rules.count(where: \.enabled)) 项" + (known > 0 ? "，其中 \(known) 项已经在清单里。" : "。"))
-            List(incoming.rules) { rule in
+            List(items) { rule in
                 HStack {
                     Image(systemName: SplitKind(rule.kind).symbol).foregroundStyle(SplitStyle.tint).frame(width: 20)
                     Text((rule.routing?.application.map { $0.name + " · " } ?? "") + rule.text).lineLimit(1).truncationMode(.middle)
@@ -355,10 +416,12 @@ struct RuleImportSheet: View {
                 Spacer()
                 Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
                 Button("加到清单") {
-                    do { try commit(); dismiss() } catch { self.error = RuleListEditor.message(error) }
+                    do { try product.editor.add(items); dismiss() } catch { self.error = RuleListEditor.message(error) }
                 }.buttonStyle(SplitPrimaryStyle())
             }
         }.frame(width: 430).padding(24)
+            .onChange(of: product.source) { dismiss() }
+            .onChange(of: product.plan?.id) { dismiss() }
     }
 }
 #endif

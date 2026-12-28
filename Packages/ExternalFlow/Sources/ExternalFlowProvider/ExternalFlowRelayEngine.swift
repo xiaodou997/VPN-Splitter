@@ -180,7 +180,8 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
                 s.policy = s.ordered || plan.rules.rules.isEmpty ? nil : try ExternalFlowPolicy(rulesWire: plan.rules)
                 s.routes = plan.scoped ? ApplicationRouteQueue() : nil
                 counters.recordRulesLoaded(plan.applications.count, slots: plan.slotCount,
-                                           dualSources: s.dualStack ? plan.sourceCount : nil)
+                                           dualSources: s.dualStack ? plan.sourceCount : nil,
+                                           orderedRows: s.orderedRelay?.policy.entries.count)
             }
             let needed: ApplicationRouteQueue.Update
             // Only a validated, in-order renewal may invalidate an existing grant.
@@ -283,7 +284,7 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
         }
     }
 
-    private func admission(_ flow: NEAppProxyFlow, _ endpoint: NWEndpoint?) -> Admission? {
+    private func admission(_ flow: NEAppProxyFlow, _ endpoint: NWEndpoint?, counters: ProbeCounters) -> Admission? {
         let metadata = flow.metaData
         let identifier = metadata.sourceAppSigningIdentifier
         let code = metadata.sourceAppUniqueIdentifier
@@ -329,7 +330,7 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
         }
         guard var ticket = candidate else { return nil }
         if let match = ticket.ordered {
-            switch match.way(match.first, paths: RelayTunnel.shared.paths, ipv6: ticket.ipv6) {
+            switch match.way(match.first, paths: RelayTunnel.shared.paths, ipv6: ticket.ipv6, matched: counters.matchedRow) {
             case .selected: break
             case .refuse: ticket.refuse = true
             default: return nil
@@ -356,7 +357,7 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
     /// over and closed immediately instead of being relayed or handed back.
     func handle(_ flow: NEAppProxyTCPFlow, counters: ProbeCounters) -> Bool {
         guard !counters.stoppedForFailures else { return false }
-        guard let ticket = admission(flow, flow.remoteFlowEndpoint) else { return false }
+        guard let ticket = admission(flow, flow.remoteFlowEndpoint, counters: counters) else { return false }
         if ticket.refuse { Self.refuse(flow); return true }
         if ApplicationRouteQueue.address(of: flow.remoteFlowEndpoint).map(ticket.resolvers.contains) == true { return false }
         let fate = ticket.ipv6 != nil ? RelayAdmission.relay : RelayAdmission.decide(flow.remoteFlowEndpoint, ticket.tunnel, RelayTunnel.shared.paths)
@@ -405,7 +406,7 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
     /// regions and next to our own tunnel; nil keeps the decision to the application alone.
     func handle(_ flow: NEAppProxyUDPFlow, first: NWEndpoint? = nil, counters: ProbeCounters) -> Bool {
         guard !counters.stoppedForFailures else { return false }
-        guard let ticket = admission(flow, first) else { return false }
+        guard let ticket = admission(flow, first, counters: counters) else { return false }
         if ticket.refuse { Self.close(flow); return true }
         let fate = ticket.tunnel == nil ? .relay : RelayAdmission.decide(first, ticket.tunnel, RelayTunnel.shared.paths)
         if fate == .leave { return false }

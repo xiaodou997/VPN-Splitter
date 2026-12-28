@@ -33,7 +33,8 @@ struct OrderedRelay: Sendable {
         let first: NWEndpoint
         let hostname: String?
 
-        func way(_ endpoint: NWEndpoint, paths: RelayTunnel.Paths?, ipv6: ExternalIPv6Relay?) -> RegionRelay.Way {
+        func way(_ endpoint: NWEndpoint, paths: RelayTunnel.Paths?, ipv6: ExternalIPv6Relay?,
+                 matched: ((Int) -> Void)? = nil) -> RegionRelay.Way {
             let plan = relay.plan
             guard case .hostPort(let host, let port) = endpoint, port.rawValue != 53, port.rawValue != 0 else { return .system }
             if plan.tunnel != nil && paths == nil { return .refuse }
@@ -58,6 +59,7 @@ struct OrderedRelay: Sendable {
             }
             if relay.usesNames && endpoint == first { facts.names = OrderedRules.names(hostname) }
             let answer = relay.policy.decide(facts)
+            if let index = answer.certainIndex { matched?(index) }
             if answer.uncertain { return plan.tunnel == .through ? .refuse : .system }
             if plan.tunnel == .through {
                 if answer.action != .vpn { return .system }

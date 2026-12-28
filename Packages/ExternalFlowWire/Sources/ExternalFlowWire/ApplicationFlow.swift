@@ -256,6 +256,8 @@ public struct ApplicationFlowReply: Codable, Sendable {
     public let report: ExternalFlowProbeReport
     public let unverifiedSources: Int
     public let sourceHits: [Int]
+    /// Counts by enabled row, including pass-through decisions. Absent on older providers.
+    public let orderedHits: [Int]?
     public static let failureLimit = 5
     public let stoppedForFailures: Bool
     /// Ephemeral control batch. Never include in the exported probe report.
@@ -265,7 +267,8 @@ public struct ApplicationFlowReply: Codable, Sendable {
     public init(request: ApplicationFlowRequest, report: ExternalFlowProbeReport, sourceHits: [Int],
                 respondingFlows: [Int], unverifiedSources: Int = 0, stoppedForFailures: Bool = false,
                 requested: [UInt32] = [], released: [UInt32] = [], ipv6Unavailable: Bool = false,
-                ipv6ApplicationHits: [Int]? = nil) {
+                ipv6ApplicationHits: [Int]? = nil, orderedHits: [Int]? = nil) {
+        self.orderedHits = orderedHits
         self.ipv6ApplicationHits = ipv6ApplicationHits
         self.ipv6Unavailable = request.ipv6 == nil ? nil : ipv6Unavailable
         ipv6Revision = request.ipv6?.revision
@@ -282,6 +285,11 @@ public struct ApplicationFlowReply: Codable, Sendable {
 
     public func verified(for request: ApplicationFlowRequest, plan: ApplicationFlowPlan) throws -> ExternalFlowProbeReport {
         _ = try report.validated()
+        if let orderedHits {
+            guard plan.order != nil, (1...256).contains(orderedHits.count),
+                  orderedHits.allSatisfy({ (0...10_000_000).contains($0) }),
+                  orderedHits.reduce(0, +) <= 10_000_000 else { throw ApplicationFlowError.invalid }
+        }
         guard (plan.ipv6Tunnel != nil) == (request.ipv6 != nil), ipv6Revision == request.ipv6?.revision,
               (request.ipv6 != nil) == (ipv6Unavailable != nil),
               ipv6ApplicationHits?.count == request.ipv6.map({ _ in plan.sourceCount }),

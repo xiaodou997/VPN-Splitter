@@ -69,7 +69,7 @@ private struct SplitCommands: View {
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
-        Button("开启") { product.turn(product.onPosition) }
+        Button("开启") { product.startFromControl() }
             .disabled(!product.switchable || product.position != .off || product.needsFile)
         Button("关闭") { product.turn(.off) }.keyboardShortcut(".", modifiers: .command).disabled(product.position == .off)
         Divider()
@@ -79,6 +79,7 @@ private struct SplitCommands: View {
         Button("添加 IP…") { ask(.add(.address)) }.keyboardShortcut("n", modifiers: [.command, .shift]).disabled(!changeable)
         Button("添加地区…") { ask(.add(.region)) }.disabled(!changeable)
         Divider()
+        Button("规则试算…") { ask(.simulate) }.keyboardShortcut("t", modifiers: .command)
         Button("查网站走哪条路…") { ask(.question) }.keyboardShortcut("k", modifiers: .command)
         Button("帮助") { ask(.help) }
     }
@@ -125,6 +126,7 @@ struct SplitMenu: View {
                 }
                 if product.sources.count > 1 { sources }
                 SplitRow(title: "查网站走哪条路", symbol: "magnifyingglass") { product.request = .question; show() }
+                if !product.needsFile { SplitRow(title: "规则试算", symbol: "arrow.triangle.branch") { product.request = .simulate; show() } }
                 SplitRow(title: "打开 VPN Splitter", symbol: "macwindow") { show() }
                 SplitRow(title: "设置…", symbol: "gearshape") { NSApp.activate(); openSettings() }
                 SplitRow(title: "退出", symbol: "xmark.circle") { NSApp.terminate(nil) }

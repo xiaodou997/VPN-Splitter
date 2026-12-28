@@ -56,16 +56,126 @@ import PolicyCore
         try p.choosePlan(id, way: .except)
         try await house.saved()
         XCTAssertEqual(p.rules.first, site)
+        XCTAssertThrowsError(try p.deletePlan(id))
+        try p.choosePlan(nil, way: .except)
+        try await house.saved()
+        XCTAssertThrowsError(try p.deletePlan(id)) // External still references it.
+        p.look(at: .app)
+        try p.choosePlan(nil, way: .except)
+        try await house.saved()
         try p.deletePlan(id)
         try await house.saved()
         XCTAssertEqual(p.rules, original.except.rules)
         XCTAssertEqual(p.lists.lists?.format, SplitLists.schema)
     }
 
+    func testTraceKeepsTableNumbersAndCannotPromoteWithoutEvidence() async throws {
+        let house = try House(); defer { house.cleanup() }
+        try await house.saved()
+        let p = house.product
+        let site = ExternalSavedRule(kind: .domainSuffix, target: "github.com", routing: .init(.vpn))
+        try p.editor.add([.init(kind: .domain, target: "api.github.com", enabled: false), site])
+        try p.editor.add([ApplicationFixture.app])
+        try p.editor.add(regions: ["CN"])
+        let input = SimulationInput(application: ApplicationFixture.id, host: "api.github.com", region: "CN")
+        let result = try p.trace(input)
+        XCTAssertEqual(result.hits.map(\.index), [1, 2, 3])
+        XCTAssertEqual(result.winner, site.id)
+        XCTAssertEqual(result.path, .vpn)
+        let unknown = try p.trace(.init(application: ApplicationFixture.id))
+        XCTAssertNil(unknown.winner)
+        XCTAssertNil(unknown.path)
+        XCTAssertEqual(unknown.hits.map(\.index), [2])
+        try p.editor.move(result.hits[2].id, to: site.id)
+        XCTAssertEqual(try p.trace(input).path, .direct)
+        try p.lists.undo(.except, source: .app)
+        XCTAssertEqual(try p.trace(input).winner, site.id)
+        XCTAssertThrowsError(try p.trace(.init(host: "*.github.com")))
+        XCTAssertThrowsError(try p.trace(.init(region: "ZZ")))
+        try await house.saved()
+    }
+
+    func testBatchIsAtomicBoundToPlanAndReversibleIncludingLegacyScope() async throws {
+        let house = try House(); defer { house.cleanup() }
+        try await house.saved()
+        let p = house.product
+        try p.editor.save(exception, replacing: nil)
+        try p.editor.add("api.example.org\n9.9.9.9")
+        try await house.saved()
+        let original = try XCTUnwrap(p.lists.currentList(.except, source: .app))
+        let ids = Set([original.rules[0].id, original.rules[2].id])
+        try p.editor.batch(.set(.direct), selected: ids, in: original)
+        XCTAssertEqual(p.rules.map(\.id), original.rules.map(\.id))
+        XCTAssertEqual(p.rules[0].sourceApp, exception.sourceApp)
+        XCTAssertEqual(p.rules[0].path(.except), .direct)
+        XCTAssertThrowsError(try p.editor.batch(.remove, selected: ids, in: original))
+        XCTAssertThrowsError(try p.lists.undo(.except, source: .wireGuard))
+        try p.lists.undo(.except, source: .app)
+        XCTAssertEqual(p.rules, original.rules)
+        try p.editor.batch(.enable(false), selected: ids, in: original)
+        XCTAssertEqual(p.rules.map(\.enabled), [false, true, false])
+        try p.lists.undo(.except, source: .app)
+        try p.editor.batch(.remove, selected: ids, in: original)
+        XCTAssertEqual(p.rules, [original.rules[1]])
+        try await house.saved()
+        try p.lists.undo(.except, source: .app)
+        try await house.saved()
+        try p.duplicatePlan("副本", way: .except, empty: false)
+        try await house.saved()
+        XCTAssertThrowsError(try p.editor.batch(.remove, selected: ids, in: original))
+        XCTAssertEqual(p.rules, original.rules)
+        XCTAssertFalse(p.lists.canUndo(.except, source: .app))
+        let id = try XCTUnwrap(p.plan?.id)
+        try p.renamePlan(id, name: "工作")
+        try await house.saved()
+        XCTAssertEqual(p.plan?.name, "工作")
+        XCTAssertEqual(p.plan?.id, id)
+        XCTAssertThrowsError(try p.renamePlan(id, name: "日常分流"))
+        XCTAssertThrowsError(try p.deletePlan(id))
+    }
+
+    func testCopyAndImportPreserveActualPathsWithoutChangingOtherSources() async throws {
+        let house = try House(); defer { house.cleanup() }
+        _ = try await house.connect()
+        let p = house.product
+        try p.editor.add("api.example.org")
+        try p.editor.save(exception, replacing: nil)
+        try await house.saved()
+        let before = p.rules
+        let file = try ExternalRuleTransfer.encode(.init(rules: before), way: .except)
+        let imported = try ExternalRuleTransfer.decode(file, plainText: false).adapted(to: .only, plainTextPath: .vpn)
+        XCTAssertEqual(imported.map { $0.path(.only) }, [.direct, .vpn])
+        XCTAssertEqual(imported[1].sourceApp, exception.sourceApp)
+        let plain = try ExternalRuleTransfer.decode(Data("example.org".utf8), plainText: true)
+        XCTAssertEqual(plain.adapted(to: .except, plainTextPath: .vpn).first?.path(.except), .vpn)
+        p.look(at: .wireGuard)
+        try p.duplicatePlan("仅网站", way: .only, empty: false)
+        try await house.saved()
+        XCTAssertEqual(p.rules.map { $0.path(.only) }, [.direct, .vpn])
+        XCTAssertEqual(p.rules.map(\.condition), before.map(\.condition))
+        p.look(at: .app)
+        XCTAssertEqual(p.rules, before)
+        XCTAssertThrowsError(try p.duplicatePlan("不允许", way: .only, empty: false))
+    }
+
+    func testRestrictedBatchFailurePreservesEveryRow() async throws {
+        let house = try House(); defer { house.cleanup() }
+        _ = try await house.connect("Office", "10.0.0.0/8")
+        let p = house.product
+        p.look(at: .wireGuard)
+        try p.editor.add("10.0.0.1\n10.0.0.2")
+        try await house.saved()
+        let list = try XCTUnwrap(p.lists.currentList(.only, source: .wireGuard))
+        XCTAssertThrowsError(try p.editor.batch(.set(.direct), selected: Set(list.rules.map(\.id)), in: list))
+        XCTAssertEqual(p.rules, list.rules)
+        XCTAssertFalse(p.lists.busy)
+    }
+
     func testExternalMixedRulesBypassGlobalRoutesAndRevokeOnEdit() async throws {
         let house = try House(); defer { house.cleanup() }
         try await house.saved()
         let p = house.product, port = house.base.port
+        port.orderedHits = [3, 2, 1]
         try p.editor.add([ApplicationFixture.app])
         try p.editor.save(exception, replacing: nil)
         try p.editor.add("9.9.9.9")
@@ -75,15 +185,19 @@ import PolicyCore
         let plan = try XCTUnwrap(port.plan)
         let order = try XCTUnwrap(plan.order)
         XCTAssertEqual(port.orderedStarts, 1)
+        XCTAssertEqual(p.countsByRule[p.rules[1].id], 2)
         XCTAssertEqual(plan.applications.count, 1)
         XCTAssertFalse(String(decoding: order, as: UTF8.self).contains("example.com"))
         XCTAssertEqual(p.sites.phase, .idle)
         XCTAssertFalse(house.base.network.marker)
         XCTAssertThrowsError(try p.choosePlan(nil, way: .except))
         try p.editor.move(p.rules[1].id, to: p.rules[2].id)
+        XCTAssertTrue(p.countsByRule.isEmpty)
+        port.orderedHits = [5] // A mismatched report cannot be assigned to the new rows.
         try await house.saved()
         try await house.until { port.orderedStarts == 2 && p.power.state == .on }
         XCTAssertNotEqual(port.plan?.order, order)
+        XCTAssertTrue(p.countsByRule.isEmpty)
         p.turn(.off)
         try await house.until { p.power.state == .off }
         XCTAssertNil(port.owner)
@@ -169,14 +283,17 @@ import PolicyCore
         XCTAssertTrue(run.effect.ordered)
         XCTAssertFalse(run.effect.targets)
         XCTAssertEqual(run.scope, .unlisted)
+        house.base.port.orderedHits = [4, 3]
         p.turn(.except)
         try await house.answer()
         try await house.until { p.tunnel.programs.phase == .on }
         XCTAssertNotNil(house.base.port.plan?.order)
         XCTAssertEqual(house.base.port.plan?.tunnel, .around)
+        XCTAssertEqual(p.countsByRule[p.rules[0].id], 4)
         try p.editor.move(p.rules[0].id, to: p.rules[1].id)
         try await house.saved()
         XCTAssertTrue(p.needsReconnection)
+        XCTAssertTrue(p.countsByRule.isEmpty)
         p.turn(.off); house.vpn.become(.idle)
         try await house.until { !p.tunnel.locked }
         let office = try await house.connect("Office", "10.0.0.0/8")

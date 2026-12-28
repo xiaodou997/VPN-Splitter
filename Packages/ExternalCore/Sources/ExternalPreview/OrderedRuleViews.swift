@@ -10,6 +10,8 @@ struct OrderedRuleRow: View {
     let status: RuleRowStatus
     let canMove: Bool
     let count: Int
+    var hits: Int? = nil
+    var selected: Bool? = nil
     let toggle: (Bool) -> Void
     let edit: () -> Void
     let remove: () -> Void
@@ -28,14 +30,19 @@ struct OrderedRuleRow: View {
     var body: some View {
         let path = rule.path(way), color = path == .direct ? SplitStyle.mint : SplitStyle.tint
         let type = RuleCategory(SplitKind(rule.kind))
+        let categoryName = type == .target ? (SplitKind(rule.kind) == .site ? "域名" : "IP 或网段") : type.rawValue
         let subtitle = type == .app ? "应用 · 所有目标" :
-            type.rawValue + (rule.routing?.application == nil ? " · 所有应用" : " · 仅此应用")
+            categoryName + (rule.routing?.application == nil ? " · 所有应用" : " · 仅此应用")
         HStack(spacing: 12) {
+            if let selected {
+                Toggle("选择 " + title, isOn: Binding(get: { selected }, set: { _ in edit() }))
+                    .toggleStyle(.checkbox).labelsHidden()
+            }
             HStack(spacing: 6) {
-                Image(systemName: "line.3.horizontal").font(.caption2)
+                if selected == nil { Image(systemName: "line.3.horizontal").font(.caption2) }
                 Text("\(index + 1)").monospacedDigit()
             }.frame(width: 44).foregroundStyle(SplitStyle.muted)
-                .help(canMove ? "拖到其他规则上可调整优先级" : "清空搜索后可调整优先级")
+                .help(selected != nil ? "原始序号" : canMove ? "拖到其他规则上可调整优先级" : "清空搜索后可调整优先级")
                 .accessibilityLabel("优先级 \(index + 1)")
             if let app = rule.sourceApp { ExternalAppIcon(identifier: app.identifier) }
             else if rule.kind == .region { SplitCode(code: rule.target) }
@@ -48,34 +55,45 @@ struct OrderedRuleRow: View {
                         .foregroundStyle(status.tone == .attention ? SplitStyle.amber : status.tone == .good ? SplitStyle.mint : SplitStyle.muted)
                 }.frame(maxWidth: .infinity, alignment: .leading).contentShape(.rect)
             }.buttonStyle(.plain).opacity(rule.enabled ? 1 : 0.65).help(title + " · 编辑规则")
-            Menu {
-                ForEach(RulePath.allCases, id: \.self) { item in
-                    Button { change(item) } label: {
-                        if item == path { Label(item.name, systemImage: "checkmark") } else { Text(item.name) }
-                    }
-                }
-            } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: path == .direct ? "arrow.up.right" : "shield")
-                    Text(path.name)
-                    Image(systemName: "chevron.down").font(.caption2)
-                }.font(.system(size: 13, weight: .semibold)).foregroundStyle(color)
-                    .frame(width: 104, height: 30).background(color.opacity(0.1), in: .rect(cornerRadius: 9))
-            }.menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize().accessibilityLabel("更改走法")
-            Toggle(isOn: Binding(get: { rule.enabled }, set: { toggle($0) })) { EmptyView() }
-                .toggleStyle(SplitSwitchStyle()).fixedSize().accessibilityLabel(title)
-            Menu {
-                Button("编辑规则…", action: edit)
-                Button("移到最前") { move(-index) }.disabled(!canMove || index == 0)
-                Button("上移") { move(-1) }.disabled(!canMove || index == 0)
-                Button("下移") { move(1) }.disabled(!canMove || index + 1 == count)
-                Button("移到最后") { move(count - 1 - index) }.disabled(!canMove || index + 1 == count)
-                Divider()
-                Button("移除", role: .destructive, action: remove)
-            } label: { Image(systemName: "ellipsis").frame(width: 28, height: 28) }
-                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().accessibilityLabel("管理 " + title)
+            if let hits {
+                Text("\(hits) 次").font(.callout.monospacedDigit()).foregroundStyle(SplitStyle.muted)
+                    .help("本次有序代理中首个目标命中此行的新连接数，包含交回系统的连接。")
+            }
+            if selected != nil {
+                Label(path.name, systemImage: path == .direct ? "arrow.up.right" : "shield").foregroundStyle(color)
+            } else {
+                actions(path, color)
+            }
         }.padding(.horizontal, 14).frame(height: 58).contentShape(.rect)
-            .draggable(rule.id.uuidString) { Text(title).padding(10).background(SplitStyle.paper) }
+    }
+
+    @ViewBuilder private func actions(_ path: RulePath, _ color: Color) -> some View {
+        Menu {
+            ForEach(RulePath.allCases, id: \.self) { item in
+                Button { change(item) } label: {
+                    if item == path { Label(item.name, systemImage: "checkmark") } else { Text(item.name) }
+                }
+            }
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: path == .direct ? "arrow.up.right" : "shield")
+                Text(path.name)
+                Image(systemName: "chevron.down").font(.caption2)
+            }.font(.system(size: 13, weight: .semibold)).foregroundStyle(color)
+                .frame(width: 104, height: 30).background(color.opacity(0.1), in: .rect(cornerRadius: 9))
+        }.menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize().accessibilityLabel("更改走法")
+        Toggle(isOn: Binding(get: { rule.enabled }, set: { toggle($0) })) { EmptyView() }
+            .toggleStyle(SplitSwitchStyle()).fixedSize().accessibilityLabel(title)
+        Menu {
+            Button("编辑规则…", action: edit)
+            Button("移到最前") { move(-index) }.disabled(!canMove || index == 0)
+            Button("上移") { move(-1) }.disabled(!canMove || index == 0)
+            Button("下移") { move(1) }.disabled(!canMove || index + 1 == count)
+            Button("移到最后") { move(count - 1 - index) }.disabled(!canMove || index + 1 == count)
+            Divider()
+            Button("移除", role: .destructive, action: remove)
+        } label: { Image(systemName: "ellipsis").frame(width: 28, height: 28) }
+            .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().accessibilityLabel("管理 " + title)
     }
 }
 
@@ -83,8 +101,8 @@ struct OrderedRuleEditor: View {
     @ObservedObject var product: SplitProduct
     let saved: () -> Void
     @State private var draft: RuleDraft
-    @State private var apps = false
-    @State private var regions = false
+    @StateObject private var search = ExternalApplicationSearchModel()
+    @State private var regionQuery = ""
     @State private var error: String?
     @Environment(\.dismiss) private var dismiss
 
@@ -119,9 +137,9 @@ struct OrderedRuleEditor: View {
             VStack(alignment: .leading, spacing: 9) {
                 switch draft.category {
                 case .app:
-                    choice(appNames, symbol: "square.grid.2x2", action: "选择应用") { apps = true }
+                    appChooser
                 case .region:
-                    choice(areaNames, symbol: "globe", action: "选择地区") { regions = true }
+                    regionChooser
                 case .target:
                     if editing {
                         TextField("域名、IP 或网段", text: $draft.targets).textFieldStyle(.roundedBorder).controlSize(.large)
@@ -158,23 +176,96 @@ struct OrderedRuleEditor: View {
                     .disabled(!product.editable || draft.empty)
             }
         }.frame(width: 440).padding(24).background(SplitStyle.paper)
-        .sheet(isPresented: $apps) {
-            ExternalApplicationPicker(choices: .init(saved: [], single: editing)) { choice in
-                draft.apps = choice.map { .init(name: $0.displayName, identifier: $0.signingIdentifier) }
-            }
-        }
-        .sheet(isPresented: $regions) {
-            RegionPicker(catalog: product.regions, saved: [], single: editing, chosen: draft.countries) { draft.countries = $0 }
-        }
+            .onChange(of: product.source) { dismiss() }
+            .onChange(of: product.plan?.id) { dismiss() }
     }
 
-    private func choice(_ names: String, symbol: String, action: String, open: @escaping () -> Void) -> some View {
-        HStack(spacing: 12) {
-            SplitIcon(symbol: symbol, size: 36)
-            Text(names.isEmpty ? (editing ? "未选择" : "可一次选择多项") : names).lineLimit(2).help(names)
-            Spacer()
-            Button(names.isEmpty ? action + "…" : "重新选择…", action: open).buttonStyle(SplitQuietStyle())
-        }.padding(12).background(SplitStyle.background, in: .rect(cornerRadius: 12))
+    private var appChooser: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            TextField("搜索应用或命令，例如 curl", text: $search.query).textFieldStyle(.roundedBorder)
+            switch search.state {
+            case .loading: ProgressView("正在读取本机应用…").frame(maxWidth: .infinity, minHeight: 186)
+            case .timedOut: Button("读取超时，重新查找") { search.retry() }.frame(maxWidth: .infinity, minHeight: 186)
+            case .loaded:
+                let existing = Set(product.rules.filter { $0.kind == .application && $0.id != draft.original?.id && $0.enabled }.compactMap(\.applicationIdentifier))
+                grid(empty: search.results.isEmpty) {
+                    ForEach(search.results) { app in
+                        let selected = draft.apps.contains { $0.identifier == app.id }
+                        choice(app.displayName, selected, existing.contains(app.id),
+                               detail: search.ambiguousNames.contains(app.displayName) ? app.id : nil) {
+                            ExternalAppIcon(identifier: app.bundleIdentifier ?? app.id, size: 29)
+                        } action: {
+                            if selected { draft.apps.removeAll { $0.identifier == app.id } }
+                            else {
+                                if editing { draft.apps.removeAll() }
+                                draft.apps.append(.init(name: app.displayName, identifier: app.id))
+                            }
+                        }.help(app.signingIdentifier)
+                    }
+                }
+            }
+            selectedSummary(draft.apps.count, appNames)
+        }.task(id: search.attempt) { await search.load() }
+    }
+
+    @ViewBuilder private var regionChooser: some View {
+        if let catalog = product.regions {
+            let key = regionQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+            let filtered = (catalog.common + catalog.others).filter { key.isEmpty || $0.matches(key) }
+            let scope = draft.original?.routing?.application?.identifier
+            let existing = Set(product.rules.filter {
+                $0.kind == .region && $0.id != draft.original?.id && $0.sourceApp?.identifier == scope && $0.enabled
+            }.map(\.target))
+            TextField("搜索名称或代码，例如 日本 或 JP", text: $regionQuery).textFieldStyle(.roundedBorder)
+            grid(empty: filtered.isEmpty) {
+                ForEach(filtered) { item in
+                    let selected = draft.countries.contains(item.code)
+                    choice(item.name, selected, existing.contains(item.code)) {
+                        SplitCode(code: item.code, size: 29)
+                    } action: {
+                        if selected { draft.countries.removeAll { $0 == item.code } }
+                        else if editing { draft.countries = [item.code] }
+                        else { draft.countries.append(item.code) }
+                    }
+                }
+            }
+            selectedSummary(draft.countries.count, areaNames)
+            HStack {
+                Text(catalog.date)
+                Link("IP Geolocation by DB-IP", destination: URL(string: "https://db-ip.com")!)
+            }.font(.caption).foregroundStyle(SplitStyle.muted)
+        } else { SplitNotice(text: "未找到地区数据，请安装完整版本。", warning: true) }
+    }
+
+    private func selectedSummary(_ count: Int, _ names: String) -> some View {
+        Text(count == 0 ? (editing ? "选择一项" : "可一次选择多项") : "已选 \(count) 项 · " + names)
+            .font(.callout).lineLimit(1).foregroundStyle(SplitStyle.muted).help(names)
+    }
+
+    private func grid(empty: Bool, @ViewBuilder content: () -> some View) -> some View {
+        ScrollView {
+            LazyVGrid(columns: [.init(.flexible()), .init(.flexible())], spacing: 7, content: content)
+                .padding(2)
+        }.frame(height: 190).overlay { if empty { Text("没有找到匹配项").foregroundStyle(SplitStyle.muted) } }
+    }
+
+    private func choice(_ name: String, _ selected: Bool, _ taken: Bool, detail: String? = nil,
+                        @ViewBuilder icon: () -> some View, action: @escaping () -> Void) -> some View {
+        Button { error = nil; action() } label: {
+            HStack(spacing: 8) {
+                icon()
+                VStack(alignment: .leading) {
+                    Text(name).fontWeight(.medium).lineLimit(1).truncationMode(.middle)
+                    if let detail { Text(detail).font(.caption).lineLimit(1).truncationMode(.middle) }
+                }
+                Spacer(minLength: 0)
+                if taken { Text("已有").font(.caption) }
+                else if selected { Image(systemName: "checkmark").foregroundStyle(SplitStyle.tint) }
+            }.padding(.horizontal, 8).frame(height: 40)
+                .background(selected ? SplitStyle.wash : SplitStyle.background, in: .rect(cornerRadius: 10))
+                .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(selected ? SplitStyle.tint : SplitStyle.separator))
+                .contentShape(.rect)
+        }.buttonStyle(.plain).disabled(taken).accessibilityValue(taken ? "已有" : selected ? "已选" : "未选")
     }
 
     private func commit() {
@@ -190,60 +281,52 @@ struct OrderedRuleEditor: View {
 struct PlanEditor: View {
     @ObservedObject var product: SplitProduct
     @State private var name = ""
-    @State private var copy = true
+    let original: SplitLists.Plan?
+    let rename: Bool
+    @State private var copy: Bool
     @State private var way: SplitWay
     @State private var error: String?
     @Environment(\.dismiss) private var dismiss
-    init(product: SplitProduct) { self.product = product; _way = State(initialValue: product.way) }
+    init(product: SplitProduct, original: SplitLists.Plan? = nil, rename: Bool = false, copy: Bool = true, target: SplitWay? = nil) {
+        self.product = product; self.original = original; self.rename = rename
+        _way = State(initialValue: target ?? original?.way ?? product.way)
+        _copy = State(initialValue: copy)
+        let title = original?.name ?? product.planName
+        _name = State(initialValue: rename ? title : copy ? String(title.prefix(26)) + " 副本" : "")
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            SplitHeading(symbol: "square.stack.3d.up", title: "新建规则方案")
+            SplitHeading(symbol: "square.stack.3d.up", title: rename ? "重命名方案" : copy ? "复制规则方案" : "新建规则方案")
             TextField("方案名称，例如「开发工作」", text: $name).textFieldStyle(.roundedBorder).controlSize(.large)
-            Toggle("复制「\(product.planName)」的规则", isOn: $copy)
-            if product.source != .app && product.obstacle(.except) == nil {
-                Picker("未匹配的连接", selection: $way) {
-                    Text("走 VPN").tag(SplitWay.except)
-                    Text("直连").tag(SplitWay.only)
-                }.pickerStyle(.segmented)
+            if !rename {
+                if original == nil { Toggle("复制「\(product.planName)」的规则", isOn: $copy) }
+                if product.source != .app && product.obstacle(.except) == nil {
+                    Picker("未匹配的连接", selection: $way) {
+                        Text("走 VPN").tag(SplitWay.except)
+                        Text("直连").tag(SplitWay.only)
+                    }.pickerStyle(.segmented)
+                } else {
+                    Label("未匹配时" + product.fallbackLabel, systemImage: "lock")
+                }
+                Text("仅当前 VPN 来源切换到新方案。复制时保留每一行的顺序和走法。").foregroundStyle(SplitStyle.muted)
             }
-            Text("创建后仅当前 VPN 来源切换到新方案，原方案保持不变。").foregroundStyle(SplitStyle.muted)
             if let error { SplitNotice(text: error, warning: true) }
             HStack {
                 Spacer()
                 Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("创建") {
-                    do { try product.duplicatePlan(name, way: way, empty: !copy); dismiss() }
-                    catch { self.error = "请使用不重复的 1～32 字名称，最多保存 16 个自建方案。" }
-                }.buttonStyle(SplitPrimaryStyle()).keyboardShortcut(.defaultAction).disabled(name.isEmpty)
+                Button(rename ? "保存" : "创建并选用") {
+                    do {
+                        if rename, let original { try product.renamePlan(original.id, name: name) }
+                        else { try product.duplicatePlan(name, way: way, empty: !copy, from: original) }
+                        dismiss()
+                    } catch ExternalProfileError.invalidName { error = "请使用不重复的 1～32 字名称。" }
+                    catch ExternalProfileError.limitExceeded { error = "最多保存 16 个自建方案。" }
+                    catch { self.error = RuleListEditor.message(error) }
+                }.buttonStyle(SplitPrimaryStyle()).keyboardShortcut(.defaultAction).disabled(name.isEmpty || !product.canSelectPlan)
             }
         }.frame(width: 410).padding(24)
     }
 }
 
-struct RuleSimulation: View {
-    @ObservedObject var product: SplitProduct
-    @Environment(\.dismiss) private var dismiss
-    @State private var application = ""
-    @State private var host = ""
-    @State private var address = ""
-    var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            SplitHeading(symbol: "arrow.triangle.branch", title: "规则试算")
-            Picker("来源应用", selection: $application) {
-                Text("其他应用").tag("")
-                ForEach(Array(Set(product.rules.compactMap(\.sourceApp))).sorted { $0.name < $1.name }, id: \.self) { item in
-                    Text(item.name).tag(item.identifier)
-                }
-            }
-            TextField("网站，例如 github.com", text: $host).textFieldStyle(.roundedBorder)
-            TextField("目标 IP，用于判断网段和地区", text: $address).textFieldStyle(.roundedBorder)
-            let result = try? product.simulate(application: application, host: host, address: address)
-            Text(result ?? "请检查网站和 IP 的格式。").font(.headline).foregroundStyle(SplitStyle.tint)
-                .frame(maxWidth: .infinity, alignment: .leading).padding(14).background(SplitStyle.wash, in: .rect(cornerRadius: 12))
-            Text("只根据输入和规则推算，不联网，不保存。实际出口请另行核实。").foregroundStyle(SplitStyle.muted)
-            HStack { Spacer(); Button("完成") { dismiss() }.keyboardShortcut(.defaultAction).buttonStyle(SplitPrimaryStyle()) }
-        }.frame(width: 430).padding(24)
-    }
-}
 #endif

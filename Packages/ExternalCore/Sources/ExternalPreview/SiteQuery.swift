@@ -339,6 +339,7 @@ final class SiteQuery: ObservableObject {
 
 struct SiteQuerySheet: View {
     @ObservedObject var product: SplitProduct
+    @State private var simulation: SimulationInput?
     @StateObject private var query: SiteQuery
     @StateObject private var events = ExternalNetworkEvents()
     @State private var text: String
@@ -375,6 +376,9 @@ struct SiteQuerySheet: View {
                 Button("关闭") { dismiss() }.keyboardShortcut(.cancelAction)
             }
         }.padding(24).frame(width: 520)
+            .sheet(isPresented: Binding(get: { simulation != nil }, set: { if !$0 { simulation = nil } })) {
+                if let simulation { RuleSimulation(product: product, input: simulation) }
+            }
             .onAppear { focused = true; if !text.isEmpty { ask() } }
             .onChange(of: text) { query.forget(); error = nil }
             .onChange(of: product.current) { query.invalidate() }
@@ -430,9 +434,25 @@ struct SiteQuerySheet: View {
                 }
             }
         }.frame(height: answer.sections.count == 1 ? 234 : 382)
-        if answer.addable, product.editable {
-            Button("加到清单") {
-                do { try product.editor.add(answer.name); dismiss() } catch { self.error = RuleListEditor.message(error) }
+        HStack {
+            if !product.needsFile {
+                let addresses = answer.sections.flatMap { $0.rows.map(\.address) }
+                let host = (try? SiteTarget(answer.name))?.rule?.kind == .domain ? answer.name : ""
+                if addresses.count > 1 {
+                    Menu("带入试算") {
+                        ForEach(addresses, id: \.self) { ip in
+                            Button(ip) { simulation = SimulationInput(host: host, address: ip) }
+                        }
+                    }.fixedSize()
+                } else {
+                    Button("带入试算") { simulation = SimulationInput(host: host, address: addresses.first ?? (host.isEmpty ? answer.name : "")) }
+                }
+            }
+            Spacer()
+            if answer.addable, product.editable {
+                Button("加到清单") {
+                    do { try product.editor.add(answer.name); dismiss() } catch { self.error = RuleListEditor.message(error) }
+                }
             }
         }
     }

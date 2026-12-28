@@ -15,7 +15,7 @@ import ProviderConfiguration
 final class SplitProduct: ObservableObject {
     /// Something another screen asks the main window to open.
     enum Request: Equatable {
-        case add(SplitKind), question, help, removal, connect(URL?), account(ProfileDraft), connections
+        case add(SplitKind), question, simulate, overview, help, removal, connect(URL?), account(ProfileDraft), connections
     }
     struct Use: Equatable { var source: SplitSource, way: SplitWay }
 
@@ -158,8 +158,22 @@ final class SplitProduct: ObservableObject {
         works && !removal.locked && !quitting && power.state != .recovery && lists.lists != nil && (source == .app || connection != nil)
     }
 
-    /// The switch activates the selected plan. A press is the user's consent to everything it says there,
-    /// so whatever else is on ends first and nothing is asked. `again` also when nothing moves.
+    /// A source tab alone only changes what is shown. Confirm before an explicit
+    /// start would interrupt a different managed connection.
+    func startFromControl() {
+        guard position == .off, switchable else { return }
+        if let previous = current, previous.source != source && previous.source != .app {
+            let destination = source
+            let alert = NSAlert()
+            alert.messageText = "切换到「" + destination.name + "」？"
+            alert.informativeText = "会先断开 " + previous.source.name + "。"
+                + (source == .app ? "原 VPN 仍需在它的应用中连接。" : "同一时间只能使用一个 VPN 来源。")
+            alert.addButton(withTitle: "切换并开启")
+            alert.addButton(withTitle: "取消")
+            guard alert.runModal() == .alertFirstButtonReturn, current == previous, source == destination else { return }
+        }
+        turn(onPosition)
+    }
     func turn(_ position: SplitPosition, again: Bool = false) {
         hint = nil
         guard switchable, again || position != self.position else { return }
@@ -232,7 +246,7 @@ final class SplitProduct: ObservableObject {
                   SplitEffect(now.projected(use.source.rawValue)[use.way].rules, use.way, use.source) == run.effect else { throw ManagedRun.Failure.changed }
         }
     }
-    private func turnOff() {
+    func turnOff() {
         job?.cancel(); wish = nil; resuming = false
         power.turnOff(); tunnel.stop(); alerts.clear()
     }
@@ -353,6 +367,22 @@ final class SplitProduct: ObservableObject {
         guard source != .app, wish == nil, tunnel.running, let run = tunnel.run, run.source == source else { return false }
         let next = SplitEffect(lists.rules(run.way, source: run.source), run.way, run.source)
         return next.ordered || run.effect.ordered ? next != run.effect : next.key != run.effect.key
+    }
+
+    /// Never attach an older provider's indices to edited rows.
+    var countsByRule: [UUID: Int] {
+        guard shownIsOn, runs, effect.ordered else { return [:] }
+        let active = effect.rules
+        let values: [Int]?
+        if source == .app {
+            guard split.phase == .running, split.selection?.order == active else { return [:] }
+            values = split.orderedHits
+        } else {
+            guard tunnel.programs.phase == .on, tunnel.run?.effect.rules == active else { return [:] }
+            values = tunnel.programs.orderedHits
+        }
+        guard let values, values.count == active.count else { return [:] }
+        return Dictionary(uniqueKeysWithValues: zip(active.map(\.id), values))
     }
 
     func status(_ rule: ExternalSavedRule) -> RuleRowStatus {

@@ -37,6 +37,8 @@ public struct OrderedPolicy: Sendable {
         public let index: Int?
         /// A higher rule could require another path. Never infer DIRECT from missing metadata.
         public let uncertain: Bool
+        /// Earlier missing facts can leave the action known but the winning row unknown.
+        public let certainIndex: Int?
     }
     public let entries: [Entry]
     public let fallback: PolicyAction
@@ -48,25 +50,38 @@ public struct OrderedPolicy: Sendable {
         var possible = Set<PolicyAction>()
         func finish(_ action: PolicyAction, _ index: Int?) -> Decision {
             let uncertain = possible.contains { $0 != action }
-            return Decision(action: uncertain ? .reject : action, index: uncertain ? nil : index, uncertain: uncertain)
+            return Decision(action: uncertain ? .reject : action, index: uncertain ? nil : index,
+                            uncertain: uncertain, certainIndex: possible.isEmpty ? index : nil)
         }
         for (index, entry) in entries.enumerated() {
-            if let app = entry.application, let actual = input.application, app != actual { continue }
-            let matches: Bool?
-            switch entry.target {
-            case .any: matches = true
-            case .ipv4(let block): matches = input.ipv4.map(block.contains) ?? (input.ipv6 == nil ? nil : false)
-            case .ipv6(let block): matches = input.ipv6.map(block.contains) ?? (input.ipv4 == nil ? nil : false)
-            case .region(let code): matches = input.region.map { $0 == code }
-            case .site(let name, let children):
-                matches = input.names.map { children ? $0.contains(name) : $0.first == name }
+            switch entry.match(input) {
+            case .some(false): continue
+            case nil: possible.insert(entry.action)
+            case .some(true): return finish(entry.action, index)
             }
-            if matches == false { continue }
-            if matches == nil || (entry.application != nil && input.application == nil) {
-                possible.insert(entry.action); continue
-            }
-            return finish(entry.action, index)
         }
         return finish(fallback, nil)
+    }
+
+    /// Only the offline inspector enumerates rows beyond the first match.
+    /// nil means that a missing fact could change whether the row matches.
+    public func matches(_ input: Input) -> [Bool?] { entries.map { $0.match(input) } }
+}
+
+private extension OrderedPolicy.Entry {
+    func match(_ input: OrderedPolicy.Input) -> Bool? {
+        if let application, let actual = input.application, application != actual { return false }
+        let matches: Bool?
+        switch target {
+        case .any: matches = true
+        case .ipv4(let block): matches = input.ipv4.map(block.contains) ?? (input.ipv6 == nil ? nil : false)
+        case .ipv6(let block): matches = input.ipv6.map(block.contains) ?? (input.ipv4 == nil ? nil : false)
+        case .region(let code): matches = input.region.map { $0 == code }
+        case .site(let name, let children):
+            matches = input.names.map { children ? $0.contains(name) : $0.first == name }
+        }
+        if matches == false { return false }
+        if application != nil && input.application == nil { return nil }
+        return matches
     }
 }

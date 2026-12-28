@@ -77,7 +77,10 @@ final class ScreenTests: XCTestCase {
         try await draw("26-order-editor", OrderedRuleEditor(product: product, original: shared, kind: .site) {}, width: 490)
         try await draw("26-order-add", OrderedRuleEditor(product: product, original: nil, kind: .site) {}, width: 490)
         try await draw("26-order-legacy", OrderedRuleEditor(product: product, original: scoped, kind: .site) {}, width: 490)
-        try await draw("26-order-simulation", RuleSimulation(product: product), width: 480)
+        try await draw("26-order-simulation", RuleSimulation(product: product, input: .init(application: ApplicationFixture.id, host: "api.github.com", address: "1.2.3.4")), width: 538)
+        try await draw("26-order-plans", RulePlanManager(product: product), width: 534)
+        try await draw("26-order-regions", OrderedRuleEditor(product: product, original: nil, kind: .region) {}, width: 490)
+        try await draw("26-order-overview", RuleOverview(product: product), width: 468)
         product.turn(.except)
         try await house.until { power.state == .on }
         try await home("26-order-running")
@@ -204,7 +207,7 @@ final class ScreenTests: XCTestCase {
         try await home("16-except-apps-refused")
         house.base.port.question = nil
         try await off()
-        try await draw("15-list", RuleImportSheet(incoming: .init(way: .except, rules: apps + [.init(kind: .domain, target: "example.com")]), way: .except, known: 1) {}, width: 430)
+        try await draw("15-list", RuleImportSheet(product: product, incoming: .init(way: .except, rules: apps + [.init(kind: .domain, target: "example.com")])), width: 430)
 
         // MARK: Settings
         // Written by tools/external/licenses.py; without it the row is not there, as in a development build.

@@ -42,9 +42,12 @@ struct SplitHero: View {
                 if let text = summary.vpn { vpn(text) }
                 Spacer()
                 if let text = summary.direct {
-                    SplitNode(symbol: "arrow.right", color: SplitStyle.mint, title: "直接连接", detail: text, idle: !carries(text)) {
-                        if !product.effect.ordered, product.shownIsOn, product.way == .except { pile }
-                    }.frame(width: 224)
+                    Button { open(.overview) } label: {
+                        SplitNode(symbol: "arrow.right", color: SplitStyle.mint, title: "直接连接", detail: text, idle: !carries(text)) {
+                            if !product.effect.ordered, product.shownIsOn, product.way == .except { pile }
+                            Image(systemName: "chevron.right").font(.caption2).foregroundStyle(SplitStyle.muted)
+                        }
+                    }.buttonStyle(.plain).frame(width: 224).accessibilityHint("连接与规则")
                 }
             }.padding(.horizontal, 36).padding(.top, 181)
         }.frame(height: Self.height)
@@ -69,8 +72,12 @@ struct SplitHero: View {
                     ConnectionCard(product: product, draft: draft) { details = false; if let request = $0 { open(request) } }
                 }
         } else {
-            SplitNode(symbol: "shield", color: SplitStyle.tint, title: product.source == .app ? "原来的 VPN" : product.source.name,
-                      detail: text, idle: !carries(text)) { EmptyView() }.frame(width: 224)
+            Button { open(.overview) } label: {
+                SplitNode(symbol: "shield", color: SplitStyle.tint, title: product.source == .app ? "原来的 VPN" : product.source.name,
+                          detail: text, idle: !carries(text)) {
+                    Image(systemName: "chevron.right").font(.caption2).foregroundStyle(SplitStyle.muted)
+                }
+            }.buttonStyle(.plain).frame(width: 224).accessibilityHint("连接与规则")
         }
     }
     private var pile: some View { SplitPile(rules: product.effect.rules) }
@@ -161,7 +168,7 @@ struct SplitModeSwitch: View {
                 let selected = on == value
                 Button {
                     if !selected { withAnimation(reduced ? nil : .easeInOut(duration: 0.2)) {
-                        product.turn(value ? product.onPosition : .off)
+                        if value { product.startFromControl() } else { product.turn(.off) }
                     } }
                 } label: {
                     Label(value ? "开启" : "关闭", systemImage: value ? "power" : "pause.circle")

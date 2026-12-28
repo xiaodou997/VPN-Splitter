@@ -222,6 +222,7 @@ final class ApplicationSplit: ObservableObject {
     }
     private(set) var components: [UUID: [ComponentRow]] = [:]
     private(set) var assignments: [UUID: ApplicationFlowPlan.Delivery] = [:]
+    @Published private(set) var orderedHits: [Int]?
     @Published private(set) var sourceHits: [Int] = []
     @Published private(set) var ipv6ApplicationHits: [Int] = []
     @Published private(set) var respondingFlows: [Int] = []
@@ -487,6 +488,7 @@ final class ApplicationSplit: ObservableObject {
         }
         self.selection = selection
         sourceHits = []
+        orderedHits = nil
         ipv6ApplicationHits = []
         respondingFlows = []
         reason = nil
@@ -670,6 +672,7 @@ final class ApplicationSplit: ObservableObject {
     private func show(_ latest: ExternalFlowProbeReport, _ response: ApplicationFlowReply) {
         if response.ipv6Unavailable == true, !ipv6Unavailable { ipv6Unavailable = true }
         if report != latest { report = latest }
+        if orderedHits != response.orderedHits { orderedHits = response.orderedHits }
         if sourceHits != response.sourceHits { sourceHits = response.sourceHits }
         let six = response.ipv6ApplicationHits ?? []
         if ipv6ApplicationHits != six { ipv6ApplicationHits = six }
@@ -752,6 +755,7 @@ final class ApplicationSplit: ObservableObject {
                 components = [:]
                 assignments = [:]
                 sourceHits = []
+                orderedHits = nil
                 ipv6ApplicationHits = []
                 respondingFlows = []
                 scopeCount = 0

@@ -20,6 +20,7 @@ struct SplitSettings: View {
     @ObservedObject var product: SplitProduct
     @ObservedObject var preferences: SplitPreferences
     var components = OpenSourceComponent.bundled
+    @AppStorage("splitShowOrderedHits") private var showCounts = true
     @AppStorage("splitSettingsTab") private var tab = SplitSettingsTab.general.rawValue
     @State private var licenses = false
 
@@ -50,6 +51,10 @@ struct SplitSettings: View {
             Divider()
             SplitSettingsRow(title: "在菜单栏显示", detail: "关闭窗口后，仍可在菜单栏切换。") {
                 Toggle(isOn: $preferences.menuBar) { EmptyView() }.toggleStyle(SplitSwitchStyle()).accessibilityLabel("在菜单栏显示")
+            }
+            Divider()
+            SplitSettingsRow(title: "显示本次匹配次数", detail: "有序代理可提供每条规则命中的新连接数，不保存访问记录。") {
+                Toggle(isOn: $showCounts) { EmptyView() }.toggleStyle(SplitSwitchStyle()).accessibilityLabel("显示本次匹配次数")
             }
         }
         SplitSettingsGroup(name: "提醒") {

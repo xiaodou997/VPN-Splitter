@@ -2,6 +2,8 @@
 
 ## 当前交付与下一步
 
+2026-12-28 · [RULE-ORDER-03 原生交互与分行计数](evidence/rule-order-03-interactions.md)。补齐试算提优、批量操作与撤销、方案管理、导入及菜单栏入口。按 [ADR-RULE-ORDER-03](adr/ADR-RULE-ORDER-03-interactions.md) 只统计能确定首行的新连接，未接管的流量没有计数。签名版真实出口、重连、撤销和异常恢复仍待验证。
+
 2026-12-28 · [RULE-ORDER-02 单表优先级](evidence/rule-order-02-one-table.md)。新建规则只选应用、域名或 IP、国家和地区其中一类，类型之间可以交错排序。全表首条匹配生效，已有组合规则保留原范围。实际网络验证待做。
 
 2026-12-28 · [UI 4.0 与统一规则](evidence/rule-order-01-unified-rules.md)。按 [ADR-RULE-ORDER-01](adr/ADR-RULE-ORDER-01-unified-rules.md) 改成关闭、开启，增加有序规则、应用范围、方案与离线试算。外部、OpenVPN、WireGuard 有序代理已接入，现场验收仍为 NOT RUN。此前 EX-INCLUDE 的厂商研究保留，通用第三方默认直连不开放。
