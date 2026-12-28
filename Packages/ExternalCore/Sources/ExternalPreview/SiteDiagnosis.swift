@@ -103,6 +103,7 @@ struct SiteDiagnosis: Equatable {
 
     init(_ target: SiteTarget, v4: SitePaths<IPv4Address>?, v6: SitePaths<IPv6Address>?, now: SiteAnswer.Situation) throws {
         name = target.text
+        let ordered = SplitList(rules: now.rules).needsOrdering(now.way)
         proxy = now.systemProxy
         if v4?.addresses.isEmpty != false && v6?.addresses.isEmpty != false {
             if v4?.issue == .timeout || v6?.issue == .timeout { throw SiteAnswer.Problem.slow }
@@ -122,6 +123,11 @@ struct SiteDiagnosis: Equatable {
                                       list: answer.list, places: answer.places, notes: answer.notes)
                 if let later = answer.later { section.detail += later }
                 if v4.truncated { section.detail = "其余地址的走法尚未确认。" }
+                if ordered {
+                    section = .init(family: "IPv4", title: v4.systemTitle, detail: "这里显示代理处理前的选路。请用「试算」核对应用和规则顺序。",
+                                    rows: answer.rows, warning: v4.truncated, places: answer.places)
+                    addable = false
+                }
                 sections.append(section)
             }
         }
@@ -141,7 +147,9 @@ struct SiteDiagnosis: Equatable {
                 let places = Set(v6.addresses.compactMap(now.region6)).sorted().map(RegionName.of).joined(separator: "、")
                 var section = Section(family: "IPv6", title: v6.systemTitle, detail: detail, rows: rows,
                                       warning: path == .unclear || v6.truncated, places: places)
-                if external, now.on, now.ipv6Active, !v6.truncated {
+                if ordered, now.ipv6Active || !external {
+                    section.list = "按应用和规则顺序处理，请用「试算」核对"
+                } else if external, now.on, now.ipv6Active, !v6.truncated {
                     let regions = Set(now.rules.filter { $0.enabled && $0.kind == .region }.map(\.target))
                     let hits = v6.addresses.count { ip in
                         ExternalIPv6Target.allowed(ip) && (now.ipv6Blocks.contains { $0.contains(ip) } ||

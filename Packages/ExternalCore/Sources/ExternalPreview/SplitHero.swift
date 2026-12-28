@@ -15,7 +15,7 @@ struct SplitHero: View {
     @State private var details = false
 
     var body: some View {
-        let summary = product.summary, on = summary.tone != .off
+        let summary = product.headline, on = summary.tone != .off
         ZStack(alignment: .top) {
             SplitLandscape(on: on || product.needsFile, shore: 250).equatable()
             if summary.vpn != nil || summary.direct != nil {
@@ -43,7 +43,7 @@ struct SplitHero: View {
                 Spacer()
                 if let text = summary.direct {
                     SplitNode(symbol: "arrow.right", color: SplitStyle.mint, title: "直接连接", detail: text, idle: !carries(text)) {
-                        if product.shownIsOn, product.way == .except { pile }
+                        if !product.effect.ordered, product.shownIsOn, product.way == .except { pile }
                     }.frame(width: 224)
                 }
             }.padding(.horizontal, 36).padding(.top, 181)
@@ -61,7 +61,7 @@ struct SplitHero: View {
         if let draft = product.connection {
             Button { details.toggle() } label: {
                 SplitNode(symbol: "shield", color: SplitStyle.tint, title: draft.name, detail: text, idle: false) {
-                    if product.shownIsOn, product.way == .only { pile }
+                    if !product.effect.ordered, product.shownIsOn, product.way == .only { pile }
                     Image(systemName: "chevron.up.chevron.down").font(.system(size: 11, weight: .semibold)).foregroundStyle(SplitStyle.muted)
                 }
             }.buttonStyle(.plain).frame(width: 250).accessibilityHint("服务器、流量和其他连接")
@@ -147,49 +147,42 @@ private struct SplitPile: View {
     }
 }
 
-/// Off, everything except, only: the one switch of the app.
+/// Power and default path are independent choices (ADR-RULE-ORDER-01).
 struct SplitModeSwitch: View {
     @ObservedObject var product: SplitProduct
     var small = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Namespace private var space
+    @Environment(\.accessibilityReduceMotion) private var reduced
 
     var body: some View {
-        let now = product.position, enabled = product.switchable, corner: CGFloat = small ? 13 : 17, inset: CGFloat = small ? 5 : 6
-        HStack(spacing: 0) {
-            ForEach(SplitPosition.allCases, id: \.self) { position in
-                let on = position == now && !product.needsFile
-                Button { withAnimation(reduceMotion ? nil : .spring(duration: 0.3, bounce: 0.12)) { product.turn(position) } } label: {
-                    HStack(spacing: 10) {
-                        if !small { Image(systemName: symbol(position)).font(.system(size: 18, weight: .medium)) }
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(position.name).font(.system(size: small ? 14 : 15, weight: .semibold))
-                                .foregroundStyle(on && position != .off ? .white : faded(position) ? SplitStyle.muted : SplitStyle.ink)
-                            if !small { Text(position.detail(for: product.source)).font(.system(size: 12)).opacity(0.88) }
-                        }
-                    }.foregroundStyle(on && position != .off ? .white : SplitStyle.muted)
+        let on = product.position != .off
+        HStack(spacing: 4) {
+            ForEach([false, true], id: \.self) { value in
+                let selected = on == value
+                Button {
+                    if !selected { withAnimation(reduced ? nil : .easeInOut(duration: 0.2)) {
+                        product.turn(value ? product.onPosition : .off)
+                    } }
+                } label: {
+                    Label(value ? "开启" : "关闭", systemImage: value ? "power" : "pause.circle")
+                        .font(.system(size: small ? 14 : 16, weight: .semibold))
+                        .foregroundStyle(selected && value ? Color.white : selected ? SplitStyle.ink : SplitStyle.muted)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .background {
-                            if on {
-                                RoundedRectangle(cornerRadius: corner).fill(position == .off ? AnyShapeStyle(SplitStyle.wash) : AnyShapeStyle(SplitStyle.gradient))
-                                    .shadow(color: position == .off ? .clear : SplitStyle.action.opacity(0.4), radius: 6, y: 4)
-                                    .matchedGeometryEffect(id: "place", in: space)
+                            if selected {
+                                RoundedRectangle(cornerRadius: small ? 12 : 15)
+                                    .fill(value ? AnyShapeStyle(SplitStyle.gradient) : AnyShapeStyle(SplitStyle.wash))
+                                    .matchedGeometryEffect(id: "power", in: space)
                             }
                         }.contentShape(.rect)
-                }.buttonStyle(.plain).accessibilityLabel(position.name).accessibilityHint(product.obstacle(position) ?? position.detail(for: product.source))
-                    .accessibilityAddTraits(on ? .isSelected : [])
+                }.buttonStyle(.plain).accessibilityAddTraits(selected ? .isSelected : [])
             }
-        }.padding(inset).frame(width: small ? 320 : 528, height: small ? 52 : 70)
-            .background(SplitStyle.paper, in: .rect(cornerRadius: corner + inset))
-            .overlay(RoundedRectangle(cornerRadius: corner + inset).strokeBorder(SplitStyle.tint.opacity(0.14)))
-            .background(RoundedRectangle(cornerRadius: corner + inset + 7).fill(.white.opacity(0.22)).padding(small ? -5 : -7))
-            .shadow(color: Color(splitHex: 0x35247A).opacity(0.22), radius: 13, y: 9)
-            .disabled(!enabled).accessibilityElement(children: .contain).accessibilityLabel("VPN 状态")
-    }
-    private func faded(_ position: SplitPosition) -> Bool { !product.switchable || product.obstacle(position) != nil }
-    private func symbol(_ position: SplitPosition) -> String {
-        guard product.obstacle(position) == nil else { return "lock" }
-        return switch position { case .off: "power"; case .except: "globe"; case .only: "arrow.triangle.branch" }
+        }.padding(6).frame(width: small ? 290 : 336, height: small ? 52 : 62)
+            .background(SplitStyle.paper, in: .rect(cornerRadius: small ? 17 : 21))
+            .overlay(RoundedRectangle(cornerRadius: small ? 17 : 21).strokeBorder(SplitStyle.tint.opacity(0.14)))
+            .shadow(color: Color(splitHex: 0x35247A).opacity(0.2), radius: 12, y: 7)
+            .disabled(!product.switchable || product.needsFile)
+            .accessibilityElement(children: .contain).accessibilityLabel(product.source == .app ? "分流" : "VPN 连接")
     }
 }
 

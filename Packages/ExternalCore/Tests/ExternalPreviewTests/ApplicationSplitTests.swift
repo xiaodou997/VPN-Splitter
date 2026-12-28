@@ -53,6 +53,11 @@ final class FakeApplicationPort: ApplicationProxyPort {
     /// Which of the two the last session belongs to.
     private(set) var beside = false
     func startDualStack(_ id: UUID) async throws { try await start(id, beside: false) }
+    var orderedStarts = 0
+    func startOrdered(_ id: UUID, beside: Bool, dual: Bool) async throws {
+        orderedStarts += 1
+        try await start(id, beside: beside)
+    }
     func start(_ id: UUID, beside tunnel: Bool) async throws {
         starts += 1; beside = tunnel
         try await question?()

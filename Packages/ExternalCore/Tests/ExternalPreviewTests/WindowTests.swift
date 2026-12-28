@@ -36,11 +36,24 @@ final class WindowTests: XCTestCase {
         func at(_ x: CGFloat, _ y: CGFloat) -> NSPoint { .init(x: x, y: height - y) }
         try await click(window, at(533, 34)); XCTAssertEqual(product.source, .wireGuard)
         try await click(window, at(329, 34)); XCTAssertEqual(product.source, .app)
-        try await click(window, at(430, 326)); XCTAssertEqual(product.position, .except)
+        // Two equal halves. The middle of the old three-way control is now the divider.
+        try await click(window, at(510, 322)); XCTAssertEqual(product.position, .except)
         try await house.until { product.power.state == .on }
-        try await click(window, at(603, 326)); XCTAssertEqual(product.position, .except); XCTAssertNotNil(product.notice) // Explained.
-        try await click(window, at(256, 326)); XCTAssertEqual(product.position, .off)
+        let owner = house.base.port.owner
+        try await click(window, at(510, 322))
+        XCTAssertEqual(product.position, .except)
+        XCTAssertEqual(house.base.port.owner, owner)
+        XCTAssertNil(product.notice)
+        try await click(window, at(350, 322)); XCTAssertEqual(product.position, .off)
         try await house.until { product.power.state == .off }
+        XCTAssertFalse(house.base.network.marker)
+        try await click(window, at(533, 34))
+        product.show(.only)
+        try product.editor.add("8.8.8.8"); try await house.saved()
+        try await click(window, at(510, 322)); XCTAssertEqual(product.position, .only)
+        try await house.answer()
+        try await click(window, at(350, 322)); house.vpn.become(.idle)
+        try await house.until { product.position == .off && !product.tunnel.locked }
     }
 }
 #endif

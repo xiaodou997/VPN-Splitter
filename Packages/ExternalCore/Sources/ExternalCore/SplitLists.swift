@@ -10,7 +10,7 @@ public enum SplitWay: String, Codable, CaseIterable, Sendable {
     case only
 }
 
-/// The applications, websites, addresses and regions that the user selected for one way. Order has no meaning.
+/// One ordered plan. Entries without an explicit action inherit the old exception action.
 public struct SplitList: Codable, Equatable, Sendable {
     public static let maximumRules = 256
     /// The chosen components of the applications are remembered under it.
@@ -55,13 +55,29 @@ public struct SavedSplitList: Equatable, Sendable {
 
 /// Both lists, shared by every VPN. Never a gateway, a key or anything about a running session.
 public struct SplitLists: Codable, Equatable, Sendable, CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
+    public struct Plan: Codable, Equatable, Identifiable, Sendable {
+        public var id: UUID { list.id }
+        public let name: String
+        public let way: SplitWay
+        public var list: SplitList
+        public init(_ name: String, way: SplitWay, list: SplitList) { self.name = name; self.way = way; self.list = list }
+    }
+    public struct Library: Codable, Equatable, Sendable {
+        public var plans: [Plan] = []
+        public var choices: [String: UUID] = [:]
+        public init() {}
+    }
+    public var library: Library?
     public static let schema = "split-lists-v1"
+    public static let orderedSchema = "split-lists-v2"
     public let format: String
     public var revision: UUID?
     public var except: SplitList
     public var only: SplitList
-    public init(revision: UUID? = nil, except: SplitList = .init(), only: SplitList = .init()) {
-        format = Self.schema; self.revision = revision; self.except = except; self.only = only
+    public init(revision: UUID? = nil, except: SplitList = .init(), only: SplitList = .init(), library: Library? = nil) {
+        self.library = library
+        format = library != nil || (except.rules + only.rules).contains { $0.routing != nil } ? Self.orderedSchema : Self.schema
+        self.revision = revision; self.except = except; self.only = only
     }
     public subscript(way: SplitWay) -> SplitList {
         get { way == .except ? except : only }
@@ -69,9 +85,32 @@ public struct SplitLists: Codable, Equatable, Sendable, CustomStringConvertible,
     }
     public func saved(_ way: SplitWay) -> SavedSplitList? { revision.map { .init(way: way, revision: $0, list: self[way]) } }
     public func validated() throws -> Self {
-        guard format == Self.schema else { throw ExternalProfileError.unsupportedVersion }
+        guard format == Self.schema || format == Self.orderedSchema else { throw ExternalProfileError.unsupportedVersion }
         guard except.id != only.id else { throw ExternalProfileError.invalidDocument }
-        return try .init(revision: revision, except: except.validated(), only: only.validated())
+        if let library {
+            var ids: Set<UUID> = [except.id, only.id]
+            var names = Set<String>()
+            guard library.plans.count <= 16 else { throw ExternalProfileError.limitExceeded }
+            for item in library.plans {
+                guard ids.insert(item.id).inserted, names.insert(item.name.lowercased()).inserted,
+                      (1...32).contains(item.name.count), item.name == item.name.trimmingCharacters(in: .whitespacesAndNewlines),
+                      item.name.rangeOfCharacter(from: .controlCharacters) == nil else { throw ExternalProfileError.invalidName }
+                _ = try item.list.validated()
+            }
+            for (key, id) in library.choices {
+                guard let item = library.plans.first(where: { $0.id == id }),
+                      ["app", "openVPN", "wireGuard"].contains(where: { key == $0 + "." + item.way.rawValue }),
+                      key != "app.only" else { throw ExternalProfileError.invalidDocument }
+            }
+        }
+        return try .init(revision: revision, except: except.validated(), only: only.validated(), library: library)
+    }
+    public func selected(_ source: String, _ way: SplitWay) -> Plan? {
+        guard let library, let id = library.choices[source + "." + way.rawValue] else { return nil }
+        return library.plans.first { $0.id == id && $0.way == way }
+    }
+    public func projected(_ source: String) -> Self {
+        .init(revision: revision, except: selected(source, .except)?.list ?? except, only: selected(source, .only)?.list ?? only)
     }
     public var description: String { "SplitLists(<redacted>)" }
     public var debugDescription: String { description }
@@ -119,7 +158,9 @@ public actor SplitListStore {
         let lists: SplitLists
         do { lists = try JSONDecoder().decode(SplitLists.self, from: data) } catch { throw ExternalProfileError.invalidDocument }
         guard lists.revision != nil else { throw ExternalProfileError.invalidDocument }
-        return try lists.validated()
+        let checked = try lists.validated()
+        guard checked.format == lists.format else { throw ExternalProfileError.invalidDocument }
+        return checked
     }
 }
 

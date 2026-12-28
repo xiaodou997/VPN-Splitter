@@ -5,16 +5,16 @@ import AppKit
 import SwiftUI
 import ExternalCore
 
-/// The one window of the product: which VPN, which way, and what is selected (ADR-EX-UI-05).
+/// One window with the VPN source, power switch and the chosen plan (ADR-RULE-ORDER-01).
 struct SplitHome: View {
     private enum Sheet: Identifiable {
-        case applications(ExternalSavedRule?), regions, edit(ExternalSavedRule), importing(ExternalRuleTransfer.Incoming)
+        case compose(ExternalSavedRule?, SplitKind), simulate, plan, importing(ExternalRuleTransfer.Incoming)
         case connect(URL?), account(ProfileDraft, connects: Bool), connections, question, help, removal
         var id: String {
             switch self {
-            case .applications(let rule): "applications" + (rule?.id.uuidString ?? "")
-            case .regions: "regions"
-            case .edit(let rule): rule.id.uuidString
+            case .compose(let rule, _): "compose" + (rule?.id.uuidString ?? "")
+            case .simulate: "simulate"
+            case .plan: "plan"
             case .importing: "importing"
             case .connect: "connect"
             case .account(let draft, _): "account" + draft.id.uuidString
@@ -29,27 +29,23 @@ struct SplitHome: View {
     @ObservedObject var product: SplitProduct
     @Environment(\.openSettings) private var openSettings
     @AppStorage("splitSettingsTab") private var settingsTab = SplitSettingsTab.general.rawValue
-    @State private var kind: SplitKind
     @State private var sheet: Sheet?
-    @State private var text = ""
+    @State private var deleting: SplitLists.Plan?
     @State private var query = ""
     @State private var error: String?
     @State private var removing: ExternalSavedRule?
     @State private var transferring = false
     @State private var targeted = false
-    @FocusState private var typing: Bool
 
-    init(product: SplitProduct, kind: SplitKind = .application) {
-        self.product = product
-        _kind = State(initialValue: kind)
-    }
 
     private var editor: RuleListEditor { product.editor }
     private var editable: Bool { product.editable && !transferring }
-    private var entries: [ExternalSavedRule] { product.rules.filter { SplitKind($0.kind) == kind } }
     private var shown: [ExternalSavedRule] {
         let key = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        return key.isEmpty ? entries : entries.filter { $0.text.localizedCaseInsensitiveContains(key) || kind == .region && $0.target.caseInsensitiveCompare(key) == .orderedSame }
+        return product.rules.filter {
+            key.isEmpty || $0.text.localizedCaseInsensitiveContains(key) || $0.target.localizedCaseInsensitiveContains(key)
+                || $0.sourceApp?.name.localizedCaseInsensitiveContains(key) == true
+        }
     }
 
     var body: some View {
@@ -66,8 +62,8 @@ struct SplitHome: View {
                 }.padding(.top, 20)
                 if product.needsFile { chooser } else {
                     header.padding(.top, 2)
-                    hint
                     list
+                    fallback
                 }
                 footer
             }.padding(.horizontal, 36).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -124,151 +120,103 @@ struct SplitHome: View {
 
     // MARK: What is selected
 
-    /// Chosen from what is there, and not typed.
-    private var picks: Bool { kind == .application || kind == .region }
     private var header: some View {
-        let title = product.way.entry + " 的" + (kind == .address ? " " : "") + kind.name
-        return HStack(spacing: 12) {
-            if product.source == .app { Text(title).font(.system(size: 19, weight: .bold)) } else {
-                // The switch and this list belong together, but both lists can be prepared before it is on.
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 12) {
+                Text("分流规则").font(.system(size: 19, weight: .bold))
                 Menu {
                     ForEach(SplitWay.allCases, id: \.self) { way in
-                        Button { product.show(way) } label: {
-                            let text = "\(way.entry) 的（\(way.name)）"
-                            if way == product.way { Label(text, systemImage: "checkmark") } else { Text(text) }
+                        if product.obstacle(.init(way)) == nil {
+                            Section(way.name) {
+                                Button(way == .except ? "日常分流" : "仅指定项目走 VPN") { attempt { try product.choosePlan(nil, way: way) } }
+                                ForEach(product.planChoices.filter { $0.way == way }) { item in
+                                    Button(item.name) { attempt { try product.choosePlan(item.id, way: way) } }
+                                }
+                            }
                         }
                     }
-                } label: {
-                    HStack(spacing: 6) {
-                        Text(title).font(.system(size: 19, weight: .bold))
-                        Image(systemName: "chevron.down").font(.system(size: 11, weight: .bold)).foregroundStyle(SplitStyle.muted)
-                    }.contentShape(.rect)
-                }.menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize().accessibilityLabel("看哪份清单").accessibilityValue(title)
-            }
-            Spacer()
-            HStack(spacing: 0) {
-                ForEach(SplitKind.allCases, id: \.self) { item in
-                    let selected = item == kind, count = product.rules.count { $0.enabled && SplitKind($0.kind) == item }
-                    Button { kind = item; error = nil; query = "" } label: {
-                        HStack(spacing: 7) {
-                            Image(systemName: item.symbol).font(.system(size: 12.5, weight: .medium))
-                            Text(item.name).fontWeight(selected ? .semibold : .medium)
-                            Text("\(count)").font(.system(size: 12, weight: .semibold)).foregroundStyle(SplitStyle.tint)
-                        }.font(.system(size: 13.5)).foregroundStyle(selected ? SplitStyle.ink : SplitStyle.muted)
-                            .padding(.horizontal, 13).frame(height: 30)
-                            .background { if selected { RoundedRectangle(cornerRadius: 8).fill(SplitStyle.paper).shadow(color: .black.opacity(0.1), radius: 1.5, y: 1) } }
-                            .contentShape(.rect)
-                    }.buttonStyle(.plain).accessibilityLabel(item.name).accessibilityValue("打开 \(count) 项").accessibilityAddTraits(selected ? .isSelected : [])
+                    Divider()
+                    Button("新建或复制方案…") { sheet = .plan }
+                    if let plan = product.plan {
+                        Button("删除当前方案…", role: .destructive) { deleting = plan }
+                    }
+                } label: { Label(product.planName, systemImage: "square.stack.3d.up") }
+                    .menuStyle(.borderlessButton).fixedSize().disabled(!product.canSelectPlan)
+                    .help("关闭后可以切换方案。同一个方案的改动会共享。")
+                Spacer()
+                if product.rules.count > 6 || !query.isEmpty {
+                    TextField("搜索规则", text: $query).textFieldStyle(.roundedBorder).frame(width: 130)
                 }
-            }.fixedSize().padding(3).background(SplitStyle.groove, in: .rect(cornerRadius: 11)).accessibilityElement(children: .contain).accessibilityLabel("选中什么")
-            if kind == .application {
-                Button("添加应用", systemImage: "plus") { sheet = .applications(nil) }.buttonStyle(SplitPrimaryStyle()).disabled(!editable)
-            } else if kind == .region {
-                Button("添加地区", systemImage: "plus") { sheet = .regions }.buttonStyle(SplitPrimaryStyle()).disabled(!editable)
-            }
-        }.frame(height: 38)
-    }
-    private var hint: some View {
-        HStack {
-            Text(error ?? explanation).foregroundStyle(error == nil ? SplitStyle.muted : SplitStyle.amber).fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 12)
-            if entries.count > 8 {
-                TextField("搜索", text: $query).textFieldStyle(.roundedBorder).frame(width: 150)
-            }
-        }.font(.system(size: 13)).padding(.vertical, 9)
-    }
-    private var explanation: String {
-        let direct = product.way == .except
-        guard product.shownIsOn else { return "切换到「\(product.way.name)」后才会使用这份清单。" }
-        if let hint = product.ipv6Hint(for: kind) { return hint }
-        let place = kind == .address ? "地址" : "网站"
-        return switch (kind, direct) {
-        case (.application, true): "这些应用的流量直接连接。"
-        case (.application, false): "这些应用的流量走 VPN。"
-        case (.region, true): "对所有应用生效。服务器在这些地区的，直接连接。"
-        case (.region, false): "对所有应用生效。服务器在这些地区的，走 VPN。"
-        case (_, true): "对所有应用生效。例如 Chrome 走 VPN，打开这里的\(place)时仍直接连接。"
-        case (_, false): "对所有应用生效。任何应用打开这里的\(place)，都走 VPN。"
-        }
+                Button("试算", systemImage: "arrow.triangle.branch") { sheet = .simulate }
+                    .buttonStyle(SplitQuietStyle()).disabled(product.rules.isEmpty)
+                Button("添加规则", systemImage: "plus") { sheet = .compose(nil, .application) }
+                    .buttonStyle(SplitPrimaryStyle()).disabled(!editable)
+            }.frame(height: 38)
+            Text(error ?? product.ruleGuide)
+                .font(.system(size: 13)).foregroundStyle(error == nil ? SplitStyle.muted : SplitStyle.amber)
+                .fixedSize(horizontal: false, vertical: true)
+        }.padding(.bottom, 10)
+        .alert("删除规则方案？", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }), presenting: deleting) { plan in
+            Button("取消", role: .cancel) {}
+            Button("删除", role: .destructive) { attempt { try product.deletePlan(plan.id) } }
+        } message: { plan in Text("使用「" + plan.name + "」的连接会切回原来的基础方案。") }
     }
 
     private var list: some View {
-        ScrollView {
+        let rules = product.rules
+        return ScrollView {
             SplitPanel {
-                if !picks { input }
-                if shown.isEmpty { empty }
+                if shown.isEmpty {
+                    if product.lists.lists == nil { ProgressView().padding(30) }
+                    else if !query.isEmpty { Text("没有找到匹配的规则").foregroundStyle(SplitStyle.muted).padding(24) }
+                    else {
+                        VStack(spacing: 8) {
+                            SplitIcon(symbol: "arrow.triangle.branch", size: 40)
+                            Text("先添加一条规则").font(.system(size: 15, weight: .semibold))
+                            Text(product.way == .except ? "例如，让微信直连，其他应用继续走 VPN。" : "例如，只让浏览器通过 VPN 连接。")
+                                .foregroundStyle(SplitStyle.muted)
+                        }.frame(maxWidth: .infinity).padding(.vertical, 24)
+                    }
+                }
                 ForEach(shown) { rule in
-                    if !picks || rule.id != shown.first?.id { SplitLine().padding(.leading, 68) }
-                    row(rule)
+                    if let i = rules.firstIndex(where: { $0.id == rule.id }) {
+                        if rule.id != shown.first?.id { SplitLine().padding(.leading, 52) }
+                        OrderedRuleRow(rule: rule, index: i, way: product.way, status: product.status(rule),
+                            canMove: query.isEmpty, count: rules.count,
+                            toggle: { enable(rule, $0) }, edit: { sheet = .compose(rule, SplitKind(rule.kind)) },
+                            remove: { removing = rule }, change: { path in attempt { try editor.set(path, for: rule) } },
+                            move: { offset in
+                                if rules.indices.contains(i + offset) { attempt { try editor.move(rule.id, to: rules[i + offset].id) } }
+                            })
+                            .dropDestination(for: String.self) { items, _ in
+                                guard editable, query.isEmpty, items.count == 1, let id = UUID(uuidString: items[0]),
+                                      rules.contains(where: { $0.id == id }) else { return false }
+                                attempt { try editor.move(id, to: rule.id) }
+                                return true
+                            }.disabled(!editable)
+                    }
                 }
             }.padding(1)
-        }.scrollBounceBehavior(.basedOnSize).scrollIndicators(.never) // The list is as wide as what is above it.
-    }
-    private var input: some View {
-        HStack(spacing: 14) {
-            SplitIcon(symbol: "plus", size: 38)
-            TextField("添加" + kind.name, text: $text,
-                      prompt: Text(kind == .site ? "输入网址，例如 example.com 或 *.example.com" : product.addressPrompt).foregroundStyle(SplitStyle.muted))
-                .textFieldStyle(.plain).font(.system(size: 15)).focused($typing).onSubmit(add).accessibilityLabel("添加" + kind.name)
-            Button("添加", action: add).buttonStyle(SplitQuietStyle()).disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-        }.padding(.leading, 16).padding(.trailing, 10).frame(height: 56).disabled(!editable)
-    }
-    @ViewBuilder private var empty: some View {
-        if product.lists.lists == nil {
-            if product.lists.busy { ProgressView().padding(30) } else { Text("清单没有载入。").foregroundStyle(SplitStyle.muted).padding(30) }
-        } else if !query.isEmpty { Text("没有找到「\(query)」").foregroundStyle(SplitStyle.muted).padding(30) }
-        else if kind == .application {
-            VStack(spacing: 10) {
-                SplitIcon(symbol: "square.grid.2x2", size: 46)
-                Text(product.way == .except ? "哪些应用不需要 VPN？" : "哪些应用需要通过 VPN 上网？").font(.system(size: 15, weight: .semibold))
-                Text("点「添加应用」，或把应用拖到这里。").foregroundStyle(SplitStyle.muted)
-            }.padding(.vertical, 38).frame(maxWidth: .infinity)
-        } else if kind == .region {
-            VStack(spacing: 10) {
-                SplitIcon(symbol: kind.symbol, size: 46)
-                Text(product.way == .except ? "连接哪些国家或地区不需要 VPN？" : "连接哪些国家或地区需要 VPN？").font(.system(size: 15, weight: .semibold))
-                Text(product.way == .except ? "例如选中国大陆，服务器在国内的网站和应用直接连接，其他的走 VPN。" : "例如选日本，服务器在日本的网站和应用走 VPN，其他的直接连接。")
-                    .foregroundStyle(SplitStyle.muted)
-            }.padding(.vertical, 38).padding(.horizontal, 20).frame(maxWidth: .infinity)
-        } else {
-            SplitLine().padding(.leading, 68)
-            Text(kind == .site ? "example.com 只代表它自己。要包括所有子域名，请填 *.example.com。" : "可以填 IPv4 地址或网段。VPN 应用也可试用 IPv6 地址或 /64～/128 网段。")
-                .foregroundStyle(SplitStyle.muted).padding(.leading, 68).padding(.trailing, 16).padding(.vertical, 16).frame(maxWidth: .infinity, alignment: .leading)
-        }
+        }.scrollBounceBehavior(.basedOnSize)
     }
 
-    private func row(_ rule: ExternalSavedRule) -> some View {
-        let status = product.status(rule), application = rule.kind == .application
-        let title = switch rule.kind {
-        case .ipCIDR where rule.target.hasSuffix("/32"): String(rule.target.dropLast(3))
-        case .ipCIDR6 where rule.target.hasSuffix("/128"): String(rule.target.dropLast(4))
-        default: rule.text
-        }
-        return HStack(spacing: 14) {
-            if application { ExternalAppIcon(identifier: rule.applicationIdentifier) }
-            else if rule.kind == .region { SplitCode(code: rule.target) } else { SplitIcon(symbol: SplitKind(rule.kind).symbol, size: 38) }
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title).font(.system(size: 15, weight: .semibold)).lineLimit(1).truncationMode(.middle).help(rule.text)
-                if !status.text.isEmpty {
-                    HStack(spacing: 6) {
-                        if status.tone == .good { Circle().frame(width: 6, height: 6) }
-                        Text(status.text).lineLimit(1).truncationMode(.tail)
-                    }.font(.system(size: 12.5))
-                        .foregroundStyle(status.tone == .attention ? SplitStyle.amber : status.tone == .good ? SplitStyle.mint : SplitStyle.muted)
-                }
-            }.accessibilityElement(children: .combine)
-            Spacer(minLength: 5)
-            Toggle(isOn: Binding(get: { rule.enabled }, set: { on in enable(rule, on) })) { EmptyView() }
-                .toggleStyle(SplitSwitchStyle()).fixedSize().accessibilityLabel(title)
-            Menu {
-                if rule.kind != .region {
-                    Button(application ? "重新选择应用…" : "编辑…") { sheet = application ? .applications(rule) : .edit(rule) }
-                    Divider()
-                }
-                Button("移除", role: .destructive) { removing = rule }
-            } label: { Image(systemName: "ellipsis").frame(width: 28, height: 28) }
-                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().accessibilityLabel("管理 " + title)
-        }.padding(.horizontal, 16).frame(height: 59).disabled(!editable)
+    private var fallback: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "arrow.turn.down.right")
+            Text("未匹配的连接").fontWeight(.medium)
+            Spacer()
+            if product.source == .app || product.obstacle(.except) != nil {
+                Label(product.fallbackLabel, systemImage: "lock").help(product.obstacle(product.source == .app ? .only : .except) ?? "")
+            } else {
+                Menu(product.fallbackLabel) {
+                    ForEach(SplitWay.allCases, id: \.self) { way in
+                        Button("切换到「" + way.name + "」方案") { product.show(way); clear() }
+                    }
+                    Button("复制规则并选择默认走法…") { sheet = .plan }
+                }.menuStyle(.borderlessButton).fixedSize().disabled(!product.canSelectPlan)
+            }
+        }.font(.system(size: 13)).foregroundStyle(SplitStyle.muted).padding(.horizontal, 16).frame(height: 40)
+            .background(SplitStyle.groove, in: .rect(cornerRadius: 12)).padding(.top, 8)
     }
 
     private var chooser: some View {
@@ -289,9 +237,9 @@ struct SplitHome: View {
             Button("查网站走哪条路", systemImage: "magnifyingglass") { sheet = .question }
             Spacer()
             if !product.needsFile {
-                Menu("导入或导出清单") {
-                    Button("导入到「\(product.way.entry)」的清单…") { transfer(importing: true) }
-                    Button("导出「\(product.way.entry)」的清单…") { transfer(importing: false) }.disabled(product.rules.isEmpty)
+                Menu("导入或导出规则") {
+                    Button("导入规则…") { transfer(importing: true) }
+                    Button("导出当前规则…") { transfer(importing: false) }.disabled(product.rules.isEmpty)
                 }.menuStyle(.button).menuIndicator(.hidden).fixedSize().disabled(!editable)
             }
         }.buttonStyle(.plain).font(.system(size: 13)).foregroundStyle(SplitStyle.muted).frame(height: 52)
@@ -299,31 +247,17 @@ struct SplitHome: View {
 
     // MARK: Actions
 
-    private func clear() { error = nil; query = ""; text = "" }
+    private func clear() { error = nil; query = "" }
     private func attempt(_ work: () throws -> Void) {
         error = nil
         do { try work() } catch { self.error = RuleListEditor.message(error) }
     }
     private func enable(_ rule: ExternalSavedRule, _ on: Bool) { attempt { try editor.enable(rule, on) } }
-    private func add() {
-        let typed = text
-        guard editable, !typed.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-        attempt {
-            kind = try editor.add(typed)
-            text = ""
-        }
-        typing = true
-    }
     private func handle(_ request: SplitProduct.Request) {
         switch request {
         case .add(let wanted):
             guard editable, !product.needsFile else { return }
-            kind = wanted
-            switch wanted {
-            case .application: sheet = .applications(nil)
-            case .region: sheet = .regions
-            case .site, .address: typing = true
-            }
+            sheet = .compose(nil, wanted)
         case .question: sheet = .question
         case .help: sheet = .help
         case .removal: sheet = .removal
@@ -351,12 +285,12 @@ struct SplitHome: View {
         guard editable, !product.needsFile else { return false }
         let apps = urls.compactMap(ExternalApplicationCatalog.dropped)
         if !apps.isEmpty {
-            attempt { try editor.add(apps); kind = .application }
+            attempt { try editor.add(apps) }
             return true
         }
         let sites = urls.filter { !$0.isFileURL }.compactMap { $0.host() }
         guard !sites.isEmpty else { return false }
-        attempt { kind = try editor.add(sites.joined(separator: "\n")) }
+        attempt { try editor.add(sites.joined(separator: "\n")) }
         return true
     }
     private func transfer(importing: Bool) {
@@ -377,23 +311,13 @@ struct SplitHome: View {
 
     @ViewBuilder private func content(_ item: Sheet) -> some View {
         switch item {
-        case .applications(let rule):
-            let saved = Set(product.rules.filter { $0.id != rule?.id }.compactMap(\.applicationIdentifier))
-            ExternalApplicationPicker(choices: ApplicationChoices(saved: saved, single: rule != nil)) { apps in
-                guard editable else { throw ExternalProfileError.busy }
-                if let rule, let app = apps.first { try editor.replace(rule, with: app) }
-                else { try editor.add(apps) }
-            }
-        case .regions:
-            RegionPicker(catalog: product.regions, saved: Set(product.rules.filter { $0.kind == .region }.map(\.target))) { codes in
-                guard editable else { throw ExternalProfileError.busy }
-                try editor.add(regions: codes)
-            }
-        case .edit(let rule):
-            RuleEditorSheet(title: "编辑", hint: SplitKind(rule.kind) == .address ? "IP 或网段" : "网址", initial: rule.text) { try editor.edit(rule, $0) }
+        case .compose(let rule, let choice):
+            OrderedRuleEditor(product: product, original: rule, kind: choice) { query = ""; error = nil }
+        case .simulate: RuleSimulation(product: product)
+        case .plan: PlanEditor(product: product)
         case .importing(let incoming):
             // A file made from the other list says so, and goes there.
-            let way = product.source == .app ? incoming.way ?? product.way : product.way
+            let way = incoming.rules.contains { $0.routing != nil } || product.source == .app ? incoming.way ?? product.way : product.way
             RuleImportSheet(incoming: incoming, way: way, known: product.known(incoming.rules, way)) { try product.bring(incoming.rules, to: way) }
         case .connect(let file): ConnectionImportSheet(product: product, dropped: file)
         case .account(let draft, let connects):

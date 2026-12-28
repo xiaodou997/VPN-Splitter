@@ -309,7 +309,7 @@ final class SiteQuery: ObservableObject {
                 try Task.checkCancellation()
                 if let pair, pair != product.split.routes.diagnosticPair { invalidate(); return }
                 let now = SiteAnswer.Situation(
-                    source: product.source, way: product.shownWay, rules: product.lists.rules(product.shownWay), on: product.runs,
+                    source: product.source, way: product.shownWay, rules: product.lists.rules(product.shownWay, source: product.source), on: product.runs,
                     routes: product.source == .app ? product.sites.choice.routes : [], editable: product.editable, systemProxy: systemProxy(),
                     relays: product.source == .app ? product.split.phase == .running : product.tunnel.programs.phase == .on,
                     ipv6Active: product.ipv6Active,

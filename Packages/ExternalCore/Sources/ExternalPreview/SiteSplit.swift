@@ -12,6 +12,7 @@ struct SiteSelection: Equatable, Sendable {
     let rules: [ExternalSavedRule]
 
     init(_ saved: SavedSplitList) throws {
+        guard !saved.list.needsOrdering(saved.way) else { throw ExternalProfileError.invalidRules }
         revision = saved.revision
         rules = try saved.list.validated().enabledRules.filter { !$0.kind.isProxied }
     }

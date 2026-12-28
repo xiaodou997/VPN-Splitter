@@ -62,15 +62,17 @@ struct ManagedRun {
 
     init(_ draft: ProfileDraft, _ way: SplitWay, _ lists: SplitLists) throws {
         guard let metadata = ManagedConnectionMetadata(draft) else { throw Failure.changed }
+        let lists = lists.projected(SplitSource(metadata.kind).rawValue)
         effect = SplitEffect(lists[way].rules, way, .init(metadata.kind))
         guard !effect.rules.contains(where: { $0.kind == .ipCIDR6 }) else { throw RuleInputError.ipv6Mode }
         guard way == .except || !effect.rules.isEmpty else { throw RuleInputError.empty }
+        guard !effect.ordered || metadata.takesEverything else { throw RuleInputError.orderedRange }
         guard way == .except || !effect.regions || metadata.takesEverything else { throw RuleInputError.regionRange }
         scope = effect.scope(way)
         self.draft = draft; self.way = way; list = lists.saved(way)
         // Without any saved entry, everything uses the VPN; the connection stands for that list.
         binding = try ManagedDraftBinding(draft: draft.id, revision: Self.revision(lists.revision ?? draft.id, scope), metadata: metadata,
-                                          targets: effect.rules.filter { !$0.kind.isProxied }.map(\.text).joined(separator: "\n"), scope: scope)
+                                          targets: effect.ordered ? "" : effect.rules.filter { !$0.kind.isProxied }.map(\.text).joined(separator: "\n"), scope: scope)
     }
     /// Both lists are one document with one revision. What the system keeps for one of them
     /// must not pass for the other.

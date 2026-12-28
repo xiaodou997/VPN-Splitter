@@ -203,6 +203,10 @@ final class SplitSwitch: ObservableObject {
     }
     func recover() {
         guard parts.recovery else { return }
+        // Cleanup may finish before the session loop sees the failure.
+        // A manual recovery must never resume the previous policy.
+        wanted = false
+        signal.poke()
         problem = nil
         parts.recover()
     }
@@ -366,7 +370,8 @@ final class SplitSwitch: ObservableObject {
             if edited {
                 edited = false
                 // One half can go on with the new list when nothing in it has changed.
-                guard !split.routes.ipv6.enabled, stage == .on, let next = try? await saved(),
+                guard !split.routes.ipv6.enabled, !list.list.needsOrdering(list.way), stage == .on,
+                      let next = try? await saved(), !next.list.needsOrdering(next.way),
                       let half = Self.changed(from: list, to: next, renewed: renewed), wanted, !asleep,
                       half == .sites || Self.half(next, apps: true).isEmpty || split.authorized else {
                     stage = .paused(.applying)
@@ -417,7 +422,8 @@ final class SplitSwitch: ObservableObject {
     private enum Half { case none, apps, sites }
     /// `apps`: the half of the proxy, which has the regions too.
     private static func half(_ list: SavedSplitList, apps: Bool) -> [ExternalSavedRule] {
-        list.enabledRules.filter { $0.kind.isProxied == apps }
+        if list.list.needsOrdering(list.way) { return apps ? list.enabledRules : [] }
+        return list.enabledRules.filter { $0.kind.isProxied == apps }
     }
     /// Nil when both halves have to start again.
     private static func changed(from old: SavedSplitList, to new: SavedSplitList, renewed: Bool) -> Half? {
@@ -462,7 +468,7 @@ final class SplitSwitch: ObservableObject {
         let remedy: Problem.Remedy? = switch reason {
         case ApplicationSplitFailure.approval, ApplicationSplitFailure.restricted, RouteServiceError.permission,
              RouteServiceError.registration, RouteServiceError.unavailable: .permissions
-        case ApplicationSplitFailure.bindings, ApplicationSplitFailure.capacity: .advanced
+        case ApplicationSplitFailure.bindings, ApplicationSplitFailure.capacity, ApplicationSplitFailure.orderConflict: .advanced
         default: nil
         }
         return .init(text: SiteSplit.message(reason), remedy: remedy)

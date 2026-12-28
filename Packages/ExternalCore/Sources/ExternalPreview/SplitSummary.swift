@@ -38,6 +38,13 @@ struct SplitSummary: Equatable {
     var recovers = false
 
     static let everything = "全部流量", others = "其他所有流量"
+    static func ordered(_ count: Int, direct: Int, ready: Bool, external: Bool, dual: Bool) -> Self {
+        let coverage = external && !dual ? "IPv4" : "TCP / UDP"
+        return .init(title: ready ? "分流已开启" : "规则尚未生效",
+                     detail: ready ? "已下发 \(count) 条规则 · \(coverage) 试用" : "请检查分流权限和当前连接",
+                     tone: ready ? .on : .attention, vpn: ready ? "\(count - direct) 条走 VPN 的规则" : "待确认",
+                     direct: ready ? "\(direct) 条直连规则" : "待确认")
+    }
     private static func selected(_ count: Int) -> String { "选中的 \(count) 项" }
     private static func sides(_ way: SplitWay, _ count: Int) -> (vpn: String, direct: String) {
         way == .except ? (count == 0 ? everything : others, count == 0 ? "没有流量" : selected(count)) : (selected(count), others)

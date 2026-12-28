@@ -51,9 +51,11 @@ public struct ExternalSavedRule: Codable, Equatable, Identifiable, Sendable {
     public var kind: ExternalSavedRuleKind
     public var target: String
     public var applicationIdentifier: String?
+    public var routing: RuleRouting?
     public var enabled: Bool
     public init(id: UUID = UUID(), kind: ExternalSavedRuleKind = .ipCIDR, target: String,
-                applicationIdentifier: String? = nil, enabled: Bool = true) {
+                applicationIdentifier: String? = nil, enabled: Bool = true, routing: RuleRouting? = nil) {
+        self.routing = routing
         self.id = id; self.kind = kind; self.target = target
         self.applicationIdentifier = applicationIdentifier; self.enabled = enabled
     }
@@ -65,7 +67,7 @@ public struct ExternalSavedRule: Codable, Equatable, Identifiable, Sendable {
         default: target
         }
     }
-    private enum CodingKeys: String, CodingKey { case id, kind, target, applicationIdentifier, enabled }
+    private enum CodingKeys: String, CodingKey { case id, kind, target, applicationIdentifier, enabled, routing }
     public init(from decoder: any Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         id = try container.decode(UUID.self, forKey: .id)
@@ -73,6 +75,7 @@ public struct ExternalSavedRule: Codable, Equatable, Identifiable, Sendable {
         target = try container.decode(String.self, forKey: .target)
         applicationIdentifier = try container.decodeIfPresent(String.self, forKey: .applicationIdentifier)
         enabled = try container.decode(Bool.self, forKey: .enabled)
+        routing = try container.decodeIfPresent(RuleRouting.self, forKey: .routing)
     }
     public func encode(to encoder: any Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
@@ -80,8 +83,19 @@ public struct ExternalSavedRule: Codable, Equatable, Identifiable, Sendable {
         try container.encode(target, forKey: .target)
         try container.encodeIfPresent(applicationIdentifier, forKey: .applicationIdentifier)
         try container.encode(enabled, forKey: .enabled)
+        try container.encodeIfPresent(routing, forKey: .routing)
     }
     public func validated() throws -> Self {
+        if let routing {
+            var base = self
+            base.routing = nil
+            base = try base.validated()
+            if let app = routing.application {
+                guard kind != .application, try app.rule(id).validated().target == app.name else { throw ExternalProfileError.invalidRules }
+            }
+            base.routing = routing
+            return base
+        }
         let trimmed = target.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty,
               !trimmed.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) else {

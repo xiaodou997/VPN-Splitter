@@ -162,7 +162,7 @@ private struct SplitAdvanced: View {
     private var split: ApplicationSplit { product.split }
     /// The list whose applications connect directly next to another VPN.
     private var list: SavedSplitList? {
-        guard let saved = product.lists.lists?.saved(.except) else { return nil }
+        guard let saved = product.lists.lists?.projected(SplitSource.app.rawValue).saved(.except) else { return nil }
         var list = saved.list
         list.rules.removeAll { $0.kind == .ipCIDR6 }
         return .init(way: saved.way, revision: saved.revision, list: list)
@@ -228,7 +228,10 @@ private struct SplitAdvanced: View {
                      ("开始转发", "TCP \(report.relayStarted) · UDP \(report.relayUDPStarted)"),
                      ("结果", "收到回应 \(split.respondingFlows.reduce(0, +)) · 失败 \(failures) · 拒绝 \(refused)"),
                      ("临时地址", "\(split.scopeCount) 个")]
-            if product.ipv6Active { rows.append(("IPv6 匹配应用规则", "\(split.ipv6ApplicationHits.reduce(0, +)) 次")) }
+            if let selection = split.selection, !selection.order.isEmpty {
+                rows.removeAll { $0.0 == "应用规则" }
+                rows.append(("按顺序转发", "\(split.sourceHits.last ?? 0) 次匹配"))
+            } else if product.ipv6Active { rows.append(("IPv6 匹配应用规则", "\(split.ipv6ApplicationHits.reduce(0, +)) 次")) }
             if split.unverifiedSources > 0 { rows.append(("无法确认应用身份", "\(split.unverifiedSources) 次")) }
         }
         if product.sites.phase == .running { rows.append(("网站地址", "\(product.sites.choice.addresses.values.reduce(0) { $0 + $1.count }) 个")) }

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #if os(macOS)
 import Combine
+import Foundation
 import ExternalCore
 
 /// Both lists on the screen. Every action of the user is saved at once; when that does not
@@ -21,7 +22,10 @@ final class SplitListModel: ObservableObject {
         reload()
     }
 
-    func rules(_ way: SplitWay) -> [ExternalSavedRule] { lists?[way].rules ?? [] }
+    func rules(_ way: SplitWay, source: SplitSource = .app) -> [ExternalSavedRule] {
+        guard let lists else { return [] }
+        return (lists.selected(source.rawValue, way)?.list ?? lists[way]).rules
+    }
     func dismiss() { if lists != nil { failure = nil } }
 
     func reload() {
@@ -36,9 +40,18 @@ final class SplitListModel: ObservableObject {
     }
 
     /// One complete action. Nothing changes when `body` throws or the result is no valid list.
-    func edit(_ way: SplitWay, _ body: (inout [ExternalSavedRule]) throws -> Void) throws {
+    func edit(_ way: SplitWay, source: SplitSource = .app, _ body: (inout [ExternalSavedRule]) throws -> Void) throws {
+        try update { next in
+            if let chosen = next.selected(source.rawValue, way), var library = next.library,
+               let index = library.plans.firstIndex(where: { $0.id == chosen.id }) {
+                try body(&library.plans[index].list.rules)
+                next.library = library
+            } else { try body(&next[way].rules) }
+        }
+    }
+    func update(_ body: (inout SplitLists) throws -> Void) throws {
         guard var next = lists else { throw ExternalProfileError.readFailed }
-        try body(&next[way].rules)
+        try body(&next)
         next = try next.validated()
         guard next != lists else { return }
         lists = next; failure = nil
@@ -50,7 +63,7 @@ final class SplitListModel: ObservableObject {
         busy = true
         Task {
             var changed = false
-            while let next = lists, let before = saved, next.except != before.except || next.only != before.only {
+            while let next = lists, let before = saved, next != before {
                 do {
                     let value = try await store.save(next, expectedRevision: before.revision)
                     saved = value; lists?.revision = value.revision; changed = true
@@ -73,8 +86,8 @@ final class SplitListModel: ObservableObject {
         }
         return now
     }
-    func confirmed(_ way: SplitWay) async throws -> SavedSplitList {
-        guard let list = try await confirmed().saved(way) else { throw ExternalProfileError.staleRevision }
+    func confirmed(_ way: SplitWay, source: SplitSource = .app) async throws -> SavedSplitList {
+        guard let list = try await confirmed().projected(source.rawValue).saved(way) else { throw ExternalProfileError.staleRevision }
         return list
     }
     private static func message(_ error: any Error) -> String { (error as? ExternalProfileError ?? .readFailed).message }

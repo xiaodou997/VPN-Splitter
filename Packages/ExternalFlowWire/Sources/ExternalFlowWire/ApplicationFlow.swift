@@ -63,7 +63,9 @@ public struct ApplicationFlowPlan: Codable, Equatable, Sendable {
 
     // V4 decoded every identity as DIRECT. A new required key makes both
     // mixed-version combinations fail even outside preference negotiation.
-    private enum CodingKeys: String, CodingKey { case applications = "assignments", regions, interfaceIndex, scoped, resolvers, direct, tunnel, ipv6Tunnel }
+    private enum CodingKeys: String, CodingKey { case applications = "assignments", regions, interfaceIndex, scoped, resolvers, direct, tunnel, ipv6Tunnel, order }
+    /// Negotiated only with the ordered proxy. The byte budget includes JSON framing.
+    public let order: Data?
     public let applications: [Identity]
     public let interfaceIndex: UInt32
     public let scoped: Bool
@@ -83,12 +85,14 @@ public struct ApplicationFlowPlan: Codable, Equatable, Sendable {
     /// Opted-in, external only. The tunnel's interface must remain distinct from the physical one.
     public let ipv6Tunnel: UInt32?
 
-    public init(applications: [Identity], regions: [String] = [], tunnel: Tunnel) {
+    public init(applications: [Identity], regions: [String] = [], tunnel: Tunnel, order: Data? = nil) {
+        self.order = order
         self.applications = applications; self.regions = regions; self.tunnel = tunnel; ipv6Tunnel = nil
         interfaceIndex = 0; scoped = false; resolvers = []; direct = []
     }
     public init(applications: [Identity], regions: [String] = [], interfaceIndex: UInt32, scoped: Bool = false,
-                resolvers: [UInt32] = [], direct: [Network] = [], ipv6Tunnel: UInt32? = nil) {
+                resolvers: [UInt32] = [], direct: [Network] = [], ipv6Tunnel: UInt32? = nil, order: Data? = nil) {
+        self.order = order
         self.ipv6Tunnel = ipv6Tunnel
         tunnel = nil
         self.regions = regions; self.direct = direct
@@ -104,18 +108,23 @@ public struct ApplicationFlowPlan: Codable, Equatable, Sendable {
     }
 
     public func sourceIndex() throws -> SourceIndex {
+        if let order {
+            guard (1...32768).contains(order.count), applications.allSatisfy({ $0.delivery == .direct }) else {
+                throw ApplicationFlowError.invalid
+            }
+        }
         if let ipv6Tunnel {
             guard tunnel == nil, ipv6Tunnel > 0, ipv6Tunnel != interfaceIndex, ipv6Tunnel <= Int32.max else { throw ApplicationFlowError.invalid }
         }
         let owners = Set(applications.map(\.identifier))
         guard tunnel == nil ? interfaceIndex > 0 && interfaceIndex <= Int32.max : interfaceIndex == 0 && !scoped,
               applications.count <= ExternalFlowRulesWire.maxRules, regions.count <= Self.regionLimit,
-              ipv6Tunnel != nil || !regions.isEmpty || applications.contains(where: { $0.delivery == .direct }),
+              order != nil || ipv6Tunnel != nil || !regions.isEmpty || applications.contains(where: { $0.delivery == .direct }),
               Set(regions).count == regions.count, regions.allSatisfy(RegionTable.isCode),
-              direct.isEmpty || tunnel == nil && !regions.isEmpty, direct.count <= Self.directLimit,
+              direct.isEmpty || tunnel == nil && (!regions.isEmpty || order != nil), direct.count <= Self.directLimit,
               direct.allSatisfy({ (1...32).contains($0.prefix) }),
               owners.count == applications.count, owners.allSatisfy(Self.allowed),
-              scoped || !regions.isEmpty && tunnel == nil || resolvers.isEmpty, resolvers.count <= Self.resolverLimit,
+              scoped || (!regions.isEmpty || order != nil) && tunnel == nil || resolvers.isEmpty, resolvers.count <= Self.resolverLimit,
               Set(resolvers).count == resolvers.count else {
             throw ApplicationFlowError.invalid
         }
@@ -142,7 +151,7 @@ public struct ApplicationFlowPlan: Codable, Equatable, Sendable {
 
     public var sourceCount: Int { applications.reduce(0) { $0 + $1.sources.count } }
     /// What a report counts: the parts of every application, and behind them the regions.
-    public var slotCount: Int { sourceCount + regions.count + (ipv6Tunnel == nil ? 0 : 1) }
+    public var slotCount: Int { sourceCount + regions.count + (ipv6Tunnel == nil && order == nil ? 0 : 1) }
 
     public static func isOwn(_ identifier: String) -> Bool { identifier.lowercased().hasPrefix("io.github.xiaodou997.vpnsplitter") }
 
@@ -195,6 +204,10 @@ public struct IPv6Destinations: Codable, Equatable, Sendable {
 }
 
 public struct ApplicationFlowRequest: Codable, Sendable {
+    public static let orderedPreference = "VPNSplitterApplicationsOrderV1"
+    public static let orderedDualPreference = "VPNSplitterApplicationsOrderDualV1"
+    public static let orderedTunnelPreference = "VPNSplitterApplicationsOrderTunnelV1"
+    public static let orderedPreferences = [orderedPreference, orderedDualPreference, orderedTunnelPreference]
     // DualV1 grants destinations only. Never interpret one of its IPv4
     // application assignments as permission to relay IPv6.
     public static let ipv6Preference = "VPNSplitterApplicationsDualV2"

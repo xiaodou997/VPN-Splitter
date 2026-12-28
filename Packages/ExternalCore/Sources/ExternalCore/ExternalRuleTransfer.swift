@@ -3,12 +3,14 @@ import Foundation
 import PolicyCore
 
 public enum RuleInputError: Error, Equatable, Sendable {
+    case orderedRange
     case invalid(String), wildcard(String), broad(String), tooMany, empty, format, file, duplicate, normalized(String)
     /// A region that the data of this app does not have, or a VPN that takes only a part of all addresses.
     case region(String), regionRange, ipv6Range, ipv6Mode, ipv6Disabled, ipv6Limit
 
     public var message: String {
         switch self {
+        case .orderedRange: "这份配置只能访问部分网段。请使用默认直连方案，保留单一走法的规则。"
         case .invalid(let text): "没有看懂「\(text)」。请填一个网站、IPv4 地址或网段，例如 example.com 或 192.0.2.0/24。"
         case .wildcard(let text): "「\(text)」里的 * 只能放在最前面，后面跟一个点，例如 *.example.com。"
         case .broad(let text): "「\(text)」包含的网站太多，不能这样填。请至少写到网站的主域名，例如 *.example.com。"
@@ -38,6 +40,7 @@ public enum ExternalRuleTransfer {
         public init(way: SplitWay? = nil, rules: [ExternalSavedRule]) { self.way = way; self.rules = rules }
     }
     private static let format = "vpn-splitter-list-v2"
+    private static let ordered = "vpn-splitter-list-v3"
     /// From before 3.0, with the list that each one belongs to now.
     private static let earlier: [String: SplitWay] = [
         "vpn-splitter-rules-v1": .except, "vpn-splitter-wireguard-bypass-v1": .except,
@@ -49,6 +52,7 @@ public enum ExternalRuleTransfer {
         let rules: [Entry]
     }
     private struct Entry: Codable {
+        var routing: RuleRouting?
         let kind: ExternalSavedRuleKind
         let target: String
         let applicationIdentifier: String?
@@ -110,11 +114,14 @@ public enum ExternalRuleTransfer {
     public static func encode(_ list: SplitList, way: SplitWay) throws -> Data {
         guard !list.rules.isEmpty else { throw RuleInputError.empty }
         let entries = try list.validated().rules.map {
-            Entry(kind: $0.kind, target: $0.target, applicationIdentifier: $0.applicationIdentifier, enabled: $0.enabled)
+            Entry(routing: $0.routing, kind: $0.kind, target: $0.target, applicationIdentifier: $0.applicationIdentifier, enabled: $0.enabled)
         }
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
-        return try encoder.encode(Document(format: format, list: way, rules: entries))
+        let version = entries.contains { $0.routing != nil } ? ordered : format
+        let bytes = try encoder.encode(Document(format: version, list: way, rules: entries))
+        guard bytes.count <= PrivateFolder.maximumBytes else { throw RuleInputError.file }
+        return bytes
     }
 
     public static func decode(_ data: Data, plainText: Bool) throws -> Incoming {
@@ -128,14 +135,16 @@ public enum ExternalRuleTransfer {
               let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               Set(object.keys).isSubset(of: ["format", "list", "name", "rules"]),
               let rows = object["rules"] as? [[String: Any]], rows.allSatisfy({
-                  Set($0.keys).isSubset(of: ["kind", "target", "applicationIdentifier", "enabled"])
-              }), let way = document.format == format ? document.list : earlier[document.format] else { throw RuleInputError.format }
+                  Set($0.keys).isSubset(of: ["kind", "target", "applicationIdentifier", "enabled", "routing"]) &&
+                  ($0["routing"] == nil || document.format == ordered)
+              }), let way = [format, ordered].contains(document.format) ? document.list : earlier[document.format] else { throw RuleInputError.format }
         guard !document.rules.isEmpty else { throw RuleInputError.empty }
         guard document.rules.count <= SplitList.maximumRules else { throw RuleInputError.tooMany }
         let rules = try document.rules.map { entry in
             // Before 3.0 it stood for the written name alone.
-            let kind = entry.kind == .domainSuffix && document.format != format ? .domain : entry.kind
-            let rule = ExternalSavedRule(kind: kind, target: entry.target, applicationIdentifier: entry.applicationIdentifier, enabled: entry.enabled)
+            let kind = entry.kind == .domainSuffix && earlier[document.format] != nil ? .domain : entry.kind
+            let rule = ExternalSavedRule(kind: kind, target: entry.target, applicationIdentifier: entry.applicationIdentifier,
+                                         enabled: entry.enabled, routing: entry.routing)
             guard SplitList.accepts(rule), let checked = try? rule.validated(), checked == rule else { throw RuleInputError.invalid(String(entry.target.prefix(80))) }
             return checked
         }

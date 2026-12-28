@@ -2,6 +2,8 @@
 
 ## 当前交付与下一步
 
+2026-12-28 · [UI 4.0 与统一规则](evidence/rule-order-01-unified-rules.md)。按 [ADR-RULE-ORDER-01](adr/ADR-RULE-ORDER-01-unified-rules.md) 改成关闭、开启，增加有序规则、应用范围、方案与离线试算。外部、OpenVPN、WireGuard 有序代理已接入，现场验收仍为 NOT RUN。此前 EX-INCLUDE 的厂商研究保留，通用第三方默认直连不开放。
+
 2026-12-28 · P2.1 [EX-INCLUDE-02 三款客户端与启动顺序](evidence/ex-include-02-startup-order.md)。两种顺序的合成测试得到相同的应用计划和地址例外。ExpressVPN 的 Mac 界面提供按应用选择，优先验证其原生能力。StrongVPN 和 NordVPN 的 Mac 客户端尚无同等证据。只更新研究和离线测试，未联动原客户端，未改默认出口。下一项先验证同目标两应用，不能据此宣称已支持第三方默认直连。
 
 2026-12-28 · P1 [EX-IP6-04 按应用和组件分流 IPv6](evidence/ex-ip6-04-application-sources.md)。只选应用也能在本次运行试用，应用和扩展需同时更新。四类选择都有代码，默认关闭。下一步为[真机测试单 12a～12j](mac-test-sites.md)的实际出口、混合规则与恢复。P0 仍由用户自行测试。

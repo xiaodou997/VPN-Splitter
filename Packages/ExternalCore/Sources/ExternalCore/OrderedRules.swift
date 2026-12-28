@@ -1,0 +1,144 @@
+// SPDX-License-Identifier: MIT
+import Foundation
+import PolicyCore
+#if os(macOS)
+import CryptoKit
+#endif
+
+public struct RuleApplication: Codable, Equatable, Hashable, Sendable {
+    public let name: String
+    public let identifier: String
+    public init(name: String, identifier: String) { self.name = name; self.identifier = identifier }
+    public func rule(_ id: UUID) -> ExternalSavedRule {
+        .init(id: id, kind: .application, target: name, applicationIdentifier: identifier)
+    }
+}
+
+public enum RulePath: String, Codable, Sendable, CaseIterable {
+    case direct, vpn
+    public var name: String { self == .direct ? "直连" : "走 VPN" }
+    public var action: PolicyAction { self == .direct ? .direct : .vpn }
+}
+
+public struct RuleRouting: Codable, Equatable, Sendable {
+    public let path: RulePath
+    public let application: RuleApplication?
+    public init(_ path: RulePath, application: RuleApplication? = nil) {
+        self.path = path; self.application = application
+    }
+}
+
+extension SplitWay {
+    public var exception: RulePath { self == .except ? .direct : .vpn }
+    public var fallback: RulePath { self == .except ? .vpn : .direct }
+}
+
+extension ExternalSavedRule {
+    public func path(_ way: SplitWay) -> RulePath { routing?.path ?? way.exception }
+    public var sourceApp: RuleApplication? {
+        if kind == .application, let applicationIdentifier { return .init(name: target, identifier: applicationIdentifier) }
+        return routing?.application
+    }
+    public var condition: [String] { [sourceApp?.identifier ?? "", kind.rawValue, kind == .application ? "" : target] }
+    public func covers(_ other: Self) -> Bool {
+        if let sourceApp, sourceApp.identifier != other.sourceApp?.identifier { return false }
+        switch kind {
+        case .application: return true
+        case .domainSuffix:
+            return (other.kind == .domain || other.kind == .domainSuffix) &&
+                (other.target == target || other.target.hasSuffix("." + target))
+        case .ipCIDR:
+            guard other.kind == kind, let a = try? IPv4CIDR(target), let b = try? IPv4CIDR(other.target) else { return false }
+            return a.prefixLength <= b.prefixLength && a.contains(b.networkAddress)
+        case .ipCIDR6:
+            guard other.kind == kind, let a = try? IPv6CIDR(target), let b = try? IPv6CIDR(other.target) else { return false }
+            return a.prefixLength <= b.prefixLength && a.contains(b.networkAddress)
+        default: return kind == other.kind && target == other.target
+        }
+    }
+}
+
+extension SplitList {
+    public func needsOrdering(_ way: SplitWay) -> Bool {
+        rules.contains { $0.enabled && ($0.routing?.application != nil || $0.path(way) != way.exception) }
+    }
+}
+
+#if os(macOS)
+/// Compact comparison keys travel only on the transient app/extension channel.
+/// The hash avoids plaintext names in that message. It is not a secrecy guarantee.
+public enum OrderedRules {
+    private struct Line: Codable {
+        let a: Int?
+        let k: ExternalSavedRuleKind
+        let t: String
+        let v: Bool
+    }
+
+    private static func key(_ name: String) -> String {
+        Data(SHA256.hash(data: Data(name.utf8))).base64EncodedString()
+    }
+    public static func names(_ name: String?) -> [String]? {
+        guard let name, name.utf8.count <= 254,
+              let domain = ExternalSavedRule.normalizedDomainValue(name, suffix: false),
+              SplitList.isName(domain), (try? IPv4Address(domain)) == nil else { return nil }
+        var labels = domain.split(separator: ".")[...], values = [String]()
+        while labels.count >= 2 {
+            values.append(key(labels.joined(separator: ".")))
+            labels.removeFirst()
+        }
+        return values
+    }
+
+    public static func encode(_ rules: [ExternalSavedRule], way: SplitWay, owners: [String]) throws -> Data {
+        let rows = try SplitList(rules: rules).validated().enabledRules.map { item in
+            let index = item.sourceApp.flatMap { owners.firstIndex(of: $0.identifier) }
+            guard item.sourceApp == nil || index != nil else { throw ExternalProfileError.invalidRules }
+            let value: String
+            switch item.kind {
+            case .application: value = ""
+            case .domain, .domainSuffix: value = key(item.target)
+            default: value = item.target
+            }
+            return Line(a: index, k: item.kind, t: value, v: item.path(way) == .vpn)
+        }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        return try encoder.encode(rows)
+    }
+
+    public static func decode(_ data: Data, way: SplitWay, owners: [String], regions: Set<String>) throws -> OrderedPolicy {
+        guard data.count <= 32768 else { throw ExternalProfileError.limitExceeded }
+        let rows = try JSONDecoder().decode([Line].self, from: data)
+        guard (1...SplitList.maximumRules).contains(rows.count) else { throw ExternalProfileError.invalidRules }
+        let entries = try rows.map { row -> OrderedPolicy.Entry in
+            if let i = row.a, !owners.indices.contains(i) { throw ExternalProfileError.invalidRules }
+            let target: OrderedPolicy.Target
+            switch row.k {
+            case .application:
+                guard row.a != nil, row.t.isEmpty else { throw ExternalProfileError.invalidRules }
+                target = .any
+            case .domain, .domainSuffix:
+                guard let bytes = Data(base64Encoded: row.t), bytes.count == 32, bytes.base64EncodedString() == row.t else {
+                    throw ExternalProfileError.invalidRules
+                }
+                target = .site(row.t, descendants: row.k == .domainSuffix)
+            case .ipCIDR:
+                let block = try IPv4CIDR(row.t)
+                guard block.description == row.t else { throw ExternalProfileError.invalidRules }
+                target = .ipv4(block)
+            case .ipCIDR6:
+                let block = try IPv6CIDR(row.t)
+                guard ExternalIPv6Target.allowed(block), block.description == row.t else { throw ExternalProfileError.invalidRules }
+                target = .ipv6(block)
+            case .region:
+                guard regions.contains(row.t) else { throw ExternalProfileError.invalidRules }
+                target = .region(row.t)
+            case .domainKeyword: throw ExternalProfileError.invalidRules
+            }
+            return .init(application: row.a.map { owners[$0] }, target: target, action: row.v ? .vpn : .direct)
+        }
+        return .init(entries, fallback: way.fallback.action)
+    }
+}
+#endif

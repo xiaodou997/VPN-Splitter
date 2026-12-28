@@ -56,7 +56,7 @@ final class ScreenTests: XCTestCase {
         let preferences = SplitPreferences(store: house.base.defaults)
         try await house.saved()
         func home(_ name: String, _ kind: SplitKind = .application) async throws {
-            try await draw(name, SplitHome(product: product, kind: kind), width: 860, height: 752)
+            try await draw(name, SplitHome(product: product), width: 860, height: 752)
         }
         func menu(_ name: String) async throws { try await draw(name, SplitMenu(product: product), width: 352) }
         func off() async throws {
@@ -66,6 +66,22 @@ final class ScreenTests: XCTestCase {
 
         // MARK: Next to the VPN of another application
         try await home("01-empty")
+        try product.editor.add([ApplicationFixture.app])
+        let example = RuleApplication(name: "Chat", identifier: ApplicationFixture.id)
+        let scoped = ExternalSavedRule(kind: .domainSuffix, target: "example.com", routing: .init(.vpn, application: example))
+        try product.editor.save(scoped, replacing: nil)
+        try product.editor.save(ApplicationFixture.region, replacing: nil)
+        try await house.saved()
+        try await home("26-order-off")
+        try await draw("26-order-editor", OrderedRuleEditor(product: product, original: scoped, kind: .site) {}, width: 490)
+        try await draw("26-order-simulation", RuleSimulation(product: product), width: 480)
+        product.turn(.except)
+        try await house.until { power.state == .on }
+        try await home("26-order-running")
+        try await menu("26-order-menu")
+        try await off()
+        try product.lists.edit(.except) { $0 = [] }
+        try await house.saved()
         house.base.network.tunnelIndex = 42
         product.tryIPv6 = true
         try product.editor.add([ApplicationFixture.app])

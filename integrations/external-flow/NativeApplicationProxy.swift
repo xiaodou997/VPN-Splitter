@@ -228,7 +228,11 @@ final class NativeApplicationProxy: NSObject, ApplicationProxyPort, @preconcurre
         try await start(id, beside: tunnel, dualStack: false)
     }
 
-    private func start(_ id: UUID, beside tunnel: Bool, dualStack: Bool) async throws {
+    func startOrdered(_ id: UUID, beside: Bool, dual: Bool) async throws {
+        try await start(id, beside: beside, dualStack: dual, ordered: true)
+    }
+
+    private func start(_ id: UUID, beside tunnel: Bool, dualStack: Bool, ordered: Bool = false) async throws {
         // macOS asks for permission whenever an app without a configuration saves one, so
         // the one of the last session is used again (ADR-EX-FLOW-18).
         let kept = try await load()?.manager
@@ -238,7 +242,12 @@ final class NativeApplicationProxy: NSObject, ApplicationProxyPort, @preconcurre
         let provider = NETunnelProviderProtocol()
         provider.providerBundleIdentifier = Self.providerID
         provider.serverAddress = "127.0.0.1"
-        if dualStack { provider.providerConfiguration = [ApplicationFlowRequest.ipv6Preference: id.uuidString] }
+        if ordered {
+            let key = tunnel ? ApplicationFlowRequest.orderedTunnelPreference :
+                dualStack ? ApplicationFlowRequest.orderedDualPreference : ApplicationFlowRequest.orderedPreference
+            provider.providerConfiguration = [key: id.uuidString]
+        }
+        else if dualStack { provider.providerConfiguration = [ApplicationFlowRequest.ipv6Preference: id.uuidString] }
         else { provider.providerConfiguration = [tunnel ? ApplicationFlowRequest.tunnelPreference : ApplicationFlowRequest.preference: id.uuidString] }
         manager.protocolConfiguration = provider
         manager.localizedDescription = "VPN Splitter · 应用分流"

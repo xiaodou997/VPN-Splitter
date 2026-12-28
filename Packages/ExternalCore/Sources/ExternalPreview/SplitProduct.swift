@@ -136,12 +136,13 @@ final class SplitProduct: ObservableObject {
     // MARK: Which way
 
     /// Of the list on the screen. Usually the one that is on, or was on last.
-    var way: SplitWay { memory.way(source) }
+    var way: SplitWay { source != .app && !takesEverything ? .only : memory.way(source) }
     func show(_ way: SplitWay) {
         objectWillChange.send()
         hint = nil; memory.remember(way, source)
     }
     var position: SplitPosition { current.flatMap { $0.source == source ? .init($0.way) : nil } ?? .off }
+    var onPosition: SplitPosition { .init(way) }
     private var takesEverything: Bool {
         source.kind.flatMap(connections.current).flatMap(ManagedConnectionMetadata.init)?.takesEverything ?? true
     }
@@ -157,7 +158,7 @@ final class SplitProduct: ObservableObject {
         works && !removal.locked && !quitting && power.state != .recovery && lists.lists != nil && (source == .app || connection != nil)
     }
 
-    /// The switch with three places. A press is the user's consent to everything it says there,
+    /// The switch activates the selected plan. A press is the user's consent to everything it says there,
     /// so whatever else is on ends first and nothing is asked. `again` also when nothing moves.
     func turn(_ position: SplitPosition, again: Bool = false) {
         hint = nil
@@ -165,14 +166,14 @@ final class SplitProduct: ObservableObject {
         guard let way = position.way else { return turnOff() }
         if let text = obstacle(position) { hint = .init(text: text, warning: false); return }
         memory.remember(way, source)
-        let effect = SplitEffect(lists.rules(way), way, source)
+        let effect = SplitEffect(lists.rules(way, source: source), way, source)
         if source == .app, !tryIPv6, effect.rules.contains(where: { $0.kind == .ipCIDR6 }) {
             hint = .init(text: RuleInputError.ipv6Disabled.message, action: .advanced)
             return
         }
         // A connection that everything uses needs no list.
         guard !effect.rules.isEmpty || source != .app && way == .except else {
-            hint = .init(text: lists.rules(way).isEmpty ? "先在下面添加\(way.entry) 的应用、网站、IP 或地区，再打开。" : "清单里的项目都关着。先打开至少一个。", warning: false)
+            hint = .init(text: lists.rules(way, source: source).isEmpty ? "先在下面添加\(way.entry) 的应用、网站、IP 或地区，再打开。" : "清单里的项目都关着。先打开至少一个。", warning: false)
             return
         }
         // The other application still holds its tunnel, and ours would end it. While the switch
@@ -216,13 +217,19 @@ final class SplitProduct: ObservableObject {
     private var free: Bool { power.state == .off && !tunnel.locked }
     private func begin(_ use: Use) {
         power.dismiss(); tunnel.dismiss(); alerts.clear()
+        guard lists.failure == nil else { return }
         guard let kind = use.source.kind else { return power.turnOn(patient: resuming) }
         guard let draft = connections.current(kind), let now = lists.lists else { return }
         let run: ManagedRun
         do { run = try ManagedRun(draft, use.way, now) } catch { hint = .init(text: ManagedConnection.message(error)); return }
-        tunnel.connect(run, list: { [lists] in try await lists.confirmed(use.way) }) { [weak self] in
+        tunnel.connect(run, list: { [lists] in
+            let saved = try await lists.confirmed(use.way, source: use.source)
+            // Ordered and address routes must never coexist across a live edit.
+            if run.effect.ordered || saved.list.needsOrdering(use.way) { return run.list }
+            return saved
+        }) { [weak self] in
             guard let self, let now = try? await lists.confirmed(), connections.current(kind)?.id == draft.id,
-                  SplitEffect(now[use.way].rules, use.way, use.source) == run.effect else { throw ManagedRun.Failure.changed }
+                  SplitEffect(now.projected(use.source.rawValue)[use.way].rules, use.way, use.source) == run.effect else { throw ManagedRun.Failure.changed }
         }
     }
     private func turnOff() {
@@ -319,9 +326,9 @@ final class SplitProduct: ObservableObject {
         source == .app && tryIPv6 ? "输入 IPv4、IPv6 地址或网段" : "输入 IP 或网段，例如 192.0.2.0/24"
     }
     var needsProxy: Bool {
-        effect.applications || effect.regions || tryIPv6 && effect.rules.contains(where: IPv6SessionRoutes.participates)
+        effect.ordered || effect.applications || effect.regions || tryIPv6 && effect.rules.contains(where: IPv6SessionRoutes.participates)
     }
-    var rules: [ExternalSavedRule] { lists.rules(way) }
+    var rules: [ExternalSavedRule] { lists.rules(way, source: source) }
     /// What of the shown list the VPN can carry out.
     var effect: SplitEffect { .init(rules, way, source) }
     var editable: Bool { lists.lists != nil && !removal.locked }
@@ -334,8 +341,8 @@ final class SplitProduct: ObservableObject {
     var runs: Bool { current?.source == source && (source == .app ? power.state == .on : tunnel.running) }
     /// How many of these a list has already.
     func known(_ new: [ExternalSavedRule], _ way: SplitWay) -> Int {
-        let have = Set(lists.rules(way).map { [$0.kind.rawValue, $0.applicationIdentifier ?? $0.target] })
-        return new.count { have.contains([$0.kind.rawValue, $0.applicationIdentifier ?? $0.target]) }
+        let have = Set(lists.rules(way, source: source).map(\.condition))
+        return new.count { have.contains($0.condition) }
     }
     /// From a file.
     func bring(_ new: [ExternalSavedRule], to way: SplitWay) throws {
@@ -344,13 +351,25 @@ final class SplitProduct: ObservableObject {
     /// The list has changed since this connection was made.
     var needsReconnection: Bool {
         guard source != .app, wish == nil, tunnel.running, let run = tunnel.run, run.source == source else { return false }
-        return SplitEffect(lists.rules(run.way), run.way, run.source).key != run.effect.key
+        let next = SplitEffect(lists.rules(run.way, source: run.source), run.way, run.source)
+        return next.ordered || run.effect.ordered ? next != run.effect : next.key != run.effect.key
     }
 
     func status(_ rule: ExternalSavedRule) -> RuleRowStatus {
+        if rule.enabled, let stop = rules.firstIndex(where: { $0.id == rule.id }),
+           let earlier = rules[..<stop].firstIndex(where: { $0.enabled && $0.covers(rule) }) {
+            return .init(text: "已被第 \(earlier + 1) 条覆盖，可上移", tone: .attention)
+        }
         if rule.kind == .ipCIDR6, rule.enabled {
             if source != .app { return .init(text: RuleInputError.ipv6Mode.message, tone: .attention) }
             if !tryIPv6 { return .init(text: "请在「设置 → 高级」打开 IPv6 分流试用", tone: .attention) }
+        }
+        if effect.ordered || (source != .app && tunnel.run?.effect.ordered == true && shownIsOn) {
+            if !rule.enabled { return .init(text: "已停用") }
+            if needsReconnection { return .init(text: "重新连接后生效", tone: .attention) }
+            guard shownIsOn && runs else { return .init() }
+            let ready = source == .app ? split.phase == .running && split.selection?.order == effect.rules : tunnel.programs.phase == .on
+            return ready ? .init() : .init(text: "尚未确认生效", tone: .attention)
         }
         guard source == .app else {
             let run = shownIsOn && tunnel.running ? tunnel.run?.effect : nil
@@ -405,11 +424,17 @@ final class SplitProduct: ObservableObject {
         if let wish, other == nil { return resuming ? .resuming(managed: wish.source != .app) : .changing(wish.way) }
         if needsFile { return .file(source, other: other) }
         if let other { return .other(other, source) }
-        let count = SplitEffect(lists.rules(current?.way ?? way), current?.way ?? way, source).rules.count
+        let count = SplitEffect(lists.rules(current?.way ?? way, source: source), current?.way ?? way, source).rules.count
+        if shownIsOn, effect.ordered, (source == .app ? power.state == .on : tunnel.phase == .connected) {
+            let ready = source == .app ? split.phase == .running && split.selection?.order == effect.rules :
+                tunnel.programs.phase == .on && !needsReconnection && (way == .except || !tunnel.unanswered)
+            return .ordered(count, direct: effect.rules.count { $0.path(way) == .direct },
+                            ready: ready, external: source == .app, dual: ipv6Active)
+        }
         guard source != .app else { return .external(power.state, effect, dual: ipv6Active) }
         // Applications and regions next to the tunnel follow the list, everything else what it was made for.
         let run = tunnel.run.map { run in
-            run.effect.relays ? run.effect.key.count + lists.rules(run.way).count { $0.enabled && $0.kind.isProxied } : run.effect.rules.count
+            run.effect.relays ? run.effect.key.count + lists.rules(run.way, source: run.source).count { $0.enabled && $0.kind.isProxied } : run.effect.rules.count
         }
         return .managed(tunnel.phase, tunnel.run?.way ?? way, run ?? count,
                         answered: tunnel.answered, unanswered: tunnel.unanswered)

@@ -1,5 +1,7 @@
 # Mac 测试单：连接 VPN 配置文件
 
+界面 4.0 从方案菜单选择「日常分流」或「仅指定项目走 VPN」，再点「开启」。下文按默认走法对应两个基础方案。新版补做[有序规则现场检查](evidence/rule-order-01-unified-rules.md)。
+
 2026-12-25 · 供在 Mac 上测试的人或 AI 使用。OpenVPN 和 WireGuard 用同一张单，各做一遍。
 
 ## 开始前

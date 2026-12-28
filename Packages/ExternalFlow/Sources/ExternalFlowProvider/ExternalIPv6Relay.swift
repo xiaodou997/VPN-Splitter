@@ -51,8 +51,13 @@ struct ExternalIPv6Relay: Sendable {
         else if let location = region?.slot(ipv6: UInt64(ip.rawValue >> 64)) { slot = first + location }
         else if hosts.contains(ip) || networks.contains(where: { $0.contains(ip) }) { slot = other }
         else { return nil }
-        guard permit(ip) else { unavailable(); return nil }
+        guard allows(ip) else { return nil }
         return slot
+    }
+
+    func allows(_ ip: Address) -> Bool {
+        guard permit(ip) else { unavailable(); return false }
+        return true
     }
 }
 #endif

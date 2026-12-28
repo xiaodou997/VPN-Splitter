@@ -60,7 +60,8 @@ struct ApplicationReviewPanel: View {
 
     @ViewBuilder private func editor(_ draft: Binding<ApplicationReview>) -> some View {
         HStack(alignment: .top) {
-            Text("勾选的组件不走 VPN。没有勾选的组件和清单以外的应用不变。")
+            Text(draft.wrappedValue.selection.order.isEmpty ? "勾选的组件按应用规则处理。其他组件仍可命中目标规则。" :
+                "勾选的组件参与顺序匹配。走法由规则决定，请不要在这里指定跟随原 VPN。")
                 .foregroundStyle(SplitStyle.muted).fixedSize(horizontal: false, vertical: true)
             Spacer()
             if draft.wrappedValue.groups.count > 1 {
@@ -74,7 +75,9 @@ struct ApplicationReviewPanel: View {
                 ForEach(draft.groups) { ApplicationComponentGroup(group: $0, term: search.trimmingCharacters(in: .whitespacesAndNewlines)) }
             }
         }
-        if draft.wrappedValue.directCount == 0 {
+        if !draft.wrappedValue.selection.order.isEmpty && draft.wrappedValue.directCount != draft.wrappedValue.groups.count {
+            Text("请取消「跟随原 VPN」的指定，在首页设置走法。").foregroundStyle(SplitStyle.amber)
+        } else if draft.wrappedValue.directCount == 0 && !draft.wrappedValue.ready {
             Text("至少要有一个应用不走 VPN。").foregroundStyle(SplitStyle.amber)
         } else {
             Text(search.isEmpty

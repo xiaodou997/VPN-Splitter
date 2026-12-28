@@ -17,10 +17,11 @@ struct RuleListEditor {
     var metadata: ManagedConnectionMetadata?
     var regions: RegionCatalog?
 
-    private var rules: [ExternalSavedRule] { lists.rules(way) }
+    private var rules: [ExternalSavedRule] { lists.rules(way, source: source) }
 
     /// What the VPN in use could never carry out is refused right away.
     func check(_ rules: [ExternalSavedRule]) throws {
+        if metadata?.takesEverything == false && SplitList(rules: rules).needsOrdering(way) { throw RuleInputError.orderedRange }
         if rules.contains(where: { $0.kind == .ipCIDR6 }), source != .app || way != .except { throw RuleInputError.ipv6Mode }
         for rule in rules where rule.kind == .region {
             guard regions?.has(rule.target) == true else { throw RuleInputError.region(rule.text) }
@@ -41,15 +42,16 @@ struct RuleListEditor {
         guard let first = new.first else { throw RuleInputError.empty }
         try check(new.filter(\.enabled))
         var changed = false, place = 0
-        try lists.edit(way) { rules in
+        try lists.edit(way, source: source) { rules in
             for rule in new {
                 if let i = rules.firstIndex(where: { Self.same($0, rule) }) {
+                    guard rules[i].path(way) == rule.path(way) else { throw RuleInputError.duplicate }
                     if rule.enabled, !rules[i].enabled { rules[i].enabled = true; changed = true }
                 } else {
                     // Another copy of the same file must not bring the same number twice.
                     let id = rules.contains { $0.id == rule.id } ? UUID() : rule.id
                     rules.insert(.init(id: id, kind: rule.kind, target: rule.target, applicationIdentifier: rule.applicationIdentifier,
-                                       enabled: rule.enabled), at: place)
+                                       enabled: rule.enabled, routing: rule.routing), at: place)
                     place += 1; changed = true
                 }
             }
@@ -73,7 +75,7 @@ struct RuleListEditor {
             if new.kind == .ipCIDR6, rule.kind != .ipCIDR6,
                rules.count(where: { $0.enabled && $0.kind == .ipCIDR6 }) >= ExternalIPv6Target.maximumManual { throw RuleInputError.ipv6Limit }
         }
-        try change(rule) { $0 = .init(id: rule.id, kind: new.kind, target: new.target, enabled: rule.enabled) }
+        try change(rule) { $0 = .init(id: rule.id, kind: new.kind, target: new.target, enabled: rule.enabled, routing: rule.routing) }
     }
     func replace(_ rule: ExternalSavedRule, with app: ExternalInstalledApplication) throws {
         guard !rules.contains(where: { $0.id != rule.id && $0.applicationIdentifier == app.signingIdentifier }) else { throw RuleInputError.duplicate }
@@ -85,20 +87,55 @@ struct RuleListEditor {
             if rule.kind == .ipCIDR6, !rule.enabled,
                rules.count(where: { $0.enabled && $0.kind == .ipCIDR6 }) >= ExternalIPv6Target.maximumManual { throw RuleInputError.ipv6Limit }
         }
-        try lists.edit(way) { rules in
+        try lists.edit(way, source: source) { rules in
             if let i = rules.firstIndex(where: { $0.id == rule.id }) { rules[i].enabled = on }
         }
     }
-    func remove(_ rule: ExternalSavedRule) throws { try lists.edit(way) { $0.removeAll { $0.id == rule.id } } }
+    func remove(_ rule: ExternalSavedRule) throws { try lists.edit(way, source: source) { $0.removeAll { $0.id == rule.id } } }
+
+    func save(_ proposed: ExternalSavedRule, replacing old: ExternalSavedRule?) throws {
+        var row = try proposed.validated()
+        if row.routing?.application == nil && row.routing?.path == way.exception { row.routing = nil }
+        if row.enabled { try check([row]) }
+        try lists.edit(way, source: source) { items in
+            guard !items.contains(where: { $0.id != old?.id && $0.condition == row.condition }) else { throw RuleInputError.duplicate }
+            if let old {
+                guard row.id == old.id, let i = items.firstIndex(of: old) else { throw ExternalProfileError.staleRevision }
+                items[i] = row
+            } else {
+                // Offer a specific exception ahead of the first broader match.
+                let before = items.firstIndex { $0.covers(row) } ?? items.endIndex
+                items.insert(row, at: before)
+            }
+            guard items.count(where: { $0.enabled && $0.kind == .ipCIDR6 }) <= ExternalIPv6Target.maximumManual else {
+                throw RuleInputError.ipv6Limit
+            }
+            if metadata?.takesEverything == false, SplitList(rules: items).needsOrdering(way) { throw RuleInputError.orderedRange }
+        }
+    }
+    func move(_ id: UUID, to target: UUID) throws {
+        try lists.edit(way, source: source) { items in
+            guard let i = items.firstIndex(where: { $0.id == id }), let j = items.firstIndex(where: { $0.id == target }) else {
+                throw ExternalProfileError.staleRevision
+            }
+            let item = items.remove(at: i)
+            items.insert(item, at: j)
+        }
+    }
+    func set(_ path: RulePath, for row: ExternalSavedRule) throws {
+        var next = row
+        next.routing = .init(path, application: row.routing?.application)
+        try save(next, replacing: row)
+    }
 
     private func change(_ rule: ExternalSavedRule, _ body: (inout ExternalSavedRule) -> Void) throws {
-        try lists.edit(way) { rules in
+        try lists.edit(way, source: source) { rules in
             guard let i = rules.firstIndex(where: { $0.id == rule.id }) else { throw ExternalProfileError.staleRevision }
             body(&rules[i])
         }
     }
     private static func same(_ a: ExternalSavedRule, _ b: ExternalSavedRule) -> Bool {
-        a.kind == b.kind && (a.kind == .application ? a.applicationIdentifier == b.applicationIdentifier : a.target == b.target)
+        a.condition == b.condition
     }
 
     static func message(_ error: any Error) -> String {
@@ -247,14 +284,14 @@ struct RuleImportSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            SplitHeading(symbol: "square.and.arrow.down", title: "加到「\(way.entry)」的清单")
+            SplitHeading(symbol: "square.and.arrow.down", title: "导入到「\(way.name)」方案")
             Text("共 \(incoming.rules.count) 项，打开 \(incoming.rules.count(where: \.enabled)) 项" + (known > 0 ? "，其中 \(known) 项已经在清单里。" : "。"))
             List(incoming.rules) { rule in
                 HStack {
                     Image(systemName: SplitKind(rule.kind).symbol).foregroundStyle(SplitStyle.tint).frame(width: 20)
-                    Text(rule.text).lineLimit(1).truncationMode(.middle)
+                    Text((rule.routing?.application.map { $0.name + " · " } ?? "") + rule.text).lineLimit(1).truncationMode(.middle)
                     Spacer()
-                    Text(rule.enabled ? way.entry : "关闭").foregroundStyle(SplitStyle.muted)
+                    Text(rule.enabled ? rule.path(way).name : "关闭").foregroundStyle(SplitStyle.muted)
                 }
             }.frame(height: 210).scrollContentBackground(.hidden).background(SplitStyle.background, in: .rect(cornerRadius: 12))
             Text("清单里原来的项目不变。").foregroundStyle(SplitStyle.muted)

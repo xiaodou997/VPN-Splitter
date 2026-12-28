@@ -69,9 +69,8 @@ private struct SplitCommands: View {
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
-        Picker("VPN 状态", selection: Binding(get: { product.position }, set: { product.turn($0) })) {
-            ForEach(SplitPosition.allCases, id: \.self) { Text($0.name).tag($0) }
-        }.pickerStyle(.inline).labelsHidden().disabled(!product.switchable)
+        Button("开启") { product.turn(product.onPosition) }
+            .disabled(!product.switchable || product.position != .off || product.needsFile)
         Button("关闭") { product.turn(.off) }.keyboardShortcut(".", modifiers: .command).disabled(product.position == .off)
         Divider()
         Button("添加应用…") { ask(.add(.application)) }.keyboardShortcut("a", modifiers: [.command, .shift]).disabled(!changeable)
@@ -104,7 +103,7 @@ struct SplitMenu: View {
     @Environment(\.openSettings) private var openSettings
 
     var body: some View {
-        let summary = product.summary
+        let summary = product.headline
         VStack(spacing: 0) {
             ZStack(alignment: .top) {
                 SplitLandscape(on: summary.tone != .off, shore: 104, small: true).equatable()

@@ -62,7 +62,7 @@ struct ApplicationReview: Sendable {
     let selection: ApplicationSelection
     var groups: [Group]
     /// An opt-in alone must not make an observation-only application list executable.
-    private var hasTargets: Bool { !selection.regions.isEmpty || !selection.destinations.isEmpty }
+    private var hasTargets: Bool { !selection.order.isEmpty || !selection.regions.isEmpty || !selection.destinations.isEmpty }
     var complete: Bool { (!groups.isEmpty || hasTargets) && groups.allSatisfy { !$0.chosen.isEmpty } }
     var directCount: Int { groups.filter { $0.delivery == .direct }.count }
     var canExchange: Bool { directCount > 0 && directCount < groups.count }
@@ -177,6 +177,9 @@ struct ApplicationReview: Sendable {
 
     func plan(interfaceIndex: UInt32, ipv6Tunnel: UInt32? = nil) throws -> ApplicationFlowPlan {
         guard ready else { throw ApplicationSplitFailure.unsupported }
+        guard selection.order.isEmpty || groups.allSatisfy({ $0.delivery == .direct }) else {
+            throw ApplicationSplitFailure.orderConflict
+        }
         try checkScope()
         let applications = groups.map { group -> ApplicationFlowPlan.Identity in
             let sources = group.selected.map {
@@ -185,7 +188,9 @@ struct ApplicationReview: Sendable {
             return .init(identifier: group.owner, sources: sources, delivery: group.delivery)
         }
         guard selection.dual == (ipv6Tunnel != nil) else { throw ApplicationSplitFailure.ipv6Unavailable }
-        let plan = ApplicationFlowPlan(applications: applications, regions: selection.regions.map(\.target), interfaceIndex: interfaceIndex, ipv6Tunnel: ipv6Tunnel)
+        let order = selection.order.isEmpty ? nil : try OrderedRules.encode(selection.order, way: selection.way, owners: applications.map(\.identifier))
+        let plan = ApplicationFlowPlan(applications: applications, regions: selection.regions.map(\.target),
+                                       interfaceIndex: interfaceIndex, ipv6Tunnel: ipv6Tunnel, order: order)
         do {
             _ = try plan.validated()
             let message = ApplicationFlowRequest(session: UUID(), sequence: 0, plan: plan)

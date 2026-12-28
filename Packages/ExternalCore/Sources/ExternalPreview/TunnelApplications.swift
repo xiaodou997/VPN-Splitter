@@ -96,7 +96,7 @@ final class TunnelApplications: ObservableObject {
             // A save that is under way ends soon.
             let saved = try? await list()
             guard run.wanted else { return }
-            guard let saved, saved.enabledRules.contains(where: \.kind.isProxied) else {
+            guard let saved, saved.list.needsOrdering(saved.way) || saved.enabledRules.contains(where: \.kind.isProxied) else {
                 clear()
                 if worked { worked = false; told = false; onStop?(nil) }
                 await signal.wait(beat)
@@ -140,7 +140,8 @@ final class TunnelApplications: ObservableObject {
         let id = UUID()
         let end = { try await Task { try await port.end(id) }.value }
         do {
-            try await port.start(id, beside: true)
+            if plan.order != nil { try await port.startOrdered(id, beside: true, dual: false) }
+            else { try await port.start(id, beside: true) }
             var sequence: UInt64 = 0
             repeat {
                 try Task.checkCancellation()
@@ -159,6 +160,7 @@ final class TunnelApplications: ObservableObject {
     /// A list that cannot be read now has not changed.
     private func changed(_ old: SavedSplitList, _ list: List) async -> Bool {
         guard let now = try? await list() else { return false }
+        if now.list.needsOrdering(now.way) || old.list.needsOrdering(old.way) { return now.enabledRules != old.enabledRules }
         return now.enabledRules.filter(\.kind.isProxied) != old.enabledRules.filter(\.kind.isProxied)
     }
     private func show(_ reply: ApplicationFlowReply, _ review: ApplicationReview) {
@@ -205,7 +207,7 @@ extension ApplicationReview {
     /// The same choice and the same checks as next to another VPN, without a network of its own.
     func plan(beside tunnel: ApplicationFlowPlan.Tunnel) throws -> ApplicationFlowPlan {
         let plan = try plan(interfaceIndex: 1)
-        return ApplicationFlowPlan(applications: plan.applications, regions: plan.regions, tunnel: tunnel)
+        return ApplicationFlowPlan(applications: plan.applications, regions: plan.regions, tunnel: tunnel, order: plan.order)
     }
 }
 #endif

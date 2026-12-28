@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #if os(macOS)
 import ExternalFlowCore
+import ExternalCore
 @testable import ExternalFlowProvider
 import ExternalFlowWire
 import Foundation
@@ -23,6 +24,61 @@ final class RegionFlowTests: XCTestCase {
     }
     private var app: ApplicationFlowPlan.Identity { .init(identifier: "example.Browser", code: Data(repeating: 2, count: 20)) }
     private func to(_ host: String, _ port: NWEndpoint.Port = 443) -> NWEndpoint { .hostPort(host: .init(host), port: port) }
+
+    func testOrderedProxyNeverLetsAnApplicationOverrideAnEarlierSiteOrIP() throws {
+        let browser = RuleApplication(name: "Browser", identifier: app.identifier)
+        let row = browser.rule(UUID())
+        let domain = ExternalSavedRule(kind: .domainSuffix, target: "example.com", routing: .init(.vpn, application: browser))
+        let ip = ExternalSavedRule(target: "9.9.9.9/32", routing: .init(.vpn))
+        let home = ExternalSavedRule(kind: .region, target: "CN")
+        let data = try OrderedRules.encode([ip, domain, row, home], way: .except, owners: [app.identifier])
+        let plan = try ApplicationFlowPlan(applications: [app], regions: ["CN"], interfaceIndex: 7, scoped: true,
+                            resolvers: [0x0102_0304], direct: [.init(address: 0x0102_0305, prefix: 32)], order: data).validated()
+        let relay = try XCTUnwrap(OrderedRelay(plan, table: table))
+        let index = try plan.sourceIndex()
+        let first = to("8.8.8.8")
+        let known = index.match(identifier: app.identifier, code: app.sources[0].code)
+        func flow(_ name: String?, _ source: ApplicationFlowPlan.SourceMatch, _ dest: NWEndpoint) throws -> OrderedRelay.Flow {
+            try XCTUnwrap(relay.flow(dest, hostname: name, source: source, bound: false, own: false, identified: true))
+        }
+        let selected = try flow("WWW.EXAMPLE.COM.", known, first)
+        XCTAssertEqual(selected.way(first, paths: nil, ipv6: nil), .system)
+        let other = try flow("badexample.com", known, first)
+        XCTAssertEqual(other.way(first, paths: nil, ipv6: nil), .selected)
+        XCTAssertEqual(other.way(to("9.9.9.9"), paths: nil, ipv6: nil), .system)
+        XCTAssertEqual(other.way(to("8.8.4.4"), paths: nil, ipv6: nil), .system)
+        XCTAssertEqual(try flow(nil, known, first).way(first, paths: nil, ipv6: nil), .system)
+        XCTAssertEqual(try flow("other.example", .unverified, first).way(first, paths: nil, ipv6: nil), .system)
+        XCTAssertEqual(try flow(nil, .unselected, to("1.2.3.6")).way(to("1.2.3.6"), paths: nil, ipv6: nil), .selected)
+        for dst in [to("1.2.3.4"), to("1.2.3.5"), to("1.2.3.6", 53), to("10.1.2.3")] {
+            XCTAssertEqual(try flow(nil, .unselected, dst).way(dst, paths: nil, ipv6: nil), .system)
+        }
+        XCTAssertNil(relay.flow(first, hostname: nil, source: known, bound: true, own: false, identified: true))
+        XCTAssertNil(relay.flow(first, hostname: nil, source: known, bound: false, own: true, identified: true))
+        XCTAssertThrowsError(try OrderedRelay(.init(applications: [], interfaceIndex: 7, order: data), table: table))
+        XCTAssertThrowsError(try OrderedRelay(.init(applications: [app], interfaceIndex: 7, order: Data([1])), table: table))
+        XCTAssertEqual(relay.slot, plan.slotCount - 1)
+    }
+
+    func testOrderedThroughAndIPv6AdmissionAreIndependent() throws {
+        let host = to("2400::1")
+        let rules = [ExternalSavedRule(kind: .region, target: "CN", routing: .init(.direct))]
+        let data = try OrderedRules.encode(rules, way: .except, owners: [])
+        let plan = ApplicationFlowPlan(applications: [], regions: ["CN"], interfaceIndex: 7, ipv6Tunnel: 42, order: data)
+        let relay = try XCTUnwrap(OrderedRelay(plan, table: table))
+        let flow = try XCTUnwrap(relay.flow(host, hostname: nil, source: .unselected, bound: false, own: false, identified: true))
+        for allowed in [true, false] {
+            let grant = try ExternalIPv6Relay(plan, .init(revision: 0, blocks: []), table: table) { _ in allowed }
+            XCTAssertEqual(flow.way(host, paths: nil, ipv6: grant), allowed ? .selected : .system)
+        }
+        let included = try OrderedRules.encode([.init(kind: .region, target: "CN")], way: .only, owners: [])
+        let tunnel = try XCTUnwrap(OrderedRelay(.init(applications: [], regions: ["CN"], tunnel: .through, order: included), table: table))
+        let other = try XCTUnwrap(tunnel.flow(host, hostname: nil, source: .unselected, bound: false, own: false, identified: true))
+        let paths = RelayTunnel.Paths(physical: "en7", tunnel: nil)
+        XCTAssertEqual(other.way(host, paths: paths, ipv6: nil), .refuse)
+        XCTAssertEqual(other.way(to("1.2.3.4"), paths: paths, ipv6: nil), .selected)
+        XCTAssertEqual(other.way(to("8.8.8.8"), paths: paths, ipv6: nil), .system)
+    }
 
     func testAPlanTakesRegionsWithOrWithoutApplications() throws {
         for apps in [[], [app]] {

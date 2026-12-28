@@ -96,6 +96,10 @@ actor ExternalApplicationCatalog {
             }
         }
         try Task.checkCancellation()
+        for tool in Self.commandTools() where identities?.contains(tool.id) != false {
+            if identities != nil { verified[tool.location] = tool }
+            else { bySigningID[tool.id] = tool }
+        }
         if identities != nil { return Array(verified.values) }
         return bySigningID.values.sorted {
             let order = $0.displayName.localizedStandardCompare($1.displayName)
@@ -274,6 +278,41 @@ actor ExternalApplicationCatalog {
                      nativeIdentity: .read(code, fields: fields, bundle: url))
     }
 
+    /// A bounded inventory, never a PATH search. In particular /usr/bin/git
+    /// is a shared xcode-select shim and has no authority to represent Git.
+    static func commandTools() -> [ExternalInstalledApplication] {
+        func inspect(_ path: String, _ tool: String, _ label: String) -> ExternalInstalledApplication? {
+            let url = URL(fileURLWithPath: path)
+            let identifier = "com.apple." + tool
+            let rule = "identifier \"" + identifier + "\" and anchor apple"
+            var code: SecStaticCode?, requirement: SecRequirement?, info: CFDictionary?
+            guard url.resolvingSymlinksInPath().path == path,
+                  SecStaticCodeCreateWithPath(url as CFURL, [], &code) == errSecSuccess, let code,
+                  SecRequirementCreateWithString(rule as CFString, [], &requirement) == errSecSuccess, let requirement,
+                  SecStaticCodeCheckValidity(code, [], requirement) == errSecSuccess,
+                  SecCodeCopySigningInformation(code, SecCSFlags(rawValue: kSecCSSigningInformation), &info) == errSecSuccess,
+                  let fields = info as? [String: Any], fields[kSecCodeInfoIdentifier as String] as? String == identifier,
+                  let hash = fields[kSecCodeInfoUnique as String] as? Data, hash.count == 20 else { return nil }
+            return .init(displayName: label, signingIdentifier: identifier, bundleIdentifier: nil, location: url,
+                         verifiedCode: hash, executableName: tool, nativeIdentity: .init(executable: path, requirement: rule))
+        }
+        var result = ["curl", "ssh", "rsync", "scp"].compactMap { inspect("/usr/bin/" + $0, $0, $0 + "（命令行）") }
+        var git: ExternalInstalledApplication?
+        var builds = Set<Data>()
+        for (folder, source) in [("/Applications/Xcode.app/Contents/Developer/usr", "Xcode"),
+                                 ("/Library/Developer/CommandLineTools/usr", "命令行工具")] {
+            guard let executable = inspect(folder + "/bin/git", "git", "Git（命令行）") else { continue }
+            for item in [executable, inspect(folder + "/libexec/git-core/git-remote-http", "git-remote-http", "Git HTTPS")].compactMap({ $0 }) {
+                guard let hash = item.verifiedCode, builds.insert(hash).inserted else { continue }
+                if git == nil { git = item; continue }
+                git?.components.append(.init(name: item.displayName + " · " + source, identifier: item.id,
+                                            code: hash, kind: "app", nativeIdentity: item.nativeIdentity))
+            }
+        }
+        if let git { result.append(git) }
+        return result
+    }
+
     private static func valid(_ value: String) -> Bool {
         (1...255).contains(value.utf8.count) && value.utf8.allSatisfy { byte in
             (48...57).contains(byte) || (65...90).contains(byte) || (97...122).contains(byte) ||
@@ -392,7 +431,7 @@ struct ExternalApplicationPicker: View {
                 if !choices.values.isEmpty { Text("已选 \(choices.values.count) 个").foregroundStyle(.secondary) }
                 Spacer()
                 Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button(choices.single ? "更换" : "添加") {
+                Button(choices.single ? "选用" : "添加") {
                     do { try selected(choices.values); dismiss() }
                     catch { failure = RuleListEditor.message(error) }
                 }.buttonStyle(SplitPrimaryStyle()).keyboardShortcut(.defaultAction).disabled(choices.values.isEmpty)

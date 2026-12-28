@@ -218,16 +218,18 @@ public final class ExternalTransparentProbeProvider: NETransparentProxyProvider,
             guard marker == "Product1",
                   let config = (protocolConfiguration as? NETunnelProviderProtocol)?.providerConfiguration,
                   config.count == 1, let entry = config.first, let id = entry.value as? String,
-                  [ApplicationFlowRequest.preference, ApplicationFlowRequest.tunnelPreference, ApplicationFlowRequest.ipv6Preference].contains(entry.key),
+                  ([ApplicationFlowRequest.preference, ApplicationFlowRequest.tunnelPreference, ApplicationFlowRequest.ipv6Preference]
+                    + ApplicationFlowRequest.orderedPreferences).contains(entry.key),
                   let session = UUID(uuidString: id) else {
                 completionHandler(ApplicationFlowError.invalid)
                 return
             }
-            let beside = entry.key == ApplicationFlowRequest.tunnelPreference
-            dualStack = entry.key == ApplicationFlowRequest.ipv6Preference
+            let beside = entry.key == ApplicationFlowRequest.tunnelPreference || entry.key == ApplicationFlowRequest.orderedTunnelPreference
+            dualStack = entry.key == ApplicationFlowRequest.ipv6Preference || entry.key == ApplicationFlowRequest.orderedDualPreference
             guard !beside || RelayTunnel.shared.paths != nil else { completionHandler(ApplicationFlowError.unavailable); return }
             lock.withLock { besideTunnel = beside }
-            engine.start(policy: nil, session: session, beside: beside, dualStack: dualStack) { [weak self, weak engine] in
+            engine.start(policy: nil, session: session, beside: beside, dualStack: dualStack,
+                         ordered: ApplicationFlowRequest.orderedPreferences.contains(entry.key)) { [weak self, weak engine] in
                 guard let self, let engine, self.current.engine === engine else { return }
                 self.cancelProxyWithError(ApplicationFlowError.expired)
             }

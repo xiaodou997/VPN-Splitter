@@ -51,6 +51,7 @@ enum SplitKind: String, CaseIterable {
 
 /// What of a list a VPN can carry out now. The rest stays in the list and is shown as such.
 struct SplitEffect: Equatable {
+    let ordered: Bool
     let rules: [ExternalSavedRule]
     /// The applications and regions go around the tunnel of a file or into it (ADR-MG-APP-01).
     /// Otherwise the system or the split next to another VPN decides about them.
@@ -58,16 +59,17 @@ struct SplitEffect: Equatable {
 
     init(_ list: [ExternalSavedRule], _ way: SplitWay, _ source: SplitSource) {
         rules = list.filter(\.enabled)
-        relays = source != .app && (way == .except || rules.contains { $0.kind != .application })
+        ordered = SplitList(rules: rules).needsOrdering(way)
+        relays = source != .app && (ordered || way == .except || rules.contains { $0.kind != .application })
     }
-    var applications: Bool { rules.contains { $0.kind == .application } }
+    var applications: Bool { rules.contains { $0.sourceApp != nil } }
     var regions: Bool { rules.contains { $0.kind == .region } }
     /// Websites and addresses, which become routes.
-    var targets: Bool { rules.contains { !$0.kind.isProxied } }
+    var targets: Bool { !ordered && rules.contains { !$0.kind.isProxied } }
     /// What a connection is made for. The same entries in another order, or as other entries,
     /// change nothing, and neither do applications and regions that follow the list by themselves.
     var key: Set<[String]> { Set(rules.filter { !relays || !$0.kind.isProxied }.map(Self.key)) }
-    func scope(_ way: SplitWay) -> ManagedTrafficScope { way == .except ? .unlisted : targets ? .listed : regions ? .relayed : .applications }
+    func scope(_ way: SplitWay) -> ManagedTrafficScope { way == .except ? .unlisted : targets ? .listed : ordered || regions ? .relayed : .applications }
     static func key(_ rule: ExternalSavedRule) -> [String] { [rule.kind.rawValue, rule.applicationIdentifier ?? rule.target] }
 }
 
