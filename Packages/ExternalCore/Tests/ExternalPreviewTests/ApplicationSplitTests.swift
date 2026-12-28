@@ -23,6 +23,7 @@ final class FakeApplicationPort: ApplicationProxyPort {
     var asks: [[UInt32]] = []
     private(set) var granted: [[UInt32]] = []
     private(set) var refused: [[UInt32]] = []
+    var destinations: IPv6Destinations? { lease?.ipv6 }
     var plan: ApplicationFlowPlan? { lease?.plan }
     func checkDirectPath(_ path: ApplicationPath, scoped: Bool, sites: [IPv4CIDR], handshake: Bool) async throws {
         checks.append(handshake)
@@ -49,6 +50,7 @@ final class FakeApplicationPort: ApplicationProxyPort {
     var answers = 0
     /// Which of the two the last session belongs to.
     private(set) var beside = false
+    func startDualStack(_ id: UUID) async throws { try await start(id, beside: false) }
     func start(_ id: UUID, beside tunnel: Bool) async throws {
         starts += 1; beside = tunnel
         try await question?()

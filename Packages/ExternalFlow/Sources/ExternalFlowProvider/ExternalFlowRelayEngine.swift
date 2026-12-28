@@ -5,6 +5,7 @@ import Network
 import NetworkExtension
 import ExternalFlowCore
 import ExternalFlowWire
+import ExternalCore
 
 /// NSLock confined to synchronous helpers (Swift 6 forbids it in async bodies).
 private final class LockedBox<Value>: @unchecked Sendable {
@@ -65,6 +66,10 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
         var lease: ApplicationFlowLease?
         var routes: ApplicationRouteQueue?
         var regions: RegionRelay?
+        var dualStack = false
+        var ipv6: ExternalIPv6Relay?
+        var network6: ExternalIPv6PathProbe.Forwarding?
+        var flows6 = Set<UUID>()
         var pathLost = false
         var monitor: NWPathMonitor?
         var timer: DispatchSourceTimer?
@@ -110,7 +115,7 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
 
     /// Installs the compiled policy (nil = pure probe) and starts tracking the
     /// physical interface. Called from startProxy.
-    func start(policy: ExternalFlowPolicy?, session: UUID? = nil, beside: Bool = false,
+    func start(policy: ExternalFlowPolicy?, session: UUID? = nil, beside: Bool = false, dualStack: Bool = false,
                didExpire: @escaping @Sendable () -> Void = {}) {
         let monitor = beside ? NWPathMonitor(prohibitedInterfaceTypes: [.other, .loopback]) : NWPathMonitor()
         let generation = UUID()
@@ -143,6 +148,7 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
             $0.timer = timer
             $0.paused = false
             $0.beside = beside
+            $0.dualStack = dualStack
             $0.pathLost = false
             $0.policy = policy
             $0.lease = session.map { ApplicationFlowLease(session: $0, now: .now) }
@@ -158,6 +164,7 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
             guard var lease = s.lease, !s.pathLost else { throw ApplicationFlowError.unavailable }
             try lease.accept(request, now: .now)
             guard let plan = lease.plan, (plan.tunnel != nil) == s.beside else { throw ApplicationFlowError.unavailable }
+            guard (plan.ipv6Tunnel != nil) == s.dualStack else { throw ApplicationFlowError.unavailable }
             if plan.tunnel != nil {
                 guard RelayTunnel.shared.paths != nil else { throw ApplicationFlowError.unavailable }
             } else {
@@ -169,7 +176,31 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
                 s.routes = plan.scoped ? ApplicationRouteQueue() : nil
                 counters.recordRulesLoaded(plan.applications.count, slots: plan.slotCount)
             }
-            let needed = try s.routes?.advance(granted: request.granted, refused: request.refused) ?? .init()
+            let needed: ApplicationRouteQueue.Update
+            // Only a validated, in-order renewal may invalidate an existing grant.
+            // A late message from an earlier session must not affect this one.
+            do {
+                if let tunnel = plan.ipv6Tunnel, let entries = lease.ipv6 {
+                    let network = try ExternalIPv6PathProbe.Forwarding(network: plan.interfaceIndex, tunnel: tunnel)
+                    guard s.network6 == nil || s.network6 == network else { throw ApplicationFlowError.unavailable }
+                    if s.ipv6?.revision != entries.revision {
+                        let next = try ExternalIPv6Relay(plan, entries, table: table, unavailable: counters.missedIPv6, permit: network.permits)
+                        // A withdrawn address must not keep a TCP or UDP grant.
+                        if let old = s.lease?.ipv6, !Set(old.blocks).isSubset(of: entries.blocks) {
+                            for id in s.flows6 {
+                                if let relay = s.relays[id] { Task { await relay.cancel() } }
+                                if let relay = s.udpRelays[id] { Task { await relay.cancel() } }
+                            }
+                        }
+                        s.ipv6 = next
+                    }
+                    s.network6 = network
+                }
+                needed = try s.routes?.advance(granted: request.granted, refused: request.refused) ?? .init()
+            } catch {
+                if s.dualStack { s.pathLost = true }
+                throw error
+            }
             s.lease = lease
             return needed
         }
@@ -183,6 +214,12 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
               let routes = state.withLock({ $0.routes }) else { answer(update); return }
         routes.hold(for: .milliseconds(Int64(hold)), answer)
         if counters.stoppedForFailures { routes.wake() }
+    }
+
+    func stopLostDualStack() -> Bool {
+        let lost = state.withLock { $0.dualStack && $0.pathLost ? $0.generation : nil }
+        guard let lost else { return false }
+        return stop(expiredGeneration: lost)
     }
 
     @discardableResult
@@ -220,17 +257,22 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
         let tunnel: ApplicationFlowPlan.Tunnel?
         /// Nil while there is no room for more of them.
         let regions: RegionRelay?
+        let ipv6: ExternalIPv6Relay?
 
         /// The slot of the region that this flow goes to. A selected application comes first. A
         /// program that chose its network interface itself keeps it, as other VPNs do for their server.
         func region(_ flow: NEAppProxyFlow, _ endpoint: NWEndpoint?) -> Int? {
+            if let ipv6 {
+                return ipv6.slot(endpoint, bound: flow.isBound,
+                    own: RegionRelay.isOwn(flow.metaData.sourceAppSigningIdentifier, token: flow.metaData.sourceAppAuditToken))
+            }
             guard owner == nil, let regions, let slot = regions.slot(endpoint), !flow.isBound,
                   !RegionRelay.isOwn(flow.metaData.sourceAppSigningIdentifier, token: flow.metaData.sourceAppAuditToken) else { return nil }
             return slot
         }
     }
 
-    private func admission(_ metadata: NEFlowMetaData) -> Admission {
+    private func admission(_ metadata: NEFlowMetaData, _ endpoint: NWEndpoint?) -> Admission {
         let identifier = metadata.sourceAppSigningIdentifier
         let code = metadata.sourceAppUniqueIdentifier
         return state.withLock { s in
@@ -238,11 +280,18 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
             let authorized = s.lease == nil || source?.owner != nil
             // Left alone, they use the VPN as everything else does. Into the VPN nothing is left out.
             let crowded = s.relays.count + s.udpRelays.count >= limits.maxConcurrent - Self.reserve
+            // IPv6 here is destination based. A selected app or its IPv4 queue must
+            // never grant access to a different destination on this socket.
+            if s.dualStack, case .hostPort(.ipv6, _)? = endpoint {
+                return Admission(policy: nil, paused: s.paused || !s.valid, interface: s.interface,
+                                 generation: s.generation, application: true, slot: nil, unverified: false, owner: nil,
+                                 routes: nil, resolvers: [], tunnel: nil, regions: nil, ipv6: crowded ? nil : s.ipv6)
+            }
             return Admission(policy: authorized ? s.policy : nil, paused: s.paused || !s.valid,
                              interface: s.interface, generation: s.generation, application: s.lease != nil,
                              slot: source?.slot, unverified: source == .unverified, owner: source?.owner, routes: s.routes,
                              resolvers: s.lease?.plan?.resolvers ?? [], tunnel: s.lease?.plan?.tunnel,
-                             regions: crowded && s.regions?.tunnel != .through ? nil : s.regions)
+                             regions: crowded && s.regions?.tunnel != .through ? nil : s.regions, ipv6: nil)
         }
     }
 
@@ -257,9 +306,9 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
     /// over and closed immediately instead of being relayed or handed back.
     func handle(_ flow: NEAppProxyTCPFlow, counters: ProbeCounters) -> Bool {
         guard !counters.stoppedForFailures else { return false }
-        let ticket = admission(flow.metaData)
+        let ticket = admission(flow.metaData, flow.remoteFlowEndpoint)
         if ApplicationRouteQueue.address(of: flow.remoteFlowEndpoint).map(ticket.resolvers.contains) == true { return false }
-        let fate = RelayAdmission.decide(flow.remoteFlowEndpoint, ticket.tunnel, RelayTunnel.shared.paths)
+        let fate = ticket.ipv6 != nil ? RelayAdmission.relay : RelayAdmission.decide(flow.remoteFlowEndpoint, ticket.tunnel, RelayTunnel.shared.paths)
         if fate == .leave { return false }
         let region = ticket.region(flow, flow.remoteFlowEndpoint)
         let (policy, paused, interface) = (ticket.policy, ticket.paused, ticket.interface)
@@ -305,7 +354,7 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
     /// regions and next to our own tunnel; nil keeps the decision to the application alone.
     func handle(_ flow: NEAppProxyUDPFlow, first: NWEndpoint? = nil, counters: ProbeCounters) -> Bool {
         guard !counters.stoppedForFailures else { return false }
-        let ticket = admission(flow.metaData)
+        let ticket = admission(flow.metaData, first)
         let fate = ticket.tunnel == nil ? .relay : RelayAdmission.decide(first, ticket.tunnel, RelayTunnel.shared.paths)
         if fate == .leave { return false }
         let region = ticket.region(flow, first)
@@ -363,7 +412,7 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
             ticket.routes?.finished(id)
             counters.recordRelayEnded(outcome, id: id)
             settle(counters, ticket, interface)
-            state.withLock { _ = $0.relays.removeValue(forKey: id) }
+            state.withLock { _ = $0.relays.removeValue(forKey: id); $0.flows6.remove(id) }
             Task { await registry.release() }
             local.shut()
         }
@@ -383,6 +432,10 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
                 onResponse: counters.responseHandler(slot: region ?? ticket.slot, id: id))
             guard state.withLock({ s in
                 guard s.generation == ticket.generation, !s.paused, s.valid, !counters.stoppedForFailures else { return false }
+                if let ipv6 = ticket.ipv6 {
+                    guard s.ipv6?.revision == ipv6.revision else { return false }
+                    s.flows6.insert(id)
+                }
                 s.relays[id] = relay
                 return true
             }) else { await relay.cancel(); return }
@@ -411,7 +464,7 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
     private func settle(_ counters: ProbeCounters, _ ticket: Admission, _ interface: NWInterface) {
         guard counters.pathQuestion() else { return }
         // A stop would send these applications out on the open network without a word.
-        guard ticket.tunnel != .through else { counters.path(answers: true); return }
+        guard ticket.tunnel != .through, ticket.ipv6 == nil else { counters.path(answers: true); return }
         Task {
             let parameters = NWParameters(tls: nil, tcp: NWProtocolTCP.Options())
             parameters.requiredInterface = interface
@@ -447,7 +500,7 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
         defer {
             counters.recordRelayUDPEnded(outcome, id: id)
             settle(counters, ticket, interface)
-            state.withLock { _ = $0.udpRelays.removeValue(forKey: id) }
+            state.withLock { _ = $0.udpRelays.removeValue(forKey: id); $0.flows6.remove(id) }
             Task { await registry.release() }
             Self.close(flow)
         }
@@ -455,11 +508,19 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
             try await Self.open(flow)
             let regions = region == nil ? nil : ticket.regions
             let source = UDPFlowSource(flow: flow) { [tunnel = ticket.tunnel, application = ticket.application] in
-                !application || regions != nil || RelayAdmission.decide($0, tunnel, RelayTunnel.shared.paths) == .relay
+                !application || ticket.ipv6 != nil || regions != nil || RelayAdmission.decide($0, tunnel, RelayTunnel.shared.paths) == .relay
             }
             // A socket that was taken over because of a region decides again for every endpoint.
             var path: (@Sendable (NWEndpoint) -> UDPLinkFactory.Path)?
-            if let regions { path = { [state] in Self.path(regions.way($0, RelayTunnel.shared.paths), state) } }
+            if ticket.ipv6 != nil {
+                path = { [state] endpoint in
+                    let current = state.withLock { s in
+                        s.valid && !s.paused && s.generation == ticket.generation ? s.ipv6 : nil
+                    }
+                    guard let current else { return .refused }
+                    return current.slot(endpoint, bound: false, own: false) != nil ? .on(interface) : .system
+                }
+            } else if let regions { path = { [state] in Self.path(regions.way($0, RelayTunnel.shared.paths), state) } }
             let busy = LockedBox(false), refused = LockedBox(false)
             let relay = ExternalFlowUDPRelay(
                 source: source,
@@ -468,6 +529,10 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
                 onResponse: counters.responseHandler(slot: region ?? ticket.slot, id: id))
             guard state.withLock({ s in
                 guard s.generation == ticket.generation, !s.paused, s.valid, !counters.stoppedForFailures else { return false }
+                if let ipv6 = ticket.ipv6 {
+                    guard s.ipv6?.revision == ipv6.revision else { return false }
+                    s.flows6.insert(id)
+                }
                 s.udpRelays[id] = relay
                 return true
             }) else { await relay.cancel(); return }

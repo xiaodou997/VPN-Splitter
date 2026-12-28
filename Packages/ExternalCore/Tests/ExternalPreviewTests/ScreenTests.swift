@@ -66,6 +66,22 @@ final class ScreenTests: XCTestCase {
 
         // MARK: Next to the VPN of another application
         try await home("01-empty")
+        house.base.network.tunnelIndex = 42
+        product.tryIPv6 = true
+        try product.editor.add("2600:1::/64")
+        try product.editor.add(regions: ["CN"])
+        try await house.saved()
+        UserDefaults.standard.set(SplitSettingsTab.advanced.rawValue, forKey: "splitSettingsTab")
+        try await draw("25-ipv6-settings", SplitSettings(product: product, preferences: preferences), width: 580, height: 520)
+        UserDefaults.standard.removeObject(forKey: "splitSettingsTab")
+        product.turn(.except)
+        try await house.until { power.state == .on && product.ipv6Active }
+        try await home("25-ipv6-addresses", .address)
+        try await home("25-ipv6-regions", .region)
+        try await off()
+        product.tryIPv6 = false
+        try product.lists.edit(.except) { $0 = [] }
+        try await house.saved()
         let apps = [("Safari", "com.apple.Safari", true), ("地图", "com.apple.Maps", true), ("音乐", "com.apple.Music", false)].map {
             ExternalSavedRule(kind: .application, target: $0.0, applicationIdentifier: $0.1, enabled: $0.2)
         }

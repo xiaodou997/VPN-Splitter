@@ -66,7 +66,7 @@ struct SplitSummary: Equatable {
               vpn: "没有使用", direct: "没有使用")
     }
 
-    static func external(_ state: SplitSwitch.State, _ effect: SplitEffect) -> Self {
+    static func external(_ state: SplitSwitch.State, _ effect: SplitEffect, dual: Bool = false) -> Self {
         let way = SplitWay.except, count = effect.rules.count
         switch state {
         case .off, .recovery:
@@ -75,6 +75,10 @@ struct SplitSummary: Equatable {
         case .opening:
             return on(way, count, "正在打开", effect.applications || effect.regions ? "通常几秒钟。macOS 询问代理配置时，请点「允许」，只需要一次" : "正在核对网络，通常几秒钟", .busy)
         case .on:
+            if dual {
+                return .init(title: way.name, detail: "IPv6 试用中，应用规则仅限 IPv4", tone: .on,
+                             vpn: "其他流量跟随系统", direct: selected(count))
+            }
             return .init(title: way.name, detail: "选中的 \(count) 项直连，仅分流 IPv4", tone: .on,
                          vpn: "其他 IPv4 流量", direct: selected(count))
         case .paused(let reason):

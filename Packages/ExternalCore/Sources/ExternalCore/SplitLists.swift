@@ -25,7 +25,7 @@ public struct SplitList: Codable, Equatable, Sendable {
     static func accepts(_ rule: ExternalSavedRule) -> Bool {
         switch rule.kind {
         case .application: rule.applicationIdentifier != nil
-        case .domain, .ipCIDR, .region: true
+        case .domain, .ipCIDR, .ipCIDR6, .region: true
         case .domainSuffix: isName(rule.target)
         case .domainKeyword: false
         }

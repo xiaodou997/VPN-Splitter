@@ -8,6 +8,7 @@ import PolicyCore
 
 /// A Mac with an original VPN and the route service, as far as the app can see them.
 @MainActor final class FakeNetwork {
+    var tunnelIndex: UInt32?
     var index: UInt32 = 7
     var captures = 0
     var needsService = false
@@ -54,7 +55,7 @@ import PolicyCore
         return try ExternalObservation(capturedAtUptime: 7, interfaces: [
             .init(name: "en7", isUp: true, isTunnelCandidate: false,
                   addresses: [IPv4Address("192.168.50.9")], linkIndex: index),
-            .init(name: "utun42", isUp: vpn, isTunnelCandidate: true, addresses: [IPv4Address("10.20.0.2")])
+            .init(name: "utun42", isUp: vpn, isTunnelCandidate: true, addresses: [IPv4Address("10.20.0.2")], linkIndex: tunnelIndex)
         ], physicalPaths: [.init(service: "Physical", interface: "en7",
                gateway: IPv4Address("192.168.50.1"), networks: [IPv4CIDR("192.168.50.0/24")])],
            routes: ExternalRouteTable.parse(Data(table.utf8)).union(own).union(foreign), observedDNSServers: dns.map { try IPv4Address($0) })

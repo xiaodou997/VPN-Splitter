@@ -56,6 +56,8 @@ struct ApplicationRelayHealth {
 }
 
 final class ProbeCounters: @unchecked Sendable {
+    private var ipv6Unavailable = false
+    func missedIPv6() { lock.withLock { ipv6Unavailable = true } }
     private let lock = NSLock()
     private var report = ExternalFlowProbeReport()
     private var unverifiedSources = 0
@@ -95,7 +97,8 @@ final class ProbeCounters: @unchecked Sendable {
         lock.lock(); defer { lock.unlock() }
         return .init(request: request, report: report, sourceHits: sourceHits,
                      respondingFlows: respondingFlows, unverifiedSources: unverifiedSources,
-                     stoppedForFailures: health.stopped, requested: requested.requested, released: requested.released)
+                     stoppedForFailures: health.stopped, requested: requested.requested, released: requested.released,
+                     ipv6Unavailable: ipv6Unavailable)
     }
     /// `region`: the slot of the country or region that takes this flow. A part of an application
     /// that is only observed has one of its own beside it.
@@ -203,19 +206,21 @@ public final class ExternalTransparentProbeProvider: NETransparentProxyProvider,
         previous.engine.stop()
         let (engine, counters) = (next.engine, next.counters)
         lock.withLock { besideTunnel = false }
+        var dualStack = false
         if let marker = applicationHost {
             guard marker == "Product1",
                   let config = (protocolConfiguration as? NETunnelProviderProtocol)?.providerConfiguration,
                   config.count == 1, let entry = config.first, let id = entry.value as? String,
-                  [ApplicationFlowRequest.preference, ApplicationFlowRequest.tunnelPreference].contains(entry.key),
+                  [ApplicationFlowRequest.preference, ApplicationFlowRequest.tunnelPreference, ApplicationFlowRequest.ipv6Preference].contains(entry.key),
                   let session = UUID(uuidString: id) else {
                 completionHandler(ApplicationFlowError.invalid)
                 return
             }
             let beside = entry.key == ApplicationFlowRequest.tunnelPreference
+            dualStack = entry.key == ApplicationFlowRequest.ipv6Preference
             guard !beside || RelayTunnel.shared.paths != nil else { completionHandler(ApplicationFlowError.unavailable); return }
             lock.withLock { besideTunnel = beside }
-            engine.start(policy: nil, session: session, beside: beside) { [weak self, weak engine] in
+            engine.start(policy: nil, session: session, beside: beside, dualStack: dualStack) { [weak self, weak engine] in
                 guard let self, let engine, self.current.engine === engine else { return }
                 self.cancelProxyWithError(ApplicationFlowError.expired)
             }
@@ -225,13 +230,13 @@ public final class ExternalTransparentProbeProvider: NETransparentProxyProvider,
         let settings = NETransparentProxyNetworkSettings(tunnelRemoteAddress: "127.0.0.1")
         // An address wildcard with an any-port wildcard is not a valid
         // transparent proxy endpoint. Use explicit nonzero IPv4 prefixes so
-        // IPv6 and loopback UDP never enter the app's per-endpoint relay.
+        // loopback UDP stays outside. IPv6 needs an explicitly negotiated plan.
         var networks: [(NWEndpoint?, Int)]
         if applicationHost != nil {
             networks = ApplicationFlowPlan.ipv4Networks.map { first, prefix in
                 (.hostPort(host: .init("\(first).0.0.0"), port: .any), prefix)
             }
-            if beside { networks += ApplicationFlowPlan.ipv6Networks.map { (.hostPort(host: .init($0.first), port: .any), $0.prefix) } }
+            if beside || dualStack { networks += ApplicationFlowPlan.ipv6Networks.map { (.hostPort(host: .init($0.first), port: .any), $0.prefix) } }
         } else {
             networks = [(nil, 0)]
         }
@@ -258,6 +263,13 @@ public final class ExternalTransparentProbeProvider: NETransparentProxyProvider,
                           localNetworkEndpoint: nil, localPrefix: 0,
                           protocol: .TCP, direction: .outbound)
         ]
+        if dualStack {
+            let dns6 = NWEndpoint.hostPort(host: "::", port: 53)
+            settings.excludedNetworkRules = (settings.excludedNetworkRules ?? []) + [
+                NENetworkRule(remoteNetworkEndpoint: dns6, remotePrefix: 0, localNetworkEndpoint: nil, localPrefix: 0, protocol: .UDP, direction: .outbound),
+                NENetworkRule(remoteNetworkEndpoint: dns6, remotePrefix: 0, localNetworkEndpoint: nil, localPrefix: 0, protocol: .TCP, direction: .outbound)
+            ]
+        }
         setTunnelNetworkSettings(settings) { [engine] error in
             if error != nil { engine.stop() }
             completionHandler(error)
@@ -302,7 +314,11 @@ public final class ExternalTransparentProbeProvider: NETransparentProxyProvider,
                 engine.answer(request, update, counters: counters) { update in
                     reply.send?(update.flatMap { try? JSONEncoder().encode(counters.reply(request, requested: $0)) })
                 }
-            } catch { completionHandler?(nil) }
+            } catch {
+                // Never continue to authorize stale IPv6 destinations on a rejected renewal.
+                if engine.stopLostDualStack(), current.engine === engine { cancelProxyWithError(ApplicationFlowError.unavailable) }
+                completionHandler?(nil)
+            }
             return
         }
         switch messageData {

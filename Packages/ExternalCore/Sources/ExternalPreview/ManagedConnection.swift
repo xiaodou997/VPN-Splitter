@@ -63,6 +63,7 @@ struct ManagedRun {
     init(_ draft: ProfileDraft, _ way: SplitWay, _ lists: SplitLists) throws {
         guard let metadata = ManagedConnectionMetadata(draft) else { throw Failure.changed }
         effect = SplitEffect(lists[way].rules, way, .init(metadata.kind))
+        guard !effect.rules.contains(where: { $0.kind == .ipCIDR6 }) else { throw RuleInputError.ipv6Mode }
         guard way == .except || !effect.rules.isEmpty else { throw RuleInputError.empty }
         guard way == .except || !effect.regions || metadata.takesEverything else { throw RuleInputError.regionRange }
         scope = effect.scope(way)

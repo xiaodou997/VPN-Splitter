@@ -56,6 +56,8 @@ struct SiteAnswer: Equatable {
         var systemProxy = false
         /// The part that carries out applications and regions is in effect.
         var relays = false
+        var ipv6Active = false
+        var ipv6Blocks: [IPv6CIDR] = []
         /// The country or region of an address. Nil when it has none, or this build no data.
         var region: @Sendable (IPv4Address) -> String? = { _ in nil }
         var region6: @Sendable (IPv6Address) -> String? = { _ in nil }
@@ -310,6 +312,9 @@ final class SiteQuery: ObservableObject {
                     source: product.source, way: product.shownWay, rules: product.lists.rules(product.shownWay), on: product.runs,
                     routes: product.source == .app ? product.sites.choice.routes : [], editable: product.editable, systemProxy: systemProxy(),
                     relays: product.source == .app ? product.split.phase == .running : product.tunnel.programs.phase == .on,
+                    ipv6Active: product.ipv6Active,
+                    ipv6Blocks: product.ipv6Active && product.split.routes.ipv6.ready ?
+                        product.split.routes.ipv6.snapshot.blocks.compactMap { try? IPv6CIDR($0) } : [],
                     region: { [regions = product.regions] in regions?.code($0) },
                     region6: { [regions = product.regions] in regions?.code($0) })
                 state = .answered(try SiteDiagnosis(target, v4: v4.map { $0.result ?? .init(issue: .timeout) },

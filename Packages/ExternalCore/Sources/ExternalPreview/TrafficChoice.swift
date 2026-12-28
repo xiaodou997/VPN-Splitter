@@ -41,7 +41,7 @@ enum SplitKind: String, CaseIterable {
         switch self { case .application: "square.grid.2x2"; case .site: "globe"; case .address: "server.rack"; case .region: "map" }
     }
     init(_ kind: ExternalSavedRuleKind) {
-        self = switch kind { case .application: .application; case .ipCIDR: .address; case .region: .region; default: .site }
+        self = switch kind { case .application: .application; case .ipCIDR, .ipCIDR6: .address; case .region: .region; default: .site }
     }
     /// What the proxy carries out of these, as a sentence names it.
     static func proxied(_ rules: [ExternalSavedRule]) -> String {

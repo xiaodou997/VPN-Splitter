@@ -19,9 +19,9 @@ struct SiteSelection: Equatable, Sendable {
 
 /// One round of blocking system lookups, away from the main actor. Slow names only
 /// delay this round; the session goes on with the previous answers.
-@MainActor final class SiteLookup {
-    typealias Resolve = @Sendable (String) throws -> [IPv4Address]
-    private(set) var answers: [String: [IPv4Address]]?
+@MainActor final class AddressLookup<Address: Sendable> {
+    typealias Resolve = @Sendable (String) throws -> [Address]
+    private(set) var answers: [String: [Address]]?
 
     init(_ names: [String], _ resolve: @escaping Resolve) {
         Task {
@@ -29,10 +29,10 @@ struct SiteSelection: Equatable, Sendable {
         }
     }
 
-    /// At most eight threads wait at the same time. A failure is an empty answer.
-    private nonisolated static func all(_ names: [String], _ resolve: @escaping Resolve) async -> [String: [IPv4Address]] {
-        await withTaskGroup(of: (String, [IPv4Address]).self) { group in
-            var rest = names[...], result: [String: [IPv4Address]] = [:]
+    /// At most eight threads per family wait at the same time. A failure is an empty answer.
+    private nonisolated static func all(_ names: [String], _ resolve: @escaping Resolve) async -> [String: [Address]] {
+        await withTaskGroup(of: (String, [Address]).self) { group in
+            var rest = names[...], result: [String: [Address]] = [:]
             func next() {
                 guard let name = rest.popFirst() else { return }
                 group.addTask {
@@ -48,8 +48,10 @@ struct SiteSelection: Equatable, Sendable {
     }
 }
 
-/// Websites and addresses that leave directly while this runs (ADR-EX-RULE-03). It
-/// only changes routing: traffic does not pass through this app or the extension.
+typealias SiteLookup = AddressLookup<IPv4Address>
+typealias SiteLookup6 = AddressLookup<IPv6Address>
+
+/// IPv4 uses the route service. Opted-in IPv6 feeds only the short-lived proxy snapshot.
 /// Shares the route service session with ApplicationSplit; either runs without the other.
 @MainActor final class SiteSplit: ObservableObject {
     enum Phase { case idle, starting, running, stopping, recovery }
@@ -67,6 +69,7 @@ struct SiteSelection: Equatable, Sendable {
     @Published private(set) var blocked: Set<String> = []
 
     private let routes: RouteSession
+    private let resolve6: SiteLookup6.Resolve
     private let resolve: SiteLookup.Resolve
     private let changes: (any ExternalChangeCounting)?
     private let clock: () -> TimeInterval
@@ -81,19 +84,20 @@ struct SiteSelection: Equatable, Sendable {
 
     /// `clock` counts seconds and goes on during sleep.
     init(routes: RouteSession, changes: (any ExternalChangeCounting)?, pace: Duration = .seconds(1),
-         clock: @escaping () -> TimeInterval, names: NameServices = .system, resolve: @escaping SiteLookup.Resolve) {
+         clock: @escaping () -> TimeInterval, names: NameServices = .system, resolve6: @escaping SiteLookup6.Resolve = { _ in [] }, resolve: @escaping SiteLookup.Resolve) {
         self.routes = routes
         self.changes = changes
         self.pace = pace
         self.clock = clock
         self.names = names
         self.resolve = resolve
+        self.resolve6 = resolve6
     }
 
     convenience init(routes: RouteSession) {
         let start = ContinuousClock.now
         self.init(routes: routes, changes: ExternalNetworkChanges(),
-                  clock: { Double((ContinuousClock.now - start).components.seconds) }, resolve: ExternalSystemResolver.resolveIPv4)
+                  clock: { Double((ContinuousClock.now - start).components.seconds) }, resolve6: ExternalSystemResolver.siteIPv6, resolve: ExternalSystemResolver.resolveIPv4)
     }
 
     var locked: Bool { phase != .idle }
@@ -141,8 +145,20 @@ struct SiteSelection: Equatable, Sendable {
         var answers = ExternalSiteAnswers(sites)
         if !sites.names.isEmpty {
             let lookup = SiteLookup(sites.names, resolve)
-            for _ in 0..<200 where lookup.answers == nil { try await Task.sleep(for: .milliseconds(50)) }
-            for name in sites.names { try answers.record(name, lookup.answers?[name] ?? [], at: clock()) }
+            let six = routes.ipv6.active ? SiteLookup6(sites.names, resolve6) : nil
+            for _ in 0..<200 where lookup.answers == nil || (six != nil && six?.answers == nil) {
+                try await Task.sleep(for: .milliseconds(50))
+            }
+            try Task.checkCancellation()
+            if let six {
+                guard let latest = six.answers else { throw ApplicationSplitFailure.ipv6Unavailable }
+                routes.ipv6.replace(latest, at: clock())
+            }
+            for name in sites.names {
+                let values = lookup.answers?[name] ?? []
+                if values.isEmpty && routes.ipv6.namesWithIPv6.contains(name) { continue }
+                try answers.record(name, values, at: clock())
+            }
         }
         var refreshed = clock()
         try Task.checkCancellation()
@@ -160,7 +176,7 @@ struct SiteSelection: Equatable, Sendable {
         phase = .running
 
         let baseline = try await routes.original()
-        var lookup: SiteLookup?
+        var lookup: SiteLookup?, six: SiteLookup6?
         var reviews = ExternalReviewSchedule(interval: .seconds(1))
         while true {
             try await Task.sleep(for: pace)
@@ -174,6 +190,11 @@ struct SiteSelection: Equatable, Sendable {
                 guard try await routes.matches(baseline) else { throw ApplicationSplitFailure.network }
                 reviews.reviewed(at: now, count: seen)
             }
+            if let latest = six?.answers {
+                six = nil
+                routes.ipv6.replace(latest, at: clock())
+            }
+            routes.ipv6.expire(at: clock())
             if let latest = lookup?.answers {
                 lookup = nil
                 refreshed = clock()
@@ -183,6 +204,7 @@ struct SiteSelection: Equatable, Sendable {
                 catch is ExternalSites.Problem {} catch RouteServiceError.sites {} // The previous list stays.
             } else if lookup == nil, !sites.names.isEmpty, clock() - refreshed >= ExternalSiteAnswers.interval {
                 lookup = SiteLookup(sites.names, resolve)
+                if routes.ipv6.active, six == nil { six = SiteLookup6(sites.names, resolve6) }
             }
         }
     }
@@ -190,7 +212,7 @@ struct SiteSelection: Equatable, Sendable {
     private func apply() async throws {
         guard let answers else { return }
         let observation = try await routes.observation()
-        let next = try answers.choose { targets in
+        let next = try answers.choose(ipv6Only: routes.ipv6.namesWithIPv6) { targets in
             try ExternalPlanner.reviewEach(targets, observation: observation, now: observation.capturedAtUptime)
         }
         try await routes.set(next.routes)
@@ -211,9 +233,9 @@ struct SiteSelection: Equatable, Sendable {
     }
 
     private func listen(for wildcards: [String]) throws -> any NameListening {
-        let services = names, port = Port()
+        let services = names, port = Port(), generation = routes.ipv6.generation
         let desk = NameDesk(wildcards, ask: { await services.ask($0, port.server) }, forward: { await services.forward($0, port.server) },
-                            arrange: { [weak self] in await self?.arrange($0, $1) ?? $1 })
+                            arrange: { [weak self] in await self?.arrange($0, $1, generation: generation) ?? $1 })
         let listener = try services.listen { await desk.reply(to: $0) }
         port.set(listener.port)
         return listener
@@ -227,16 +249,19 @@ struct SiteSelection: Equatable, Sendable {
     }
     /// The routes come first and the program second. When nothing of it can leave directly the
     /// program still gets the real answer: the website works, on the original VPN.
-    private func arrange(_ name: String, _ found: ManagedSiteAddresses) async -> ManagedSiteAddresses {
-        guard let base = Wildcard.base(of: name, in: answers?.sites.wildcards ?? []) else { return found }
+    private func arrange(_ name: String, _ found: ManagedSiteAddresses, generation: UUID?) async -> ManagedSiteAddresses {
+        guard routes.ipv6.generation == generation, let base = Wildcard.base(of: name, in: answers?.sites.wildcards ?? []) else { return found }
         let known = answers?.gave(name) ?? false, given = Set(answers?.give(name, found.ipv4, at: clock()) ?? [])
-        // Without an IPv4 address there is nothing this split is about.
-        guard !found.ipv4.isEmpty else { return found }
+        let six = await routes.ipv6.publish(name, found.ipv6, at: clock())
+        guard routes.ipv6.generation == generation, answers != nil else { return found }
+        if generation == nil && found.ipv4.isEmpty { return found }
         if !given.isEmpty, !known || !given.isSubset(of: choice.wild) { try? await applied() }
         let ready = given.intersection(choice.wild)
-        guard answers != nil else { return found }
-        if ready.isEmpty != blocked.contains(base) { if ready.isEmpty { blocked.insert(base) } else { blocked.remove(base) } }
-        // With an IPv6 address the program could go around the list.
+        guard routes.ipv6.generation == generation, answers != nil else { return found }
+        let none = (ready.isEmpty && six.isEmpty) || (generation != nil && !found.ipv6.isEmpty && six.isEmpty)
+        if none != blocked.contains(base) { if none { blocked.insert(base) } else { blocked.remove(base) } }
+        // Never advertise a new AAAA direct exception before the extension acknowledged it.
+        if generation != nil { return .init(ipv4: ready.isEmpty ? found.ipv4 : ready, ipv6: six) }
         return ready.isEmpty ? found : .init(ipv4: ready)
     }
 

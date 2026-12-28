@@ -61,6 +61,35 @@ final class WildcardSplitTests: XCTestCase {
     }
     static let wild = ExternalSavedRule(kind: .domainSuffix, target: "example.com")
 
+    @MainActor func testDualStackWildcardWaitsForTheGenerationAndCleansBothFamilies() async throws {
+        let f = Fixture()
+        let table = f.routes.ipv6
+        table.enabled = true
+        try table.begin([Self.wild])
+        let generation = try XCTUnwrap(table.generation)
+        f.names.set("www.example.com", ["9.9.9.9", "2400:1::2", "fe80::5"])
+        f.start()
+        try await f.wait(.running)
+        let query = Task { await f.names.ask("www.example.com", .ipv6) }
+        for _ in 0..<200 where table.snapshot.blocks.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertEqual(table.snapshot.blocks, ["2400:1::2/128"])
+        XCTAssertTrue(f.network.sites.isEmpty)
+        XCTAssertFalse(table.ready)
+        table.acknowledge(table.snapshot, generation: generation)
+        let delivered = await query.value
+        XCTAssertEqual(delivered, ["2400:1::2"])
+        XCTAssertEqual(f.network.sites.map(\.shortText), ["9.9.9.9"])
+        let four = await f.names.ask("www.example.com")
+        XCTAssertEqual(four, ["9.9.9.9"])
+        f.sites.stop()
+        try await f.wait(.idle)
+        table.clear()
+        XCTAssertFalse(f.network.marker)
+        XCTAssertFalse(f.names.listener.works)
+        XCTAssertNil(f.network.asking)
+        XCTAssertTrue(table.snapshot.blocks.isEmpty)
+    }
+
     @MainActor func testTheRouteComesBeforeTheAnswer() async throws {
         let f = Fixture()
         f.names.set("www.example.com", ["9.9.9.9", "2001:db8::1"])

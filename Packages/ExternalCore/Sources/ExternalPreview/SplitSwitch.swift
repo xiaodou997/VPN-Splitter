@@ -160,6 +160,7 @@ final class SplitSwitch: ObservableObject {
         stage = .opening
         job = Task {
             await run()
+            split.routes.ipv6.clear()
             if wanted, !ran.isEmpty { onStop?(.recovery) } // Nobody turned it off, but it could not go on.
             watch(nil)
             wanted = false; stage = .off; job = nil
@@ -235,7 +236,9 @@ final class SplitSwitch: ObservableObject {
             edited = false; renewed = false
             let list: SavedSplitList
             do { list = try await saved() } catch { return end(.init(text: "清单没有保存成功，请检查后重新开启。")) }
-            let apps = !Self.half(list, apps: true).isEmpty, targets = !Self.half(list, apps: false).isEmpty
+            do { try split.routes.ipv6.begin(list.enabledRules) }
+            catch { return end(.init(text: RuleListEditor.message(error), remedy: .advanced)) }
+            let apps = split.routes.ipv6.active || !Self.half(list, apps: true).isEmpty, targets = !Self.half(list, apps: false).isEmpty
             guard apps || targets else {
                 ran = [] // The user switched off the last one.
                 return end(.init(text: "清单里没有打开的项目，已关闭。"))
@@ -280,6 +283,7 @@ final class SplitSwitch: ObservableObject {
             if parts.canStop { parts.stop() }
             await signal.wait()
         }
+        split.routes.ipv6.clear()
         return !parts.recovery
     }
 
@@ -348,12 +352,13 @@ final class SplitSwitch: ObservableObject {
         problem = nil
         var list = list, apps = apps, targets = targets
         func start(apps: Bool, targets: Bool) {
-            if apps { split.start(list, current: following(try? ApplicationSelection(list), \.entries) { try ApplicationSelection($0) }) }
+            let dual = split.routes.ipv6.active
+            if apps { split.start(list, current: following(try? ApplicationSelection(list, dual: dual), \.entries) { try ApplicationSelection($0, dual: dual) }) }
             if targets { sites.start(list, current: following(try? SiteSelection(list), \.rules) { try SiteSelection($0) }) }
         }
         start(apps: apps, targets: targets)
         while true {
-            if parts.recovery { return .again }
+            if parts.recovery { parts.stop(); return .again }
             guard wanted, !asleep else {
                 _ = await quiet()
                 return .again
@@ -361,7 +366,7 @@ final class SplitSwitch: ObservableObject {
             if edited {
                 edited = false
                 // One half can go on with the new list when nothing in it has changed.
-                guard stage == .on, let next = try? await saved(),
+                guard !split.routes.ipv6.enabled, stage == .on, let next = try? await saved(),
                       let half = Self.changed(from: list, to: next, renewed: renewed), wanted, !asleep,
                       half == .sites || Self.half(next, apps: true).isEmpty || split.authorized else {
                     stage = .paused(.applying)
@@ -374,7 +379,7 @@ final class SplitSwitch: ObservableObject {
                 let isApps = half == .apps
                 if isApps { split.stop() } else { sites.stop() }
                 while isApps ? split.locked && split.phase != .recovery : sites.locked && sites.phase != .recovery { await signal.wait() }
-                if parts.recovery { return .again }
+                if parts.recovery { parts.stop(); return .again }
                 problem = nil
                 let runs = !Self.half(list, apps: isApps).isEmpty
                 if isApps { apps = runs } else { targets = runs }
@@ -389,6 +394,8 @@ final class SplitSwitch: ObservableObject {
                     _ = await quiet()
                     return edited || asleep ? .again : .retry(reason)
                 }
+                // A dual-stack site and the proxy make one grant. Stop both on partial failure.
+                if split.routes.ipv6.active { _ = await quiet(); return .ended(Self.explain(reason)) }
                 if part { apps = false } else { targets = false }
                 guard apps || targets else { return .ended(Self.explain(reason)) }
                 // The other half does what the user asked for. It goes on.
@@ -398,7 +405,8 @@ final class SplitSwitch: ObservableObject {
             }
             if apps, split.phase == .running { ran.insert(.apps) }
             if targets, sites.phase == .running { ran.insert(.sites) }
-            let opening = apps && split.phase != .running || targets && sites.phase != .running
+            let opening = apps && split.phase != .running || targets && sites.phase != .running ||
+                (stage != .on && split.routes.ipv6.active && !split.routes.ipv6.ready)
             if !opening, stage != .on { onRun?() }
             stage = opening ? .opening : .on
             if !opening { ranBefore = true }

@@ -142,3 +142,72 @@ public enum ExternalIPv6PathProbe {
     }
 }
 #endif
+
+#if os(macOS)
+extension ExternalIPv6PathProbe {
+    /// Separate from site diagnosis. Recheck both interface identities, local networks and DNS
+    /// before a grant. A change ends the old generation, never reuses a previous decision.
+    public struct Forwarding: Equatable, Sendable {
+        private let owners: Owners
+        private let physical: Owner
+        private let vpn: Owner
+        private let reserved: Set<IPv6CIDR>
+        private let resolvers: Set<IPv6Address>
+
+        public init(network: UInt32, tunnel: UInt32) throws {
+            guard let owners = interfaces(), network != tunnel, network != 0, tunnel != 0 else { throw ExternalError.readFailed }
+            let all = owners.values.reduce(into: Set<Owner>()) { $0.formUnion($1) }
+            guard let link = all.first(where: { $0.index == network }), case .direct(let name) = link.way, name != "lo0",
+                  let vpn = all.first(where: { $0.index == tunnel }), case .tunnel = vpn.way,
+                  owners.contains(where: { $0.value == [link] && ExternalIPv6Target.allowed($0.key) }) else {
+                throw ExternalError.readFailed
+            }
+            self.owners = owners
+            self.physical = link
+            self.vpn = vpn
+            var first: UnsafeMutablePointer<ifaddrs>?
+            guard getifaddrs(&first) == 0, let first else { throw ExternalError.readFailed }
+            defer { freeifaddrs(first) }
+            var local = Set<IPv6CIDR>()
+            for item in sequence(first: first, next: { $0.pointee.ifa_next }) {
+                let nic = item.pointee
+                guard let sa = nic.ifa_addr, sa.pointee.sa_family == AF_INET6,
+                      nic.ifa_flags & UInt32(IFF_UP | IFF_POINTOPOINT) == UInt32(IFF_UP) else { continue }
+                guard sa.pointee.sa_len >= MemoryLayout<sockaddr_in6>.size else { throw ExternalError.readFailed }
+                let ip = address(UnsafeRawPointer(sa).loadUnaligned(as: sockaddr_in6.self).sin6_addr)
+                guard ExternalIPv6Target.allowed(ip) else { continue }
+                guard let mask = nic.ifa_netmask, let offset = MemoryLayout<sockaddr_in6>.offset(of: \.sin6_addr),
+                      Int(mask.pointee.sa_len) >= offset + MemoryLayout<in6_addr>.size else { throw ExternalError.readFailed }
+                let bits = address(UnsafeRawPointer(mask).loadUnaligned(fromByteOffset: offset, as: in6_addr.self)).rawValue
+                guard bits != 0, bits == UInt128.max << bits.trailingZeroBitCount else { throw ExternalError.readFailed }
+                local.insert(try IPv6CIDR(address: ip, prefixLength: bits.nonzeroBitCount))
+            }
+            reserved = local
+            guard let store = SCDynamicStoreCreate(nil, "VPN Splitter IPv6" as CFString, nil, nil),
+                  let dns = SCDynamicStoreCopyMultiple(store, ["State:/Network/Global/DNS"] as CFArray,
+                    ["State:/Network/Service/[^/]+/DNS"] as CFArray) as? [String: [String: Any]],
+                  !dns.isEmpty, dns.count <= 256 else { throw ExternalError.readFailed }
+            var servers = Set<IPv6Address>()
+            for dict in dns.values where dict["ServerAddresses"] != nil {
+                guard let values = dict["ServerAddresses"] as? [String], values.count <= 64 else { throw ExternalError.readFailed }
+                for value in values where value.contains(":") {
+                    guard let literal = value.split(separator: "%").first else { throw ExternalError.readFailed }
+                    servers.insert(try IPv6Address(String(literal)))
+                }
+            }
+            resolvers = servers
+        }
+
+        /// An independent check in the extension on every new destination. Neither a region
+        /// match nor an affirmative answer in the site sheet can grant a path.
+        public func permits(_ destination: IPv6Address) -> Bool {
+            guard ExternalIPv6Target.allowed(destination), !resolvers.contains(destination), owners[destination] == nil,
+                  !reserved.contains(where: { $0.contains(destination) }),
+                  case .direct(let device) = physical.way, case .tunnel(let original) = vpn.way,
+                  if_nametoindex(device) == physical.index, if_nametoindex(original) == vpn.index else { return false }
+            return selection(destination, owners) == vpn.way &&
+                selection(destination, owners, boundTo: physical.index) == physical.way
+        }
+    }
+}
+#endif

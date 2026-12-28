@@ -92,7 +92,7 @@ public struct ExternalFlowPolicy: Sendable {
                 }
                 compiled.append(.init(id: rule.id, matcher: .application(signing)))
             // The relay decides about these by the address, see RegionRelay. This policy has no data for them.
-            case .region: throw ExternalFlowCompileError.invalidProfile
+            case .region, .ipCIDR6: throw ExternalFlowCompileError.invalidProfile
             }
         }
         self.rules = compiled

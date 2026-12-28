@@ -161,10 +161,21 @@ private struct SplitAdvanced: View {
     @Environment(\.openWindow) private var openWindow
     private var split: ApplicationSplit { product.split }
     /// The list whose applications connect directly next to another VPN.
-    private var list: SavedSplitList? { product.lists.lists?.saved(.except) }
+    private var list: SavedSplitList? {
+        guard let saved = product.lists.lists?.saved(.except) else { return nil }
+        var list = saved.list
+        list.rules.removeAll { $0.kind == .ipCIDR6 }
+        return .init(way: saved.way, revision: saved.revision, list: list)
+    }
     private var hasApplications: Bool { list.flatMap { try? ApplicationSelection($0) }?.rules.isEmpty == false }
 
     var body: some View {
+        SplitSettingsGroup(name: "VPN 应用") {
+            SplitSettingsRow(title: "试用 IPv6 分流", detail: "先关闭分流再切换。仅本次运行，不随登录恢复。试用地区、网站和 IP 的 IPv6 直连，应用规则仍限 IPv4。未真机验证。") {
+                Toggle(isOn: $product.tryIPv6) { EmptyView() }.toggleStyle(SplitSwitchStyle())
+                    .disabled(!product.canChooseIPv6).accessibilityLabel("试用 IPv6 分流")
+            }
+        }
         SplitSettingsGroup(name: "应用") {
             SplitSettingsRow(title: "组件", detail: hasApplications ? "用 VPN 应用时，平时自动选择。可以逐个指定应用的哪些组件不走 VPN。" : "先在清单里打开至少一个不走 VPN 的应用。") {
                 Button("选择组件…") { components = true }

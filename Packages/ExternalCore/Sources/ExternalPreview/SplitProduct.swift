@@ -166,6 +166,10 @@ final class SplitProduct: ObservableObject {
         if let text = obstacle(position) { hint = .init(text: text, warning: false); return }
         memory.remember(way, source)
         let effect = SplitEffect(lists.rules(way), way, source)
+        if source == .app, !tryIPv6, effect.rules.contains(where: { $0.kind == .ipCIDR6 }) {
+            hint = .init(text: RuleInputError.ipv6Disabled.message, action: .advanced)
+            return
+        }
         // A connection that everything uses needs no list.
         guard !effect.rules.isEmpty || source != .app && way == .except else {
             hint = .init(text: lists.rules(way).isEmpty ? "先在下面添加\(way.entry) 的应用、网站、IP 或地区，再打开。" : "清单里的项目都关着。先打开至少一个。", warning: false)
@@ -295,6 +299,27 @@ final class SplitProduct: ObservableObject {
 
     // MARK: What is selected
 
+    var canChooseIPv6: Bool { works && free && !removal.locked && !quitting && !power.isOn && current == nil }
+    var tryIPv6: Bool {
+        get { split.routes.ipv6.enabled }
+        set {
+            guard canChooseIPv6 else { return }
+            objectWillChange.send()
+            split.routes.ipv6.enabled = newValue
+            hint = nil
+        }
+    }
+    var ipv6Active: Bool { split.routes.ipv6.active && split.phase == .running }
+    var ipv6Hint: String? {
+        guard source == .app, ipv6Active else { return nil }
+        return "IPv6 仅试用新的 TCP 和 UDP 连接。路径无法确认时，交给系统处理。"
+    }
+    var addressPrompt: String {
+        source == .app && tryIPv6 ? "输入 IPv4、IPv6 地址或网段" : "输入 IP 或网段，例如 192.0.2.0/24"
+    }
+    var needsProxy: Bool {
+        effect.applications || effect.regions || tryIPv6 && effect.rules.contains(where: IPv6SessionRoutes.participates)
+    }
     var rules: [ExternalSavedRule] { lists.rules(way) }
     /// What of the shown list the VPN can carry out.
     var effect: SplitEffect { .init(rules, way, source) }
@@ -322,6 +347,10 @@ final class SplitProduct: ObservableObject {
     }
 
     func status(_ rule: ExternalSavedRule) -> RuleRowStatus {
+        if rule.kind == .ipCIDR6, rule.enabled {
+            if source != .app { return .init(text: RuleInputError.ipv6Mode.message, tone: .attention) }
+            if !tryIPv6 { return .init(text: "请在「设置 → 高级」打开 IPv6 分流试用", tone: .attention) }
+        }
         guard source == .app else {
             let run = shownIsOn && tunnel.running ? tunnel.run?.effect : nil
             if rule.kind.isProxied, let run, run.relays {
@@ -343,6 +372,19 @@ final class SplitProduct: ObservableObject {
             live.addresses = ExternalSites.name(rule).map { sites.choice.addresses[$0]?.count ?? 0 }
             if rule.kind == .domainSuffix { live.names = sites.choice.wildNames[rule.target] ?? 0; live.blocked = sites.blocked.contains(rule.target) }
         }
+        if rule.enabled, power.state == .on, split.routes.ipv6.active, IPv6SessionRoutes.participates(rule) {
+            let v6 = split.routes.ipv6
+            if !ipv6Active || !v6.ready { return .init(text: "IPv6 规则等待扩展确认") }
+            if rule.kind == .ipCIDR6 { return .init(text: "IPv6 规则已下发，实际出口待验证") }
+            if rule.kind == .region { return .init(text: "IPv4 和 IPv6 地区规则已下发，实际出口待验证") }
+            if rule.kind == .domainSuffix {
+                if live.blocked { return .init(text: "最近一次查询未能确认直连地址", tone: .attention) }
+                return .init(text: "按查询更新 IPv4 和 IPv6 地址，实际出口待验证")
+            }
+            let four = live.addresses ?? 0, six = v6.count(rule.target)
+            if four + six == 0 { return .init(text: "没有可用地址", tone: .attention) }
+            return .init(text: "已下发 IPv4 地址 \(four) 个，IPv6 地址 \(six) 个")
+        }
         return .external(rule, live)
     }
 
@@ -356,7 +398,7 @@ final class SplitProduct: ObservableObject {
         if needsFile { return .file(source, other: other) }
         if let other { return .other(other, source) }
         let count = SplitEffect(lists.rules(current?.way ?? way), current?.way ?? way, source).rules.count
-        guard source != .app else { return .external(power.state, effect) }
+        guard source != .app else { return .external(power.state, effect, dual: ipv6Active) }
         // Applications and regions next to the tunnel follow the list, everything else what it was made for.
         let run = tunnel.run.map { run in
             run.effect.relays ? run.effect.key.count + lists.rules(run.way).count { $0.enabled && $0.kind.isProxied } : run.effect.rules.count
@@ -397,6 +439,9 @@ final class SplitProduct: ObservableObject {
                 return .init(text: problem, action: tunnel.programs.phase == .failed ? .reconnect : nil, closes: false)
             }
         }
+        if source == .app, ipv6Active, split.ipv6Unavailable {
+            return .init(text: "本次有 IPv6 目标未能确认直连路径，仍按系统原来的方式连接。", closes: false)
+        }
         if source == .app, sites.phase == .running, sites.choice.omitted > 0 {
             return .init(text: "网站的地址太多，有 \(sites.choice.omitted) 个没有加入，访问到它们时仍走 VPN。", closes: false)
         }
@@ -426,7 +471,8 @@ final class SplitProduct: ObservableObject {
             }
             return later
         }
-        if endsSession { login.remember(name) }
+        // Never downgrade an experimental dual-stack session to IPv4 on login.
+        if endsSession { login.remember(current?.source == .app && tryIPv6 ? nil : name) }
         guard leave(go: go) else { return .terminateNow }
         if endsSession {
             // What is not cleaned up by then is found at the next start.

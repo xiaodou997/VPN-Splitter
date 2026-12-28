@@ -6,13 +6,17 @@
 
 1. **用哪个 VPN**，在最上面选一个：`VPN 应用`（你原来的 VPN 应用，在它里面保持连接）、`OpenVPN` 或 `WireGuard`（把 .ovpn / .conf 文件拖进来，由 VPN Splitter 连接；尚未真机验证，见 [OpenVPN](docs/evidence/ov-int-01-openvpn-product.md)、[WireGuard](docs/evidence/wg-int-12-wireguard-product.md)）。同一时间只用一个。
 2. **怎么走**，三段开关按清单以外的流量命名。选 `默认 VPN`，选中的直连，其他走 VPN。选 `默认直连`，选中的走 VPN，其他直连。用 `VPN 应用` 时，原来的应用已接管流量，`默认直连` 带锁。`关闭` 只停止分流，原来的 VPN 保持连接。用配置文件时，`关闭` 会断开连接。首次按系统提示允许，允许后自动继续。
-3. **选中什么**，在下面添加应用、网站、IP 或地区。两份清单在三种 VPN 间共用，分别保存“不走 VPN 的”和“走 VPN 的”。网站、IP 和地区对所有应用生效；`example.com` 只代表它自己，`*.example.com` 包括它和所有子域名；IP 可以填单个地址或网段，用 `VPN 应用`时每条最大 `/24`。同一 IP 上的其他网站也会一起受影响。
+3. **选中什么**，在下面添加应用、网站、IP 或地区。两份清单在三种 VPN 间共用，分别保存“不走 VPN 的”和“走 VPN 的”。网站、IP 和地区对所有应用生效；`example.com` 只代表它自己，`*.example.com` 包括它和所有子域名；IP 可以填单个地址或网段，用 `VPN 应用` 时每条 IPv4 网段最大 `/24`。同一 IP 上的其他网站也会一起受影响。
 4. 开着时遇到睡眠、换网络或原 VPN 重连，会自动重新核对并继续，不用再点。也可以直接改清单；用配置文件连接时，改完网站或 IP 点「重新连接」生效。想在重启电脑后也自动继续，在「设置 → 通用 → 启动」打开“登录时自动打开并恢复”（默认关闭，尚未真机验证，见 [ADR-EX-UI-04](docs/adr/ADR-EX-UI-04-open-at-login.md)）。
 5. 需要 VPN 才能打开的网站可能无法直接连接。遇到问题先拨到「关闭」，再看右上角的帮助。点首页下方的「查网站走哪条路」，输入网址、IPv4 或 IPv6 地址。两种地址走法不同时会提醒。查询只看系统选路，不打开网站，不保存记录。系统权限在「设置 → 权限」，组件、诊断和检查残留在「设置 → 高级」。 开着的 VPN 或分流自己停了时，会弹出系统通知，点它看原因；不需要时在「设置 → 通用 → 提醒」里关掉（尚未真机验证，见 [ADR-EX-UI-06](docs/adr/ADR-EX-UI-06-tell-when-it-stops.md)）。
 
 **按国家或地区：** 最常见的用法是在「默认 VPN」的「地区」里添加中国大陆，这样国内的服务器直接连接，其他的走 VPN。看的是服务器的 IP 归属地，不是网站属于哪家公司，可能有误差；走法不对时，把那个网站也加进清单。数据随应用打包，来自 [DB-IP](https://db-ip.com)，应用不联网更新。尚未真机验证，见 [ADR-RULE-GEO-01](docs/adr/ADR-RULE-GEO-01-regions.md)。
 
-**IPv6：** 用 OpenVPN 或 WireGuard 时，同时有 IPv4 和 IPv6 的配置可以用，IPv6 也按清单走。只有 IPv6 的不支持：服务器地址只有 IPv6、VPN 只分配 IPv6 地址，或这台 Mac 所在的网络只有 IPv6。用 `VPN 应用` 时只分流 IPv4，可以[查询 IPv6 选路](docs/adr/ADR-EX-IP6-02-dual-stack-diagnosis.md)。看到可选的 IPv6 源地址也不能证明能直接上网。
+**IPv6：** 用 OpenVPN 或 WireGuard 时，同时有 IPv4 和 IPv6 的配置可以用，IPv6 也按清单走。只有 IPv6 的不支持：服务器地址只有 IPv6、VPN 只分配 IPv6 地址，或这台 Mac 所在的网络只有 IPv6。用 `VPN 应用` 时默认只分流 IPv4，可以[查询 IPv6 选路](docs/adr/ADR-EX-IP6-02-dual-stack-diagnosis.md)。看到可选的 IPv6 源地址也不能证明能直接上网。
+
+**VPN 应用的 IPv6 分流试用**（[EX-IP6-03](docs/adr/ADR-EX-IP6-03-session-routes.md)，未真机验证）。先关闭分流，在「设置 → 高级」打开“试用 IPv6 分流”。回到「VPN 应用 → 默认 VPN」，仍用“不走 VPN”的清单。地区和网站沿用原来的条目，IP 可以填公网 IPv6 地址或 /64～/128 网段。按应用选择的规则仍只处理 IPv4。需要兼容的双栈网络和原 VPN，首次可能需要批准网络扩展和代理配置。试用开关只在本次运行有效，不随登录恢复。清单条目会保留，关闭试用或使用配置文件之前，请关掉手填的 IPv6 条目，退回旧版本前请移除它们。
+
+试用只处理透明代理收到的新 TCP、UDP 连接，系统选路可能仍显示隧道。目标未被接管时，保留原路径。已经接管但直连失败的连接会结束。网站解析结果和其他站点共享 IP 时会一起受影响。关闭会话后撤销内存中的 IPv6 规则，结束对应转发，不写入或删除系统 IPv6 路由。
 
 用 OpenVPN 或 WireGuard 时，配置允许的应用、网站、IP 和地区可以混选，命中任意一项就按清单走。只允许部分地址的配置只能用「默认直连」。改应用和地区通常无需重连，改网站和 IP 或界面提示需要重连时，点「重新连接」。第一次选应用或地区时，macOS 会问一次是否添加代理配置，请点「允许」。这一项尚未真机验证，见 [ADR-MG-APP-01](docs/adr/ADR-MG-APP-01-applications-in-a-connection.md)。
 
@@ -83,7 +87,7 @@ swift test --package-path Packages/PolicyCore -c release -Xswiftc -warnings-as-e
 | OpenVPN .ovpn | VPN-Splitter | 证书或账号密码登录、服务器配置审核和本地分流；不支持一次性验证码 |
 | 现有官方/定制客户端 | 原客户端 | 兼容的「默认 VPN」，清单内直连 |
 
-用配置文件连接时，IPv6 跟随同一份清单（[ADR-MG-IP6-01](docs/adr/ADR-MG-IP6-01-ipv6-in-a-connection.md)，待真机验证）；保持已有 VPN 时只处理 IPv4。连上后首页显示服务器、时长和流量（[ADR-MG-INFO-01](docs/adr/ADR-MG-INFO-01-connection-info.md)，待真机验证）。不提供多 VPN 叠加、完整 IPv6、REJECT 执行或系统级 Kill Switch。域名能力是受限 DNS-derived，不保证共享 IP 严格隔离。用 VPN 应用时暂不支持「默认直连」，默认不改第三方 DNS。不支持的策略拒绝启用。
+用配置文件连接时，IPv6 跟随同一份清单（[ADR-MG-IP6-01](docs/adr/ADR-MG-IP6-01-ipv6-in-a-connection.md)，待真机验证）；用 VPN 应用时默认处理 IPv4，IPv6 仅限上述试用。连上后首页显示服务器、时长和流量（[ADR-MG-INFO-01](docs/adr/ADR-MG-INFO-01-connection-info.md)，待真机验证）。不提供多 VPN 叠加、完整 IPv6、REJECT 执行或系统级 Kill Switch。域名能力是受限 DNS-derived，不保证共享 IP 严格隔离。用 VPN 应用时暂不支持「默认直连」，默认不改第三方 DNS。不支持的策略拒绝启用。
 
 ## 设计、实现与证据
 

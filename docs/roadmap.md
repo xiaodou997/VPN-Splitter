@@ -2,6 +2,8 @@
 
 ## 当前交付与下一步
 
+2026-12-28 · P1 [EX-IP6-03 地区、网站、IPv6 地址与关闭恢复](evidence/ex-ip6-03-session-routes.md)。在 VPN 应用的「默认 VPN」模式下，通过「设置 → 高级」明确开启 IPv6 试用。仅影响本次运行，应用规则仍只处理 IPv4。按[设计决定](adr/ADR-EX-IP6-03-session-routes.md)，临时表只在扩展和应用内存中，停止或到期后撤销，不写系统 IPv6 路由。未安装，真机验收待做。
+
 2026-12-28 · P1 第一步 [EX-IP6-02 双栈选路诊断](evidence/ex-ip6-02-dual-stack-diagnosis.md)。查网站时分开显示 IPv4、IPv6，有条件时只读比较物理网卡的 IPv6 源地址选择。离线测试和未签名编译通过，未打包安装，未验证第三方 VPN 的公网 IPv6 出口。用 VPN 应用时仍只分流 IPv4。下一步在授权的隔离环境验证单应用 IPv6 直连，P0 仍由用户自己测。
 
 2026-12-27 · S4-04 [EX-UI-07 默认 VPN / 默认直连](adr/ADR-EX-UI-07-default-path.md)。三段开关现在是“关闭 / 默认 VPN / 默认直连”。“默认 VPN”选中的直连，“默认直连”选中的走 VPN。原清单和上次选择不变。已通过[离线回归和完整未签名编译](evidence/ex-ui-07-external-research.md)，没有打包安装，P0 由用户自行验证。下方历史记录保留当时的名称。

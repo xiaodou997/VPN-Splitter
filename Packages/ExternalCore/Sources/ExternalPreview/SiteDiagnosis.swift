@@ -135,11 +135,21 @@ struct SiteDiagnosis: Equatable {
                     let text = if case .tunnel(let id) = way { "隧道（\(id)）" } else { SiteAnswer.words(way) }
                     return SiteAnswer.Row(address: ip.description, way: text)
                 }
-                let detail = external ? "VPN 应用模式只分流 IPv4。IPv6 仍按系统原来的方式连接。"
+                let detail = external ? (now.ipv6Active ? "这里是代理处理前的系统选路。IPv6 试用中的地区、网站和 IP 规则可能改变实际走法。" :
+                    "VPN 应用模式只分流 IPv4。IPv6 仍按系统原来的方式连接。")
                     : "这里只显示系统选路。应用和地区规则、隧道内的处理可能改变实际结果。"
                 let places = Set(v6.addresses.compactMap(now.region6)).sorted().map(RegionName.of).joined(separator: "、")
                 var section = Section(family: "IPv6", title: v6.systemTitle, detail: detail, rows: rows,
                                       warning: path == .unclear || v6.truncated, places: places)
+                if external, now.on, now.ipv6Active, !v6.truncated {
+                    let regions = Set(now.rules.filter { $0.enabled && $0.kind == .region }.map(\.target))
+                    let hits = v6.addresses.count { ip in
+                        ExternalIPv6Target.allowed(ip) && (now.ipv6Blocks.contains { $0.contains(ip) } ||
+                            now.region6(ip).map(regions.contains) == true)
+                    }
+                    section.list = hits == 0 ? "没有匹配的 IPv6 目标" :
+                        hits == v6.addresses.count ? "匹配 IPv6 直连规则，出口待验证" : "部分地址匹配 IPv6 直连规则"
+                }
                 if external, now.on, !v6.truncated, path == .vpn, let comparison = v6.comparison {
                     switch comparison {
                     case .hasSource: section.detail += "物理网卡有可选的 IPv6 源地址，尚未验证能否直连。"

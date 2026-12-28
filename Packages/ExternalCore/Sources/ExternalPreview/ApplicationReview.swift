@@ -62,7 +62,7 @@ struct ApplicationReview: Sendable {
     let selection: ApplicationSelection
     var groups: [Group]
     /// Regions alone need no application.
-    private var byRegion: Bool { !selection.regions.isEmpty }
+    private var byRegion: Bool { !selection.regions.isEmpty || selection.dual }
     var complete: Bool { (!groups.isEmpty || byRegion) && groups.allSatisfy { !$0.chosen.isEmpty } }
     var directCount: Int { groups.filter { $0.delivery == .direct }.count }
     var canExchange: Bool { directCount > 0 && directCount < groups.count }
@@ -175,7 +175,7 @@ struct ApplicationReview: Sendable {
         }
     }
 
-    func plan(interfaceIndex: UInt32) throws -> ApplicationFlowPlan {
+    func plan(interfaceIndex: UInt32, ipv6Tunnel: UInt32? = nil) throws -> ApplicationFlowPlan {
         guard ready else { throw ApplicationSplitFailure.unsupported }
         try checkScope()
         let applications = groups.map { group -> ApplicationFlowPlan.Identity in
@@ -184,7 +184,8 @@ struct ApplicationReview: Sendable {
             }
             return .init(identifier: group.owner, sources: sources, delivery: group.delivery)
         }
-        let plan = ApplicationFlowPlan(applications: applications, regions: selection.regions.map(\.target), interfaceIndex: interfaceIndex)
+        guard selection.dual == (ipv6Tunnel != nil) else { throw ApplicationSplitFailure.ipv6Unavailable }
+        let plan = ApplicationFlowPlan(applications: applications, regions: selection.regions.map(\.target), interfaceIndex: interfaceIndex, ipv6Tunnel: ipv6Tunnel)
         do {
             _ = try plan.validated()
             let message = ApplicationFlowRequest(session: UUID(), sequence: 0, plan: plan)
@@ -207,9 +208,9 @@ struct ApplicationReview: Sendable {
         }
     }
 
-    func rechecked(_ current: ApplicationReview, interfaceIndex: UInt32) throws -> ApplicationFlowPlan {
+    func rechecked(_ current: ApplicationReview, interfaceIndex: UInt32, ipv6Tunnel: UInt32? = nil) throws -> ApplicationFlowPlan {
         try checkInventory(current)
-        return try plan(interfaceIndex: interfaceIndex)
+        return try plan(interfaceIndex: interfaceIndex, ipv6Tunnel: ipv6Tunnel)
     }
 }
 #endif

@@ -21,6 +21,7 @@ struct RuleListEditor {
 
     /// What the VPN in use could never carry out is refused right away.
     func check(_ rules: [ExternalSavedRule]) throws {
+        if rules.contains(where: { $0.kind == .ipCIDR6 }), source != .app || way != .except { throw RuleInputError.ipv6Mode }
         for rule in rules where rule.kind == .region {
             guard regions?.has(rule.target) == true else { throw RuleInputError.region(rule.text) }
             guard way == .except || metadata?.takesEverything ?? true else { throw RuleInputError.regionRange }
@@ -52,6 +53,7 @@ struct RuleListEditor {
                     place += 1; changed = true
                 }
             }
+            guard rules.count(where: { $0.enabled && $0.kind == .ipCIDR6 }) <= ExternalIPv6Target.maximumManual else { throw RuleInputError.ipv6Limit }
             guard rules.count <= SplitList.maximumRules else { throw RuleInputError.tooMany }
         }
         guard changed else { throw RuleInputError.duplicate }
@@ -66,7 +68,11 @@ struct RuleListEditor {
     func edit(_ rule: ExternalSavedRule, _ text: String) throws {
         let new = try ExternalRuleTransfer.target(text)
         guard !rules.contains(where: { $0.id != rule.id && Self.same($0, new) }) else { throw RuleInputError.duplicate }
-        if rule.enabled { try check([new]) }
+        if rule.enabled {
+            try check([new])
+            if new.kind == .ipCIDR6, rule.kind != .ipCIDR6,
+               rules.count(where: { $0.enabled && $0.kind == .ipCIDR6 }) >= ExternalIPv6Target.maximumManual { throw RuleInputError.ipv6Limit }
+        }
         try change(rule) { $0 = .init(id: rule.id, kind: new.kind, target: new.target, enabled: rule.enabled) }
     }
     func replace(_ rule: ExternalSavedRule, with app: ExternalInstalledApplication) throws {
@@ -74,7 +80,11 @@ struct RuleListEditor {
         try change(rule) { $0.target = app.displayName; $0.applicationIdentifier = app.signingIdentifier }
     }
     func enable(_ rule: ExternalSavedRule, _ on: Bool) throws {
-        if on { try check([rule]) }
+        if on {
+            try check([rule])
+            if rule.kind == .ipCIDR6, !rule.enabled,
+               rules.count(where: { $0.enabled && $0.kind == .ipCIDR6 }) >= ExternalIPv6Target.maximumManual { throw RuleInputError.ipv6Limit }
+        }
         try lists.edit(way) { rules in
             if let i = rules.firstIndex(where: { $0.id == rule.id }) { rules[i].enabled = on }
         }

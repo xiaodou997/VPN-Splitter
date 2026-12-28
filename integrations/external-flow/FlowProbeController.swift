@@ -267,7 +267,7 @@ final class FlowProbeController: NSObject, ObservableObject, OSSystemExtensionRe
             guard let provider = manager.protocolConfiguration as? NETunnelProviderProtocol,
                   let config = provider.providerConfiguration else { return false }
             return provider.providerBundleIdentifier == extensionID &&
-                config[ApplicationFlowRequest.preference] == nil &&
+                config[ApplicationFlowRequest.preference] == nil && config[ApplicationFlowRequest.ipv6Preference] == nil &&
                 config["VPNSplitterFlowProbe"] as? String == "metadata-only-v1"
         }) else { throw FlowProbeControlError.conflictingConfiguration }
         return managers

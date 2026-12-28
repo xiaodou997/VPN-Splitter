@@ -5,7 +5,7 @@ import PolicyCore
 public enum RuleInputError: Error, Equatable, Sendable {
     case invalid(String), wildcard(String), broad(String), tooMany, empty, format, file, duplicate, normalized(String)
     /// A region that the data of this app does not have, or a VPN that takes only a part of all addresses.
-    case region(String), regionRange
+    case region(String), regionRange, ipv6Range, ipv6Mode, ipv6Disabled, ipv6Limit
 
     public var message: String {
         switch self {
@@ -13,6 +13,10 @@ public enum RuleInputError: Error, Equatable, Sendable {
         case .wildcard(let text): "「\(text)」里的 * 只能放在最前面，后面跟一个点，例如 *.example.com。"
         case .broad(let text): "「\(text)」包含的网站太多，不能这样填。请至少写到网站的主域名，例如 *.example.com。"
         case .region(let name): "这个版本没有「\(name)」的地区数据，不能按它分流。请安装最新的完整版本。"
+        case .ipv6Limit: "最多同时打开 64 条手填的 IPv6 地址或网段。"
+        case .ipv6Range: "请填写公网 IPv6 地址，或 /64 到 /128 的公网 IPv6 网段。"
+        case .ipv6Mode: "手填的 IPv6 地址目前只用于「VPN 应用」的默认 VPN。请先关掉这类条目。"
+        case .ipv6Disabled: "清单中有 IPv6 地址。请在「设置 → 高级」打开 IPv6 分流试用，或先关掉这些条目。"
         case .regionRange: "这份配置文件只允许一部分地址走 VPN，所以不能选地区。请改为添加网站或 IP。"
         case .tooMany: "每份清单最多 \(SplitList.maximumRules) 项。"
         case .empty: "没有找到可以添加的内容。"
@@ -54,6 +58,12 @@ public enum ExternalRuleTransfer {
     /// One website, address or network. Of a web address only the name of the website counts.
     public static func target(_ text: String) throws -> ExternalSavedRule {
         var value = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if value.contains(":"), !value.contains("://"), let block = try? IPv6CIDR(value) {
+            guard ExternalIPv6Target.allowed(block) else { throw RuleInputError.ipv6Range }
+            if value.contains("/"), let original = value.split(separator: "/").first,
+               try IPv6Address(String(original)) != block.networkAddress { throw RuleInputError.normalized(block.description) }
+            return .init(kind: .ipCIDR6, target: block.description)
+        }
         if value.contains("://") {
             guard let host = URLComponents(string: value)?.encodedHost, !host.isEmpty else { throw RuleInputError.invalid(String(value.prefix(80))) }
             value = host

@@ -88,6 +88,7 @@ import PolicyCore
     enum Part: Hashable, Sendable { case applications, sites }
 
     private let environment: RouteEnvironment
+    let ipv6 = IPv6SessionRoutes()
     private var port: (any RoutePort)?
     /// The network as it was before the session, without any row of ours.
     private var baseline: ApplicationPath?

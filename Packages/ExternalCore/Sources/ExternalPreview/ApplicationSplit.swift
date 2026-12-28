@@ -11,11 +11,13 @@ import PolicyCore
 import ExternalFlowWire
 
 enum ApplicationSplitFailure: Error {
+    case ipv6Unavailable
     case conflict, unsupported, missing, changed, network, ownership, approval, install, response, timeout, capacity, bindings
     case vpnMissing, ambiguous, restart, cancelled, invalidExtension, interfaceMissing, restricted, names
     case originalRoute, noDirectRoute, handshake, repeatedFailures, scopeRecovery, leftover, signer, removal, checkRefused, configurationRefused, regions
     var message: String {
         switch self {
+        case .ipv6Unavailable: "无法确认原 VPN 和物理网卡的 IPv6 路径，或扩展没有确认规则。分流已停止。可以在「设置 → 高级」关闭 IPv6 试用，再用 IPv4。"
         case .checkRefused: "开启前要试着直接连接 223.5.5.5，但系统正用它做 DNS，或另有程序指定了它走哪条路，所以没有开启。请换一个 DNS 后再试。"
         case .configurationRefused: "macOS 没有添加代理配置，所以没有开启。请再开启一次，并在系统窗口里点「允许」。"
         case .removal: "macOS 没有移除网络扩展。请重试；仍不行时重启这台 Mac 再试。"
@@ -60,14 +62,19 @@ struct ApplicationSelection: Equatable, Sendable {
     let rules: [ExternalSavedRule]
     /// Countries and regions, which count for every application (ADR-RULE-GEO-01).
     let regions: [ExternalSavedRule]
-    var entries: [ExternalSavedRule] { rules + regions }
+    let dual: Bool
+    let destinations: [ExternalSavedRule]
+    var entries: [ExternalSavedRule] { rules + regions + destinations }
 
-    init(_ saved: SavedSplitList) throws {
-        // Websites and addresses are the other part of the session, see SiteSplit.
+    init(_ saved: SavedSplitList, dual: Bool = false) throws {
+        // The IPv6 proxy shares website selection with SiteSplit but receives only addresses.
         let enabled = try saved.list.validated().enabledRules
         let selected = enabled.filter { $0.kind == .application }
         regions = enabled.filter { $0.kind == .region }
-        guard !selected.isEmpty || !regions.isEmpty else { throw ApplicationSplitFailure.unsupported }
+        self.dual = dual
+        destinations = dual ? enabled.filter { [.ipCIDR6, .domain, .domainSuffix].contains($0.kind) } : []
+        guard dual || !enabled.contains(where: { $0.kind == .ipCIDR6 }) else { throw RuleInputError.ipv6Disabled }
+        guard !selected.isEmpty || !regions.isEmpty || !destinations.isEmpty else { throw ApplicationSplitFailure.unsupported }
         guard Set(regions.map(\.target)).count == regions.count else { throw ApplicationSplitFailure.regions }
         guard selected.count <= Self.maximumCount else { throw ApplicationSplitFailure.capacity }
         let ids = selected.compactMap(\.applicationIdentifier)
@@ -162,6 +169,7 @@ protocol ApplicationProxyPort: AnyObject {
     /// The first time the system asks the user, and waits for as long as they need.
     /// `beside`: next to this app's own tunnel, and not next to the VPN of another application.
     func start(_ id: UUID, beside tunnel: Bool) async throws
+    func startDualStack(_ id: UUID) async throws
     func exchange(_ request: ApplicationFlowRequest) async throws -> ApplicationFlowReply
     /// The configuration stays in the system, switched off, so that it asks only once.
     func end(_ id: UUID) async throws
@@ -208,6 +216,7 @@ final class ApplicationSplit: ObservableObject {
             sum + (components[id] ?? []).reduce(0) { $0 + hits($1) }
         }
     }
+    @Published private(set) var ipv6Unavailable = false
     @Published private(set) var unverifiedSources = 0
     @Published private(set) var scopeCount = 0
     @Published private(set) var serviceStatus: SMAppService.Status = .notRegistered
@@ -387,7 +396,7 @@ final class ApplicationSplit: ObservableObject {
     func activate(_ list: SavedSplitList, consent: Bool) {
         guard let port, consent, !changingService, !checkingExtension, phase == .idle, pending == nil else { return }
         let selection: ApplicationSelection
-        do { selection = try ApplicationSelection(list) }
+        do { selection = try ApplicationSelection(list, dual: routes.ipv6.active) }
         catch { failed = true; reason = error; feedback = Self.message(error); return }
         reason = nil
         phase = .authorizing
@@ -405,7 +414,7 @@ final class ApplicationSplit: ObservableObject {
                 for i in inventory.groups.indices {
                     inventory.groups[i].chosen = Set(inventory.groups[i].candidates.prefix(1))
                 }
-                _ = try inventory.plan(interfaceIndex: index)
+                _ = try inventory.plan(interfaceIndex: index, ipv6Tunnel: selection.dual ? original.vpn.linkIndex : nil)
                 guard try await routes.matches(original) else { throw ApplicationSplitFailure.network }
                 try Task.checkCancellation()
                 preparing = false
@@ -444,7 +453,7 @@ final class ApplicationSplit: ObservableObject {
         guard let port, authorized, !changingService, !checkingExtension, phase == .idle, pending == nil else { return }
         let selection: ApplicationSelection
         do {
-            selection = try ApplicationSelection(list)
+            selection = try ApplicationSelection(list, dual: routes.ipv6.active)
             guard selection.regions.allSatisfy({ regions?.has($0.target) == true }) else { throw ApplicationSplitFailure.regions }
         } catch { failed = true; reason = error; feedback = Self.message(error); return }
         if let review {
@@ -466,6 +475,7 @@ final class ApplicationSplit: ObservableObject {
         failed = false
         report = nil
         unverifiedSources = 0
+        ipv6Unavailable = false
         job = Task {
             var failure: (any Error)?
             do {
@@ -473,20 +483,25 @@ final class ApplicationSplit: ObservableObject {
                 try Task.checkCancellation()
                 let initial = try await routes.original()
                 guard let index = initial.link.linkIndex else { throw ApplicationSplitFailure.network }
+                let generation = routes.ipv6.generation
+                let watchesWildcards = selection.destinations.contains { $0.kind == .domainSuffix }
+                let tunnel6 = selection.dual ? initial.vpn.linkIndex : nil
+                guard !selection.dual || (generation != nil && tunnel6 != nil) else { throw ApplicationSplitFailure.ipv6Unavailable }
                 let fresh = try await resolve(selection)
                 let checked: ApplicationFlowPlan
-                if let review { checked = try review.rechecked(fresh, interfaceIndex: index) }
+                if let review { checked = try review.rechecked(fresh, interfaceIndex: index, ipv6Tunnel: tunnel6) }
                 else {
                     var automatic = fresh
                     try automatic.settle(from: defaults)
-                    checked = try automatic.plan(interfaceIndex: index)
+                    checked = try automatic.plan(interfaceIndex: index, ipv6Tunnel: tunnel6)
                     show(automatic)
                 }
-                let needsService = routes.needsScopedHosts(index)
+                let usesIPv4 = !checked.applications.isEmpty || !checked.regions.isEmpty
+                let needsService = usesIPv4 && routes.needsScopedHosts(index)
                 let byRegion = !checked.regions.isEmpty
                 let plan = ApplicationFlowPlan(applications: checked.applications, regions: checked.regions, interfaceIndex: checked.interfaceIndex,
                                                scoped: needsService, resolvers: needsService || byRegion ? initial.publicResolvers : [],
-                                               direct: byRegion ? initial.direct : [])
+                                               direct: byRegion ? initial.direct : [], ipv6Tunnel: tunnel6)
                 guard plan.interfaceIndex == index, plan.applications.map(\.identifier) == selection.rules.compactMap(\.applicationIdentifier) else {
                     throw ApplicationSplitFailure.changed
                 }
@@ -515,7 +530,7 @@ final class ApplicationSplit: ObservableObject {
                     guard try await routes.matches(initial) else { throw ApplicationSplitFailure.network }
                 }
                 try await routes.steady { sites in
-                    try await port.checkDirectPath(initial, scoped: plan.scoped, sites: sites, handshake: true)
+                    if usesIPv4 { try await port.checkDirectPath(initial, scoped: plan.scoped, sites: sites, handshake: true) }
                 }
                 try Task.checkCancellation()
                 guard try await current() == selection else { throw ApplicationSplitFailure.changed }
@@ -524,7 +539,7 @@ final class ApplicationSplit: ObservableObject {
                 pending = id
                 activity = ProcessInfo.processInfo.beginActivity(options: [.userInitiatedAllowingIdleSystemSleep],
                     reason: "保持应用分流期间的网络核查")
-                try await start(id, with: port)
+                try await start(id, with: port, dual: selection.dual)
                 var sequence: UInt64 = 0
                 var batch: [UInt32] = [], refused: [UInt32] = []
                 var reviews = ExternalReviewSchedule(interval: .seconds(1))
@@ -545,18 +560,27 @@ final class ApplicationSplit: ObservableObject {
                     guard routes.markerAsExpected else { throw ApplicationSplitFailure.scopeRecovery }
                     try Task.checkCancellation()
                     try await routes.steady { sites in
-                        try await port.checkDirectPath(initial, scoped: plan.scoped, sites: sites, handshake: false)
+                        if usesIPv4 { try await port.checkDirectPath(initial, scoped: plan.scoped, sites: sites, handshake: false) }
                     }
                     try Task.checkCancellation()
                     // The extension keeps this message until a connection needs an
                     // address, so a new one does not wait for the next round.
+                    guard generation == routes.ipv6.generation else { throw ApplicationSplitFailure.changed }
+                    let snapshot = selection.dual ? routes.ipv6.snapshot : nil
                     let request = ApplicationFlowRequest(session: id, sequence: sequence, plan: sequence == 0 ? plan : nil,
                                                          granted: batch, refused: refused,
-                                                         hold: plan.scoped && sequence > 0 ? Self.hold : nil)
+                                                         hold: plan.scoped && sequence > 0 ? (watchesWildcards ? 400 : Self.hold) : nil, ipv6: snapshot)
                     let asked = ContinuousClock.now
-                    let response = try await port.exchange(request)
+                    let response: ApplicationFlowReply
+                    do { response = try await port.exchange(request) }
+                    catch where selection.dual && !Task.isCancelled { throw ApplicationSplitFailure.ipv6Unavailable }
                     try Task.checkCancellation()
                     show(try response.verified(for: request, plan: plan), response)
+                    if let snapshot, let generation, !routes.ipv6.ready {
+                        routes.ipv6.acknowledge(snapshot, generation: generation)
+                        objectWillChange.send()
+                        onChange?()
+                    }
                     if response.stoppedForFailures { throw ApplicationSplitFailure.repeatedFailures }
                     batch = response.requested
                     refused = []
@@ -572,7 +596,7 @@ final class ApplicationSplit: ObservableObject {
                     sequence += 1
                     if response.requested.isEmpty && response.released.isEmpty {
                         // Only an answer that came back early leaves anything to wait for.
-                        let pause = (plan.scoped ? .milliseconds(180) : .seconds(2)) - (ContinuousClock.now - asked)
+                        let pause = (plan.scoped ? .milliseconds(180) : watchesWildcards ? .milliseconds(400) : .seconds(2)) - (ContinuousClock.now - asked)
                         if pause > .zero { try await Task.sleep(for: pause) }
                     }
                 }
@@ -590,7 +614,7 @@ final class ApplicationSplit: ObservableObject {
 
     /// The route service ends a session that is silent for 10 seconds, and the user may
     /// take longer for the system's question. A cancelled start lets the session go.
-    private func start(_ id: UUID, with port: any ApplicationProxyPort) async throws {
+    private func start(_ id: UUID, with port: any ApplicationProxyPort, dual: Bool) async throws {
         let alive = Task {
             while true {
                 try await Task.sleep(for: .seconds(1))
@@ -598,7 +622,10 @@ final class ApplicationSplit: ObservableObject {
             }
         }
         defer { alive.cancel() }
-        try await withTaskCancellationHandler { try await port.start(id, beside: false) } onCancel: { alive.cancel() }
+        try await withTaskCancellationHandler {
+            if dual { try await port.startDualStack(id) }
+            else { try await port.start(id, beside: false) }
+        } onCancel: { alive.cancel() }
     }
 
     private func show(_ review: ApplicationReview) {
@@ -619,6 +646,7 @@ final class ApplicationSplit: ObservableObject {
 
     /// Every write redraws the views that observe this object, also with an equal value.
     private func show(_ latest: ExternalFlowProbeReport, _ response: ApplicationFlowReply) {
+        if response.ipv6Unavailable == true, !ipv6Unavailable { ipv6Unavailable = true }
         if report != latest { report = latest }
         if sourceHits != response.sourceHits { sourceHits = response.sourceHits }
         if respondingFlows != response.respondingFlows { respondingFlows = response.respondingFlows }

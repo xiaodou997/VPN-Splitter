@@ -45,7 +45,7 @@ public struct ExternalSites: Equatable, Sendable {
         var blocks: Set<IPv4CIDR> = [], names: [String] = [], wildcards: [String] = []
         for rule in rules where rule.enabled {
             switch rule.kind {
-            case .application, .region: continue
+            case .application, .region, .ipCIDR6: continue
             case .domainKeyword: throw ExternalProfileError.invalidRules
             case .domainSuffix:
                 guard SplitList.accepts(rule) else { throw ExternalProfileError.invalidRules }
@@ -127,7 +127,7 @@ public struct ExternalSiteAnswers: Sendable {
     /// name, then the next one of each, so that no name takes another's only place.
     /// A written address that cannot be used is an error. Of a name's answers only the
     /// unusable ones are left out, and it is an error only when none remains.
-    public func choose(review: ([IPv4CIDR]) throws -> [Result<ExternalRouteProposal, ExternalError>]) throws -> Choice {
+    public func choose(ipv6Only: Set<String> = [], review: ([IPv4CIDR]) throws -> [Result<ExternalRouteProposal, ExternalError>]) throws -> Choice {
         var choice = Choice()
         for (block, verdict) in zip(sites.blocks, try review(sites.blocks)) {
             switch verdict {
@@ -139,6 +139,7 @@ public struct ExternalSiteAnswers: Sendable {
         var queues: [(name: String, addresses: [IPv4Address])] = []
         for name in sites.names {
             let ranked = seen.addresses(name) ?? []
+            if ranked.isEmpty, ipv6Only.contains(name) { choice.addresses[name] = []; continue }
             guard !ranked.isEmpty else { throw ExternalSites.Problem.unanswered(name) }
             var usable: [IPv4Address] = [], reason: ExternalError?
             let hosts = try ranked.map { try IPv4CIDR(address: $0, prefixLength: 32) }

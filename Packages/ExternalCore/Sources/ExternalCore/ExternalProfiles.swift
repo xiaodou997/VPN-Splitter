@@ -25,6 +25,7 @@ public enum ExternalProfileError: String, Error, Sendable {
 
 public enum ExternalSavedRuleKind: String, Codable, CaseIterable, Sendable {
     case ipCIDR = "IP-CIDR"
+    case ipCIDR6 = "IP-CIDR6"
     case domain = "DOMAIN"
     case domainSuffix = "DOMAIN-SUFFIX"
     case domainKeyword = "DOMAIN-KEYWORD"
@@ -34,7 +35,7 @@ public enum ExternalSavedRuleKind: String, Codable, CaseIterable, Sendable {
 
     /// The proxy of the extension carries these out for every new connection, whichever VPN is
     /// used. Websites and addresses are routes instead.
-    public var isProxied: Bool { self == .application || self == .region }
+    public var isProxied: Bool { self == .application || self == .region || self == .ipCIDR6 }
 }
 
 /// How this Mac calls a country or region.
@@ -87,6 +88,11 @@ public struct ExternalSavedRule: Codable, Equatable, Identifiable, Sendable {
             throw ExternalProfileError.invalidRules
         }
         switch kind {
+        case .ipCIDR6:
+            guard trimmed.utf8.count <= 48, let block = try? IPv6CIDR(trimmed), ExternalIPv6Target.allowed(block) else {
+                throw ExternalProfileError.invalidRules
+            }
+            return Self(id: id, kind: kind, target: block.description, enabled: enabled)
         case .ipCIDR:
             guard trimmed.utf8.count <= 18,
                   let cidr = try? IPv4CIDR(trimmed.contains("/") ? trimmed : trimmed + "/32") else {

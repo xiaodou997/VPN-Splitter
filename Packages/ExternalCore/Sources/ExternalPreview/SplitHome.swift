@@ -59,7 +59,7 @@ struct SplitHome: View {
             VStack(alignment: .leading, spacing: 0) {
                 VStack(spacing: 0) {
                     if product.power.state == .asking || product.tunnel.phase == .authorizing {
-                        SplitPermissionCard(split: product.split, applications: product.power.state != .asking || product.effect.applications || product.effect.regions,
+                        SplitPermissionCard(split: product.split, applications: product.power.state != .asking || product.needsProxy,
                                             service: product.power.state == .asking).padding(.bottom, 12)
                     }
                     messages
@@ -180,6 +180,7 @@ struct SplitHome: View {
     private var explanation: String {
         let direct = product.way == .except
         guard product.shownIsOn else { return "切换到「\(product.way.name)」后才会使用这份清单。" }
+        if kind != .application, let hint = product.ipv6Hint { return hint }
         let place = kind == .address ? "地址" : "网站"
         return switch (kind, direct) {
         case (.application, true): "这些应用的流量直接连接。"
@@ -207,7 +208,7 @@ struct SplitHome: View {
         HStack(spacing: 14) {
             SplitIcon(symbol: "plus", size: 38)
             TextField("添加" + kind.name, text: $text,
-                      prompt: Text(kind == .site ? "输入网址，例如 example.com 或 *.example.com" : "输入 IP 或网段，例如 192.0.2.0/24").foregroundStyle(SplitStyle.muted))
+                      prompt: Text(kind == .site ? "输入网址，例如 example.com 或 *.example.com" : product.addressPrompt).foregroundStyle(SplitStyle.muted))
                 .textFieldStyle(.plain).font(.system(size: 15)).focused($typing).onSubmit(add).accessibilityLabel("添加" + kind.name)
             Button("添加", action: add).buttonStyle(SplitQuietStyle()).disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         }.padding(.leading, 16).padding(.trailing, 10).frame(height: 56).disabled(!editable)
@@ -231,14 +232,18 @@ struct SplitHome: View {
             }.padding(.vertical, 38).padding(.horizontal, 20).frame(maxWidth: .infinity)
         } else {
             SplitLine().padding(.leading, 68)
-            Text(kind == .site ? "example.com 只代表它自己。要包括所有子域名，请填 *.example.com。" : "可以填一个 IPv4 地址，也可以填一个网段。")
+            Text(kind == .site ? "example.com 只代表它自己。要包括所有子域名，请填 *.example.com。" : "可以填 IPv4 地址或网段。VPN 应用也可试用 IPv6 地址或 /64～/128 网段。")
                 .foregroundStyle(SplitStyle.muted).padding(.leading, 68).padding(.trailing, 16).padding(.vertical, 16).frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 
     private func row(_ rule: ExternalSavedRule) -> some View {
         let status = product.status(rule), application = rule.kind == .application
-        let title = rule.kind == .ipCIDR && rule.target.hasSuffix("/32") ? String(rule.target.dropLast(3)) : rule.text
+        let title = switch rule.kind {
+        case .ipCIDR where rule.target.hasSuffix("/32"): String(rule.target.dropLast(3))
+        case .ipCIDR6 where rule.target.hasSuffix("/128"): String(rule.target.dropLast(4))
+        default: rule.text
+        }
         return HStack(spacing: 14) {
             if application { ExternalAppIcon(identifier: rule.applicationIdentifier) }
             else if rule.kind == .region { SplitCode(code: rule.target) } else { SplitIcon(symbol: SplitKind(rule.kind).symbol, size: 38) }
@@ -385,7 +390,7 @@ struct SplitHome: View {
                 try editor.add(regions: codes)
             }
         case .edit(let rule):
-            RuleEditorSheet(title: "编辑", hint: rule.kind == .ipCIDR ? "IP 或网段" : "网址", initial: rule.text) { try editor.edit(rule, $0) }
+            RuleEditorSheet(title: "编辑", hint: SplitKind(rule.kind) == .address ? "IP 或网段" : "网址", initial: rule.text) { try editor.edit(rule, $0) }
         case .importing(let incoming):
             // A file made from the other list says so, and goes there.
             let way = product.source == .app ? incoming.way ?? product.way : product.way

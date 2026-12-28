@@ -56,6 +56,63 @@ final class RegionFlowTests: XCTestCase {
         XCTAssertNil(try RegionRelay(.init(applications: [app], tunnel: .around), table: { throw ApplicationFlowError.unavailable })) // Not even read.
     }
 
+    func testExternalIPv6UsesRegionsOrPrefixesOnlyForEligiblePaths() throws {
+        let plan = try ApplicationFlowPlan(applications: [app], regions: ["CN"], interfaceIndex: 7, ipv6Tunnel: 42).validated()
+        let entries = IPv6Destinations(revision: 1, blocks: ["2600:1::/64", "2600:2::1/128"])
+        let relay = try ExternalIPv6Relay(plan, entries, table: table) { _ in true }
+        func slot(_ host: String, _ port: NWEndpoint.Port = 443) -> Int? { relay.slot(to(host, port), bound: false, own: false) }
+        XCTAssertEqual(slot("2400:4321::1"), 1)
+        XCTAssertEqual(slot("2600:1::ffff"), 2)
+        XCTAssertEqual(slot("2600:2::1"), 2)
+        XCTAssertNil(slot("2600:2::2"))
+        XCTAssertNil(slot("2600:1:0:1::1"))
+        XCTAssertNil(slot("2400::1", 53))
+        XCTAssertNil(slot("2400::1", 0))
+        XCTAssertNil(slot("1.1.1.1"))
+        XCTAssertNil(relay.slot(to("2400::1"), bound: true, own: false))
+        XCTAssertNil(relay.slot(to("2400::1"), bound: false, own: true))
+        XCTAssertNil(relay.slot(nil, bound: false, own: false))
+        let counters = ProbeCounters()
+        let blocked = try ExternalIPv6Relay(plan, entries, table: table, unavailable: counters.missedIPv6) { _ in false }
+        for host in ["2400::1", "2600:1::42"] { XCTAssertNil(blocked.slot(to(host), bound: false, own: false)) }
+        let request = ApplicationFlowRequest(session: id, sequence: 0, plan: plan, ipv6: entries)
+        XCTAssertEqual(counters.reply(request).ipv6Unavailable, true)
+        XCTAssertNil(counters.reply(.init(session: id, sequence: 1)).ipv6Unavailable)
+        for bad in ["::/0", "ff00::/64", "2600:1::1/64", "2600:1::/48", "not-a-site"] {
+            XCTAssertThrowsError(try ExternalIPv6Relay(plan, .init(revision: 2, blocks: [bad]), table: table) { _ in true })
+        }
+    }
+
+    func testIPv6GrantCannotOutliveOrCrossASession() throws {
+        let now = ContinuousClock.now
+        let plan = ApplicationFlowPlan(applications: [], interfaceIndex: 7, ipv6Tunnel: 42)
+        var lease = ApplicationFlowLease(session: id, now: now)
+        let entries = IPv6Destinations(revision: 1, blocks: ["2400:1::/64"])
+        let request = ApplicationFlowRequest(session: id, sequence: 0, plan: plan, ipv6: entries)
+        let decoded = try ApplicationFlowRequest.read(JSONEncoder().encode(request))
+        XCTAssertEqual(decoded.plan?.ipv6Tunnel, 42)
+        XCTAssertThrowsError(try lease.accept(.init(session: id, sequence: 0, plan: plan), now: now))
+        try lease.accept(decoded, now: now)
+        let reply = ApplicationFlowReply(request: request, report: .init(), sourceHits: [0], respondingFlows: [0])
+        XCTAssertNoThrow(try reply.verified(for: request, plan: plan))
+        let changed = IPv6Destinations(revision: 2, blocks: [])
+        XCTAssertThrowsError(try reply.verified(for: .init(session: id, sequence: 0, plan: plan, ipv6: changed), plan: plan))
+        for invalid in [IPv6Destinations(revision: 1, blocks: []), .init(revision: 0, blocks: []),
+                        .init(revision: 2, blocks: ["a", "a"]), .init(revision: 2, blocks: (0...IPv6Destinations.limit).map(String.init))] {
+            XCTAssertThrowsError(try lease.accept(.init(session: id, sequence: 1, ipv6: invalid), now: now))
+            XCTAssertEqual(lease.ipv6, entries)
+        }
+        XCTAssertThrowsError(try lease.accept(.init(session: UUID(), sequence: 1, ipv6: changed), now: now))
+        try lease.accept(.init(session: id, sequence: 1, ipv6: changed), now: now)
+        XCTAssertTrue(lease.ipv6?.blocks.isEmpty == true)
+        XCTAssertThrowsError(try lease.accept(.init(session: id, sequence: 2, ipv6: changed), now: now + .seconds(10)))
+        var other = ApplicationFlowLease(session: UUID(), now: now)
+        XCTAssertNil(other.ipv6)
+        XCTAssertThrowsError(try other.accept(decoded, now: now))
+        XCTAssertThrowsError(try ApplicationFlowPlan(applications: [], interfaceIndex: 7, ipv6Tunnel: 7).validated())
+        XCTAssertThrowsError(try other.accept(.init(session: other.session, sequence: 0, plan: .init(applications: [app], tunnel: .around), ipv6: entries), now: now))
+    }
+
     func testWhatIsLeftAlone() throws {
         let other = try XCTUnwrap(RegionRelay(.init(applications: [app], regions: ["JP", "CN"], interfaceIndex: 7, resolvers: [0x0101_0101],
                                                     direct: [.init(address: 0x0102_0300, prefix: 24), .init(address: 0x0203_0405, prefix: 32)]), table: table))

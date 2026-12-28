@@ -15,7 +15,7 @@ public struct ApplicationFlowPlan: Codable, Equatable, Sendable {
         (96, 4), (112, 5), (120, 6), (124, 7), (126, 8), (128, 2), (192, 3)
     ]
 
-    /// Next to this app's own tunnel, for which addresses of both families matter (ADR-MG-APP-01).
+    /// Only for a managed tunnel or the explicit dual-stack proxy preference (ADR-EX-IP6-03).
     public static let ipv6Networks: [(first: String, prefix: Int)] = [("2000::", 3)]
     public enum Tunnel: String, Codable, Sendable {
         /// Out of the VPN that everything else uses, or into the VPN that only selected things use.
@@ -63,7 +63,7 @@ public struct ApplicationFlowPlan: Codable, Equatable, Sendable {
 
     // V4 decoded every identity as DIRECT. A new required key makes both
     // mixed-version combinations fail even outside preference negotiation.
-    private enum CodingKeys: String, CodingKey { case applications = "assignments", regions, interfaceIndex, scoped, resolvers, direct, tunnel }
+    private enum CodingKeys: String, CodingKey { case applications = "assignments", regions, interfaceIndex, scoped, resolvers, direct, tunnel, ipv6Tunnel }
     public let applications: [Identity]
     public let interfaceIndex: UInt32
     public let scoped: Bool
@@ -80,13 +80,16 @@ public struct ApplicationFlowPlan: Codable, Equatable, Sendable {
     /// Nil next to the VPN of another application. Otherwise the extension knows the networks
     /// itself, so the plan names none.
     public let tunnel: Tunnel?
+    /// Opted-in, external only. The tunnel's interface must remain distinct from the physical one.
+    public let ipv6Tunnel: UInt32?
 
     public init(applications: [Identity], regions: [String] = [], tunnel: Tunnel) {
-        self.applications = applications; self.regions = regions; self.tunnel = tunnel
+        self.applications = applications; self.regions = regions; self.tunnel = tunnel; ipv6Tunnel = nil
         interfaceIndex = 0; scoped = false; resolvers = []; direct = []
     }
     public init(applications: [Identity], regions: [String] = [], interfaceIndex: UInt32, scoped: Bool = false,
-                resolvers: [UInt32] = [], direct: [Network] = []) {
+                resolvers: [UInt32] = [], direct: [Network] = [], ipv6Tunnel: UInt32? = nil) {
+        self.ipv6Tunnel = ipv6Tunnel
         tunnel = nil
         self.regions = regions; self.direct = direct
         self.resolvers = resolvers
@@ -101,10 +104,13 @@ public struct ApplicationFlowPlan: Codable, Equatable, Sendable {
     }
 
     public func sourceIndex() throws -> SourceIndex {
+        if let ipv6Tunnel {
+            guard tunnel == nil, ipv6Tunnel > 0, ipv6Tunnel != interfaceIndex, ipv6Tunnel <= Int32.max else { throw ApplicationFlowError.invalid }
+        }
         let owners = Set(applications.map(\.identifier))
         guard tunnel == nil ? interfaceIndex > 0 && interfaceIndex <= Int32.max : interfaceIndex == 0 && !scoped,
               applications.count <= ExternalFlowRulesWire.maxRules, regions.count <= Self.regionLimit,
-              !regions.isEmpty || applications.contains(where: { $0.delivery == .direct }),
+              ipv6Tunnel != nil || !regions.isEmpty || applications.contains(where: { $0.delivery == .direct }),
               Set(regions).count == regions.count, regions.allSatisfy(RegionTable.isCode),
               direct.isEmpty || tunnel == nil && !regions.isEmpty, direct.count <= Self.directLimit,
               direct.allSatisfy({ (1...32).contains($0.prefix) }),
@@ -136,7 +142,7 @@ public struct ApplicationFlowPlan: Codable, Equatable, Sendable {
 
     public var sourceCount: Int { applications.reduce(0) { $0 + $1.sources.count } }
     /// What a report counts: the parts of every application, and behind them the regions.
-    public var slotCount: Int { sourceCount + regions.count }
+    public var slotCount: Int { sourceCount + regions.count + (ipv6Tunnel == nil ? 0 : 1) }
 
     public static func isOwn(_ identifier: String) -> Bool { identifier.lowercased().hasPrefix("io.github.xiaodou997.vpnsplitter") }
 
@@ -173,7 +179,24 @@ public struct ApplicationFlowPlan: Codable, Equatable, Sendable {
     }
 }
 
+/// A full, temporary set of IPv6 targets. No resolver names, passwords or app state.
+public struct IPv6Destinations: Codable, Equatable, Sendable {
+    public let revision: UInt64
+    public let blocks: [String]
+    public static let limit = 64 + 32 * 8 + 128
+    public init(revision: UInt64, blocks: [String]) {
+        self.revision = revision; self.blocks = blocks
+    }
+    func validate(after old: Self?) throws {
+        guard blocks.count <= Self.limit, blocks.allSatisfy({ !$0.isEmpty && $0.utf8.count <= 48 }),
+              Set(blocks).count == blocks.count, revision < .max else { throw ApplicationFlowError.invalid }
+        if let old, old != self, revision <= old.revision { throw ApplicationFlowError.wrongOrder }
+    }
+}
+
 public struct ApplicationFlowRequest: Codable, Sendable {
+    public static let ipv6Preference = "VPNSplitterApplicationsDualV1"
+    public let ipv6: IPv6Destinations?
     public static let preference = "VPNSplitterApplicationsV9"
     /// In its place next to this app's own tunnel: the system has to be told about IPv6 before a plan arrives.
     public static let tunnelPreference = "VPNSplitterApplicationsTunnelV2"
@@ -192,7 +215,8 @@ public struct ApplicationFlowRequest: Codable, Sendable {
     public let hold: UInt32?
     public static let maximumHold: UInt32 = 2_000
     public init(session: UUID, sequence: UInt64, plan: ApplicationFlowPlan? = nil, granted: [UInt32] = [],
-                refused: [UInt32] = [], hold: UInt32? = nil) {
+                refused: [UInt32] = [], hold: UInt32? = nil, ipv6: IPv6Destinations? = nil) {
+        self.ipv6 = ipv6
         self.hold = hold
         self.refused = refused
         self.granted = granted
@@ -208,6 +232,8 @@ public struct ApplicationFlowRequest: Codable, Sendable {
 }
 
 public struct ApplicationFlowReply: Codable, Sendable {
+    public let ipv6Revision: UInt64?
+    public let ipv6Unavailable: Bool?
     public let session: UUID
     public let sequence: UInt64
     public let report: ExternalFlowProbeReport
@@ -221,7 +247,9 @@ public struct ApplicationFlowReply: Codable, Sendable {
     public let respondingFlows: [Int]
     public init(request: ApplicationFlowRequest, report: ExternalFlowProbeReport, sourceHits: [Int],
                 respondingFlows: [Int], unverifiedSources: Int = 0, stoppedForFailures: Bool = false,
-                requested: [UInt32] = [], released: [UInt32] = []) {
+                requested: [UInt32] = [], released: [UInt32] = [], ipv6Unavailable: Bool = false) {
+        self.ipv6Unavailable = request.ipv6 == nil ? nil : ipv6Unavailable
+        ipv6Revision = request.ipv6?.revision
         self.released = released
         self.requested = requested
         self.stoppedForFailures = stoppedForFailures
@@ -235,13 +263,15 @@ public struct ApplicationFlowReply: Codable, Sendable {
 
     public func verified(for request: ApplicationFlowRequest, plan: ApplicationFlowPlan) throws -> ExternalFlowProbeReport {
         _ = try report.validated()
-        guard requested.count <= 8, Set(requested).count == requested.count,
+        guard (plan.ipv6Tunnel != nil) == (request.ipv6 != nil), ipv6Revision == request.ipv6?.revision,
+              (request.ipv6 != nil) == (ipv6Unavailable != nil),
+              requested.count <= 8, Set(requested).count == requested.count,
               released.count <= 8, Set(released).count == released.count, Set(released).isDisjoint(with: requested),
               plan.scoped || (requested.isEmpty && request.granted.isEmpty && request.refused.isEmpty && released.isEmpty),
               session == request.session, sequence == request.sequence,
               request.plan == nil || request.plan == plan,
               report.rulesLoaded == plan.applications.count,
-              (1...256 + ApplicationFlowPlan.regionLimit).contains(sourceHits.count), sourceHits.count == plan.slotCount,
+              (1...257 + ApplicationFlowPlan.regionLimit).contains(sourceHits.count), sourceHits.count == plan.slotCount,
               sourceHits.allSatisfy({ (0...10_000_000).contains($0) }),
               respondingFlows.count == sourceHits.count,
               report.rulesRejected == 0, report.format == ExternalFlowProbeReport.schema,
@@ -283,6 +313,7 @@ public struct ApplicationFlowLease: Sendable {
     public let session: UUID
     public private(set) var plan: ApplicationFlowPlan?
     public private(set) var sources: ApplicationFlowPlan.SourceIndex?
+    public private(set) var ipv6: IPv6Destinations?
     private var expected: UInt64 = 0
     private var deadline: ContinuousClock.Instant
 
@@ -301,11 +332,14 @@ public struct ApplicationFlowLease: Sendable {
         guard answered.count <= 8, Set(answered).count == answered.count,
               answered.isEmpty || plan?.scoped == true,
               request.hold ?? 0 <= ApplicationFlowRequest.maximumHold else { throw ApplicationFlowError.invalid }
+        guard ((plan ?? request.plan)?.ipv6Tunnel != nil) == (request.ipv6 != nil) else { throw ApplicationFlowError.invalid }
+        try request.ipv6?.validate(after: ipv6)
         if expected == 0 {
             guard let plan = request.plan else { throw ApplicationFlowError.invalid }
             sources = try plan.sourceIndex()
             self.plan = plan
         } else if request.plan != nil { throw ApplicationFlowError.invalid }
+        ipv6 = request.ipv6
         expected += 1
         deadline = now.advanced(by: .seconds(10))
     }
