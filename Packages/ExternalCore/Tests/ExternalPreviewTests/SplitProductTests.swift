@@ -91,6 +91,78 @@ import ExternalCore
 final class SplitProductTests: XCTestCase {
     private let site = "9.9.9.9"
 
+    /// EX-INCLUDE-02. The same final synthetic network, reached in opposite
+    /// orders. Compare what is actually submitted, not the window's label.
+    func testStartupOrderDoesNotInvertTheExternalSelection() async throws {
+        let house = try House(); defer { house.cleanup() }
+        let product = house.product, port = house.base.port, network = house.base.network
+        try await house.saved()
+        try product.editor.add([ApplicationFixture.app])
+        try product.editor.add(site)
+        try await house.saved()
+
+        // First the VPN, then a new split.
+        network.index = 9
+        product.turn(.except)
+        try await house.until { product.power.state == .on }
+        let first = try XCTUnwrap(port.plan)
+        let addresses = network.sites
+        XCTAssertEqual(first.interfaceIndex, 9)
+        XCTAssertNil(first.tunnel)
+        XCTAssertEqual(first.applications.map(\.identifier), [ApplicationFixture.id])
+        XCTAssertEqual(first.applications.map(\.delivery), [.direct])
+        XCTAssertEqual(addresses.map(\.description), [site + "/32"])
+        product.turn(.off)
+        try await house.until { product.power.state == .off }
+        XCTAssertNil(port.owner)
+        XCTAssertFalse(network.marker)
+
+        // Now arm the split before there is a VPN. The pre-VPN interface
+        // changes while waiting. Do not reuse it or start either half early.
+        network.vpn = false
+        network.index = 7
+        product.turn(.except)
+        try await house.until { product.power.state == .paused(.vpn) }
+        XCTAssertEqual(port.starts, 1)
+        XCTAssertNil(port.owner)
+        XCTAssertFalse(network.connected)
+        XCTAssertFalse(network.marker)
+        network.index = 9
+        network.vpn = true
+        try await house.until { product.power.state == .on }
+        XCTAssertEqual(port.starts, 2)
+        XCTAssertEqual(port.plan, first)
+        XCTAssertEqual(network.sites, addresses)
+        let session = try XCTUnwrap(port.owner)
+        product.turn(.only)
+        XCTAssertEqual(product.position, .except)
+        XCTAssertEqual(port.owner, session)
+        XCTAssertEqual(network.sites, addresses)
+        product.turn(.off)
+        try await house.until { product.power.state == .off }
+        XCTAssertNil(port.owner)
+        XCTAssertFalse(network.marker)
+        XCTAssertTrue(network.vpn)
+    }
+
+    func testDefaultDirectCannotArmItselfBeforeAnExternalVPNConnects() async throws {
+        let house = try House(); defer { house.cleanup() }
+        let product = house.product, network = house.base.network
+        try await house.saved()
+        try product.lists.edit(.only) { $0 = [ApplicationFixture.rule] }
+        try await house.saved()
+        for connected in [false, true] {
+            network.vpn = connected
+            product.turn(.only)
+            XCTAssertTrue(product.notice?.text.contains("只支持") == true)
+            XCTAssertEqual(product.power.state, .off)
+            XCTAssertNil(product.current)
+            XCTAssertEqual(house.base.port.starts, 0)
+            XCTAssertFalse(network.connected)
+            XCTAssertFalse(network.marker)
+        }
+    }
+
     func testModeNamesKeepTheSameListsAndSavedValues() {
         XCTAssertEqual(SplitPosition.allCases.map(\.name), ["关闭", "默认 VPN", "默认直连"])
         XCTAssertEqual(SplitPosition.off.detail(for: .app), "不分流")
