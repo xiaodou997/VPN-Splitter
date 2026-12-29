@@ -2,6 +2,8 @@
 
 ## 当前交付与下一步
 
+2026-12-29 · [EX-INT-18-FIX-01 修复后台服务回复被拒时的闪退](evidence/ex-int-18-fix-01-xpc-reply.md)。用匿名 XPC 连接复现旧版崩溃，修正 App 的错误回调，保留签名校验。签名版覆盖升级和服务接替仍待现场验证。
+
 2026-12-28 · [RULE-ORDER-03 原生交互与分行计数](evidence/rule-order-03-interactions.md)。补齐试算提优、批量操作与撤销、方案管理、导入及菜单栏入口。按 [ADR-RULE-ORDER-03](adr/ADR-RULE-ORDER-03-interactions.md) 只统计能确定首行的新连接，未接管的流量没有计数。签名版真实出口、重连、撤销和异常恢复仍待验证。
 
 2026-12-28 · [RULE-ORDER-02 单表优先级](evidence/rule-order-02-one-table.md)。新建规则只选应用、域名或 IP、国家和地区其中一类，类型之间可以交错排序。全表首条匹配生效，已有组合规则保留原范围。实际网络验证待做。

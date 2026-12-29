@@ -317,7 +317,9 @@ public enum RouteServiceIdentity {
                 do { try await Task.sleep(for: .seconds([.stop, .audit].contains(request.action) ? 45 : 8)) } catch { return }
                 self?.finish(request.id, result: .failure(RouteServiceError.timedOut))
             }
-            let remote = connection.remoteObjectProxyWithErrorHandler { [weak self] error in
+            // XPC invokes this on its own queue. Without @Sendable the closure
+            // inherits MainActor and traps before it can report a rejected reply.
+            let remote = connection.remoteObjectProxyWithErrorHandler { @Sendable [weak self] error in
                 let failure: RouteServiceError = (error as NSError).code == NSXPCConnectionCodeSigningRequirementFailure
                     ? .identity : .unavailable
                 Task { @MainActor in self?.finish(request.id, result: .failure(failure)) }
