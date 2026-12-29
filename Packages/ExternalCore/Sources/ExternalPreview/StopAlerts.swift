@@ -38,8 +38,8 @@ final class StopAlerts: ObservableObject {
 
     var denied: Bool { status == .denied }
     var detail: String {
-        if wanted, denied { return "macOS 里关闭了它的通知。请在「系统设置 → 通知」里允许 VPN Splitter。" }
-        return "VPN 或分流自己停了时，用系统通知告诉你。" + (wanted && status == .notDetermined ? "第一次打开 VPN 后，macOS 会问一次是否允许。" : "")
+        if wanted, denied { return L("macOS 里关闭了它的通知。请在「系统设置 → 通知」里允许 VPN Splitter。") }
+        return L("VPN 或分流自己停了时，用系统通知告诉你。") + (wanted && status == .notDetermined ? L("第一次打开 VPN 后，macOS 会问一次是否允许。") : "")
     }
 
     func set(_ on: Bool) {

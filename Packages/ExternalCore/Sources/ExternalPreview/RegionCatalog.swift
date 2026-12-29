@@ -45,7 +45,7 @@ struct RegionCatalog: Sendable {
     /// Such as "2026 年 12 月".
     var date: String {
         let parts = table.month.split(separator: "-").compactMap { Int($0) }
-        return parts.count == 2 ? "\(parts[0]) 年 \(parts[1]) 月" : table.month
+        return parts.count == 2 ? L("\(parts[0]) 年 \(parts[1]) 月") : table.month
     }
 }
 
@@ -75,7 +75,7 @@ struct RegionPicker: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            SplitHeading(symbol: SplitKind.region.symbol, title: "选择国家或地区")
+            SplitHeading(symbol: SplitKind.region.symbol, title: L("选择国家或地区"))
             if let catalog {
                 HStack(spacing: 8) {
                     Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
@@ -90,7 +90,7 @@ struct RegionPicker: View {
                 VStack(alignment: .leading, spacing: 3) {
                     Text("看服务器的 IP 归属地，不看网站属于哪家公司，可能有误差。")
                     HStack(spacing: 5) {
-                        Text("数据：\(catalog.date)，")
+                        Text(L("数据：\(catalog.date)，"))
                         Link("IP Geolocation by DB-IP", destination: URL(string: "https://db-ip.com")!)
                     }
                 }.font(.system(size: 12)).foregroundStyle(SplitStyle.muted)
@@ -100,7 +100,7 @@ struct RegionPicker: View {
             }
             if let failure { SplitNotice(text: failure, warning: true) }
             HStack {
-                if !chosen.isEmpty { Text("已选 \(chosen.count) 个").foregroundStyle(.secondary) }
+                if !chosen.isEmpty { Text(L("已选 \(chosen.count) 个")).foregroundStyle(.secondary) }
                 Spacer()
                 Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
                 Button("选用") {
@@ -113,11 +113,11 @@ struct RegionPicker: View {
     @ViewBuilder private func list(_ catalog: RegionCatalog) -> some View {
         let key = query.trimmingCharacters(in: .whitespacesAndNewlines)
         let found = key.isEmpty ? [] : (catalog.common + catalog.others).filter { $0.matches(key) }
-        if !key.isEmpty, found.isEmpty { ContentUnavailableView("没有找到「\(key)」", systemImage: "magnifyingglass") } else {
+        if !key.isEmpty, found.isEmpty { ContentUnavailableView(L("没有找到「\(key)」"), systemImage: "magnifyingglass") } else {
             List {
                 if key.isEmpty {
-                    Section("常用") { ForEach(catalog.common) { row($0) } }
-                    Section("其他") { ForEach(catalog.others) { row($0) } }
+                    Section(L("常用")) { ForEach(catalog.common) { row($0) } }
+                    Section(L("其他")) { ForEach(catalog.others) { row($0) } }
                 } else { ForEach(found) { row($0) } }
             }.listStyle(.plain).scrollContentBackground(.hidden).clipShape(.rect(cornerRadius: 10))
         }
@@ -138,7 +138,7 @@ struct RegionPicker: View {
                     Image(systemName: checked ? "checkmark.square.fill" : "square").font(.title2).foregroundStyle(checked ? SplitStyle.tint : .secondary)
                 }
             }.contentShape(.rect).padding(.vertical, 3)
-        }.buttonStyle(.plain).disabled(there).accessibilityValue(there ? "已在清单里" : checked ? "已选" : "未选")
+        }.buttonStyle(.plain).disabled(there).accessibilityValue(there ? L("已在清单里") : checked ? L("已选") : L("未选"))
     }
 }
 #endif

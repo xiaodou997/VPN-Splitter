@@ -94,18 +94,18 @@ final class ManagedConnection: ObservableObject {
 
         var message: String {
             switch self {
-            case .install: "请把 VPN Splitter 放进「应用程序」文件夹，再从那里打开。"
-            case .otherVPN: "检测到其他 VPN 正在运行。请先在它的应用里断开，再重新连接。"
-            case .foreign: "系统里的 VPN 配置被改动过，或属于这台 Mac 的其他用户。请在「系统设置 → VPN」中移除 VPN Splitter 后重试。"
-            case .noFile: "这个连接还缺少密钥。请选择原来的 .conf 文件，只需要一次。"
-            case .file: "无法使用钥匙串中的配置。请解锁这台 Mac 后重试，或重新选择原来的 .conf 文件。"
-            case .lost: "找不到这个连接保存的配置。请在「管理连接」里移除它，再重新导入 .ovpn 文件。"
-            case .noAccount: "请先填写这个连接的账号和密码。"
-            case .applications: "当前应用组件不支持系统按应用连接，请检查应用规则。"
-            case .tooMany: "选中的应用包含的组件太多。请减少几个应用再连接。"
-            case .everyone: "这台 Mac 没有把选中的应用和其他应用分开，已断开 VPN，所有应用恢复直接连接。"
-            case .held: "VPN 已断开，但系统还没有确认放开选中的应用。如果它们不能上网，请在「系统设置 → VPN」中移除 VPN Splitter。"
-            case .differentFile: "这个文件和添加连接时的内容不同。如果配置已更新，请移除这个连接，再重新添加。"
+            case .install: L("请把 VPN Splitter 放进「应用程序」文件夹，再从那里打开。")
+            case .otherVPN: L("检测到其他 VPN 正在运行。请先在它的应用里断开，再重新连接。")
+            case .foreign: L("系统里的 VPN 配置被改动过，或属于这台 Mac 的其他用户。请在「系统设置 → VPN」中移除 VPN Splitter 后重试。")
+            case .noFile: L("这个连接还缺少密钥。请选择原来的 .conf 文件，只需要一次。")
+            case .file: L("无法使用钥匙串中的配置。请解锁这台 Mac 后重试，或重新选择原来的 .conf 文件。")
+            case .lost: L("找不到这个连接保存的配置。请在「管理连接」里移除它，再重新导入 .ovpn 文件。")
+            case .noAccount: L("请先填写这个连接的账号和密码。")
+            case .applications: L("当前应用组件不支持系统按应用连接，请检查应用规则。")
+            case .tooMany: L("选中的应用包含的组件太多。请减少几个应用再连接。")
+            case .everyone: L("这台 Mac 没有把选中的应用和其他应用分开，已断开 VPN，所有应用恢复直接连接。")
+            case .held: L("VPN 已断开，但系统还没有确认放开选中的应用。如果它们不能上网，请在「系统设置 → VPN」中移除 VPN Splitter。")
+            case .differentFile: L("这个文件和添加连接时的内容不同。如果配置已更新，请移除这个连接，再重新添加。")
             }
         }
     }
@@ -191,7 +191,7 @@ final class ManagedConnection: ObservableObject {
                       let rule = ManagedApplicationRule(identifier: part.identifier, requirement: identity.requirement) else {
                     let index = list.list.rules.firstIndex { $0.id == group.id } ?? 0
                     issues.append(.init(id: group.id, number: index + 1, name: group.title,
-                                        reason: .invalid("系统无法按应用识别这个版本的组件")))
+                                        reason: .invalid(L("系统无法按应用识别这个版本的组件"))))
                     break
                 }
                 rules.insert(rule)
@@ -409,8 +409,8 @@ final class ManagedConnection: ObservableObject {
                     fail(Self.message(reason), passing: Self.passes(reason))
                     if reason == .credentials || reason == .keyPassword { needs = .account }
                 }
-                else if connected { feedback = "VPN 已断开，网络恢复为直接连接。" }
-                else { fail("没有连接成功，网络设置没有改变。请重试。") }
+                else if connected { feedback = L("VPN 已断开，网络恢复为直接连接。") }
+                else { fail(L("没有连接成功，网络设置没有改变。请重试。")) }
                 if connected { onStop?(clean) }
             }
         }
@@ -454,43 +454,43 @@ final class ManagedConnection: ObservableObject {
     }
     static func message(_ reason: ManagedRunFailure) -> String {
         switch reason {
-        case .network: "当前网络不可用。请连接 Wi-Fi 或有线网络后重试。"
+        case .network: L("当前网络不可用。请连接 Wi-Fi 或有线网络后重试。")
         case .otherVPN: Failure.otherVPN.message
-        case .serverName: "找不到配置里的服务器。请检查网络，或向提供方确认服务器地址。"
-        case .ruleConflict: "有规则和当前网络的地址冲突。请修改规则，或换一个网络再试。"
-        case .siteName: "清单里的网站现在都用不了：查不到地址，或地址属于 VPN 服务器、本地网络，或不在配置允许的范围里。请检查网址和网络后重试。"
-        case .configuration: "这份配置无法使用。请向提供方索取新的配置文件，再重新添加。"
-        case .engine: "VPN 意外停止，已恢复直接连接。请重新连接。"
-        case .settings: "系统没有接受 VPN 设置。请重新连接；仍不行时重启这台 Mac。"
-        case .cleanup: "VPN 已停止，但系统没有确认设置已撤销。如果上网异常，请重启这台 Mac。"
-        case .routing: "系统没有按所选的方式分流，VPN 没有启动。请重新连接。"
-        case .unavailable: "连接没有建立。请重新连接。"
-        case .credentials: "服务器没有接受账号或密码。请核对后重新输入。"
-        case .oneTimeCode: "这个服务器要求一次性验证码或网页登录，目前还不支持。"
-        case .serverIdentity: "无法确认服务器的身份，已停止连接。请向提供方索取新的配置文件。"
-        case .clientIdentity: "服务器没有接受配置里的证书，它可能已过期。请向提供方索取新的配置文件。"
-        case .refused: "服务器结束了连接。请稍后重试，或联系提供方。"
-        case .keyPassword: "私钥密码不正确。请重新输入。"
-        case .noAddress: "服务器没有分配可用的 IPv4 地址。请联系提供方。"
-        case .encryption: "服务器只支持过时的加密方式，已停止连接。请联系提供方。"
-        case .silent: "服务器没有回应。请检查网络，或向提供方确认服务器地址。"
+        case .serverName: L("找不到配置里的服务器。请检查网络，或向提供方确认服务器地址。")
+        case .ruleConflict: L("有规则和当前网络的地址冲突。请修改规则，或换一个网络再试。")
+        case .siteName: L("清单里的网站现在都用不了：查不到地址，或地址属于 VPN 服务器、本地网络，或不在配置允许的范围里。请检查网址和网络后重试。")
+        case .configuration: L("这份配置无法使用。请向提供方索取新的配置文件，再重新添加。")
+        case .engine: L("VPN 意外停止，已恢复直接连接。请重新连接。")
+        case .settings: L("系统没有接受 VPN 设置。请重新连接；仍不行时重启这台 Mac。")
+        case .cleanup: L("VPN 已停止，但系统没有确认设置已撤销。如果上网异常，请重启这台 Mac。")
+        case .routing: L("系统没有按所选的方式分流，VPN 没有启动。请重新连接。")
+        case .unavailable: L("连接没有建立。请重新连接。")
+        case .credentials: L("服务器没有接受账号或密码。请核对后重新输入。")
+        case .oneTimeCode: L("这个服务器要求一次性验证码或网页登录，目前还不支持。")
+        case .serverIdentity: L("无法确认服务器的身份，已停止连接。请向提供方索取新的配置文件。")
+        case .clientIdentity: L("服务器没有接受配置里的证书，它可能已过期。请向提供方索取新的配置文件。")
+        case .refused: L("服务器结束了连接。请稍后重试，或联系提供方。")
+        case .keyPassword: L("私钥密码不正确。请重新输入。")
+        case .noAddress: L("服务器没有分配可用的 IPv4 地址。请联系提供方。")
+        case .encryption: L("服务器只支持过时的加密方式，已停止连接。请联系提供方。")
+        case .silent: L("服务器没有回应。请检查网络，或向提供方确认服务器地址。")
         }
     }
     static func message(_ error: any Error) -> String {
         switch error {
         case let failure as Failure: return failure.message
-        case is ManagedRun.Failure, is ExternalProfileError: return "清单刚刚有改动，没有连接。请再试一次。"
+        case is ManagedRun.Failure, is ExternalProfileError: return L("清单刚刚有改动，没有连接。请再试一次。")
         case let failure as RuleInputError: return failure.message
         case let failure as ManagedWireGuardInputError: return failure.consumerMessage
         case let issues as ApplicationIssues: return issues.message
         case let failure as ApplicationSplitFailure: return failure.message
         case ManagedTransferError.publicationUnconfirmed:
-            return "系统没有保存 VPN 配置。请再试一次，并在系统提示中选择「允许」。"
-        case ManagedTransferError.busy: return "已有另一个 VPN Splitter 在连接 VPN。请先退出它。"
-        case ManagedTransferError.invalidIdentity: return "此版本的签名不完整，不能连接 VPN。请重新安装。"
+            return L("系统没有保存 VPN 配置。请再试一次，并在系统提示中选择「允许」。")
+        case ManagedTransferError.busy: return L("已有另一个 VPN Splitter 在连接 VPN。请先退出它。")
+        case ManagedTransferError.invalidIdentity: return L("此版本的签名不完整，不能连接 VPN。请重新安装。")
         case ManagedTransferError.connectionClosed, ManagedTransferError.unavailable:
-            return "网络扩展没有回应。请稍后重试；仍不行时，在「\(ApplicationSplit.extensionSettingsPath)」中确认已允许。"
-        default: return "没有连接成功，网络设置没有改变。请重试。"
+            return L("网络扩展没有回应。请稍后重试；仍不行时，在「\(ApplicationSplit.extensionSettingsPath)」中确认已允许。")
+        default: return L("没有连接成功，网络设置没有改变。请重试。")
         }
     }
 }

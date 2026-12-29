@@ -16,7 +16,7 @@ public struct RuleApplication: Codable, Equatable, Hashable, Sendable {
 
 public enum RulePath: String, Codable, Sendable, CaseIterable {
     case direct, vpn
-    public var name: String { self == .direct ? "直连" : "走 VPN" }
+    public var name: String { self == .direct ? NSLocalizedString("直连", comment: "") : NSLocalizedString("走 VPN", comment: "") }
     public var action: PolicyAction { self == .direct ? .direct : .vpn }
 }
 

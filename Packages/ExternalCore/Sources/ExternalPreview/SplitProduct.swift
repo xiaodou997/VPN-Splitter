@@ -15,6 +15,7 @@ import ProviderConfiguration
 final class SplitProduct: ObservableObject {
     /// Something another screen asks the main window to open.
     enum Request: Equatable {
+        case plan, find, batch, undoRule, importRules, exportRules
         case add(SplitKind), question, simulate, overview, help, removal, connect(URL?), account(ProfileDraft), connections
     }
     struct Use: Equatable { var source: SplitSource, way: SplitWay }
@@ -158,9 +159,9 @@ final class SplitProduct: ObservableObject {
     /// Nil when a press on it means something else than an explanation.
     func obstacle(_ position: SplitPosition) -> String? {
         if source == .app, position == .only {
-            return "VPN 应用只支持「\(SplitWay.except.name)」。要用「\(SplitWay.only.name)」，请换成 OpenVPN 或 WireGuard。"
+            return L("VPN 应用只支持「\(SplitWay.except.name)」。要用「\(SplitWay.only.name)」，请换成 OpenVPN 或 WireGuard。")
         }
-        if position == .except, !takesEverything { return "这份配置文件只允许部分地址走 VPN，请选择「\(SplitWay.only.name)」。" }
+        if position == .except, !takesEverything { return L("这份配置文件只允许部分地址走 VPN，请选择「\(SplitWay.only.name)」。") }
         return nil
     }
     var switchable: Bool {
@@ -174,11 +175,11 @@ final class SplitProduct: ObservableObject {
         if let previous = current, previous.source != source && previous.source != .app {
             let destination = source
             let alert = NSAlert()
-            alert.messageText = "切换到「" + destination.name + "」？"
-            alert.informativeText = "会先断开 " + previous.source.name + "。"
-                + (source == .app ? "原 VPN 仍需在它的应用中连接。" : "同一时间只能使用一个 VPN 来源。")
-            alert.addButton(withTitle: "切换并开启")
-            alert.addButton(withTitle: "取消")
+            alert.messageText = L("切换到「\(destination.name)」？")
+            alert.informativeText = L("会先断开 ") + previous.source.name + L("。")
+                + (source == .app ? L("原 VPN 仍需在它的应用中连接。") : L("同一时间只能使用一个 VPN 来源。"))
+            alert.addButton(withTitle: L("切换并开启"))
+            alert.addButton(withTitle: L("取消"))
             guard alert.runModal() == .alertFirstButtonReturn, current == previous, source == destination else { return }
         }
         turn(onPosition)
@@ -196,13 +197,13 @@ final class SplitProduct: ObservableObject {
         }
         // A connection that everything uses needs no list.
         guard !effect.rules.isEmpty || source != .app && way == .except else {
-            hint = .init(text: lists.rules(way, source: source).isEmpty ? "先在下面添加\(way.entry) 的应用、网站、IP 或地区，再打开。" : "清单里的项目都关着。先打开至少一个。", warning: false)
+            hint = .init(text: lists.rules(way, source: source).isEmpty ? L("先在下面添加\(way.entry) 的应用、网站、IP 或地区，再打开。") : L("清单里的项目都关着。先打开至少一个。"), warning: false)
             return
         }
         // The other application still holds its tunnel, and ours would end it. While the switch
         // waits for that VPN, it is not there.
         if source != .app, ![.off, .closing, .paused(.vpn)].contains(power.state) {
-            hint = .init(text: "原来的 VPN 应用还连着。请先在它里面断开，再打开这里。现在的分流没有变。")
+            hint = .init(text: L("原来的 VPN 应用还连着。请先在它里面断开，再打开这里。现在的分流没有变。"))
             return
         }
         // What cannot work is said before anything else ends for it.
@@ -342,11 +343,11 @@ final class SplitProduct: ObservableObject {
     var ipv6Active: Bool { split.routes.ipv6.active && split.phase == .running }
     func ipv6Hint(for kind: SplitKind) -> String? {
         guard source == .app, ipv6Active else { return nil }
-        if kind == .application { return "只匹配已核实的应用组件。IPv6 仅处理新的 TCP 和 UDP 连接，路径不明时交给系统。" }
-        return "IPv6 仅试用新的 TCP 和 UDP 连接。路径无法确认时，交给系统处理。"
+        if kind == .application { return L("只匹配已核实的应用组件。IPv6 仅处理新的 TCP 和 UDP 连接，路径不明时交给系统。") }
+        return L("IPv6 仅试用新的 TCP 和 UDP 连接。路径无法确认时，交给系统处理。")
     }
     var addressPrompt: String {
-        source == .app && tryIPv6 ? "输入 IPv4、IPv6 地址或网段" : "输入 IP 或网段，例如 192.0.2.0/24"
+        source == .app && tryIPv6 ? L("输入 IPv4、IPv6 地址或网段") : L("输入 IP 或网段，例如 192.0.2.0/24")
     }
     var needsProxy: Bool {
         effect.ordered || effect.applications || effect.regions || tryIPv6 && effect.rules.contains(where: IPv6SessionRoutes.participates)
@@ -401,22 +402,22 @@ final class SplitProduct: ObservableObject {
         if rule.enabled, current == nil, let owner = rule.sourceApp,
            let audit = applicationAudit, audit.list == appCheckKey.list,
            let family = audit.families[owner.identifier], family.multiple {
-            return .init(text: "已核验 \(family.builds.count) 个版本")
+            return .init(text: L("已核验 \(family.builds.count) 个版本"))
         }
         if rule.enabled, let stop = rules.firstIndex(where: { $0.id == rule.id }),
            let earlier = rules[..<stop].firstIndex(where: { $0.enabled && $0.covers(rule) }) {
-            return .init(text: "已被第 \(earlier + 1) 条覆盖，可上移", tone: .attention)
+            return .init(text: L("已被第 \(earlier + 1) 条覆盖，可上移"), tone: .attention)
         }
         if rule.kind == .ipCIDR6, rule.enabled {
             if source != .app { return .init(text: RuleInputError.ipv6Mode.message, tone: .attention) }
-            if !tryIPv6 { return .init(text: "请在「设置 → 高级」打开 IPv6 分流试用", tone: .attention) }
+            if !tryIPv6 { return .init(text: L("请在「设置 → 高级」打开 IPv6 分流试用"), tone: .attention) }
         }
         if effect.ordered || (source != .app && tunnel.run?.effect.ordered == true && shownIsOn) {
-            if !rule.enabled { return .init(text: "已停用") }
-            if needsReconnection { return .init(text: "重新连接后生效", tone: .attention) }
+            if !rule.enabled { return .init(text: L("已停用")) }
+            if needsReconnection { return .init(text: L("重新连接后生效"), tone: .attention) }
             guard shownIsOn && runs else { return .init() }
             let ready = source == .app ? split.phase == .running && split.selection?.order == effect.rules : tunnel.programs.phase == .on
-            return ready ? .init() : .init(text: "尚未确认生效", tone: .attention)
+            return ready ? .init() : .init(text: L("尚未确认生效"), tone: .attention)
         }
         guard source == .app else {
             let run = shownIsOn && tunnel.running ? tunnel.run?.effect : nil
@@ -429,7 +430,7 @@ final class SplitProduct: ObservableObject {
         }
         var live = RuleRowStatus.Live(state: power.state)
         if !rule.enabled, power.state == .on, ipv6Active, rule.kind == .application {
-            return .init(text: "未选中应用，网站、IP 和地区规则仍适用")
+            return .init(text: L("未选中应用，网站、IP 和地区规则仍适用"))
         }
         if rule.kind.isProxied {
             let rows = split.components[rule.id] ?? []
@@ -444,20 +445,20 @@ final class SplitProduct: ObservableObject {
         }
         if rule.enabled, power.state == .on, split.routes.ipv6.active, IPv6SessionRoutes.participates(rule) {
             let v6 = split.routes.ipv6
-            if !ipv6Active || !v6.ready { return .init(text: "IPv6 规则等待扩展确认") }
+            if !ipv6Active || !v6.ready { return .init(text: L("IPv6 规则等待扩展确认")) }
             if rule.kind == .application {
                 live.ipv6Matches = (split.components[rule.id] ?? []).reduce(0) { $0 + split.hits6($1) }
                 return .external(rule, live)
             }
-            if rule.kind == .ipCIDR6 { return .init(text: "IPv6 规则已下发，实际出口待验证") }
-            if rule.kind == .region { return .init(text: "IPv4 和 IPv6 地区规则已下发，实际出口待验证") }
+            if rule.kind == .ipCIDR6 { return .init(text: L("IPv6 规则已下发，实际出口待验证")) }
+            if rule.kind == .region { return .init(text: L("IPv4 和 IPv6 地区规则已下发，实际出口待验证")) }
             if rule.kind == .domainSuffix {
-                if live.blocked { return .init(text: "最近一次查询未能确认直连地址", tone: .attention) }
-                return .init(text: "按查询更新 IPv4 和 IPv6 地址，实际出口待验证")
+                if live.blocked { return .init(text: L("最近一次查询未能确认直连地址"), tone: .attention) }
+                return .init(text: L("按查询更新 IPv4 和 IPv6 地址，实际出口待验证"))
             }
             let four = live.addresses ?? 0, six = v6.count(rule.target)
-            if four + six == 0 { return .init(text: "没有可用地址", tone: .attention) }
-            return .init(text: "已下发 IPv4 地址 \(four) 个，IPv6 地址 \(six) 个")
+            if four + six == 0 { return .init(text: L("没有可用地址"), tone: .attention) }
+            return .init(text: L("已下发 IPv4 地址 \(four) 个，IPv6 地址 \(six) 个"))
         }
         return .external(rule, live)
     }
@@ -513,19 +514,19 @@ final class SplitProduct: ObservableObject {
             }
             if let failure = connections.failure { return .init(text: failure, action: .connections, closes: false) }
             if needsReconnection {
-                return .init(text: "清单有改动，重新连接后生效。", warning: false, action: .reconnect, closes: false)
+                return .init(text: L("清单有改动，重新连接后生效。"), warning: false, action: .reconnect, closes: false)
             }
             if shownIsOn, tunnel.running, let problem = tunnel.programs.problem {
                 return .init(text: problem, action: tunnel.programs.phase == .failed ? .reconnect : nil, closes: false)
             }
         }
         if source == .app, ipv6Active, split.ipv6Unavailable {
-            return .init(text: "本次有 IPv6 目标未能确认直连路径，仍按系统原来的方式连接。", closes: false)
+            return .init(text: L("本次有 IPv6 目标未能确认直连路径，仍按系统原来的方式连接。"), closes: false)
         }
         if source == .app, sites.phase == .running, sites.choice.omitted > 0 {
-            return .init(text: "网站的地址太多，有 \(sites.choice.omitted) 个没有加入，访问到它们时仍走 VPN。", closes: false)
+            return .init(text: L("网站的地址太多，有 \(sites.choice.omitted) 个没有加入，访问到它们时仍走 VPN。"), closes: false)
         }
-        return works ? nil : .init(text: "这是开发预览，没有系统权限。可以看界面、改清单，不能打开。", warning: false, closes: false)
+        return works ? nil : .init(text: L("这是开发预览，没有系统权限。可以看界面、改清单，不能打开。"), warning: false, closes: false)
     }
     func dismissNotice() {
         hint = nil

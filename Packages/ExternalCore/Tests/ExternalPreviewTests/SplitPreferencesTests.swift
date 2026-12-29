@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #if os(macOS)
 import AppCore
+import AppKit
 import Combine
 import ExternalCore
 import Foundation
@@ -9,6 +10,25 @@ import XCTest
 @testable import ExternalPreview
 
 final class SplitPreferencesTests: XCTestCase {
+    @MainActor func testVersionCopyUsesOnlyRunningProductMetadata() throws {
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        let version = ProductVersion(info: ["CFBundleShortVersionString": "1.2.3", "CFBundleVersion": "20261229.0423",
+                                           "CFBundleName": "Private name", "extra": "example.org"])
+        XCTAssertTrue(version.copy(to: board))
+        XCTAssertEqual(board.string(forType: .string), "VPN Splitter v1.2.3 (20261229.0423)")
+        XCTAssertEqual(ProductVersion(info: ["CFBundleVersion": "42"]).display, "42")
+        XCTAssertNil(ProductVersion(info: ["CFBundleVersion": "bad\nvalue"]).build)
+    }
+
+    @MainActor func testCompactWindowKeepsStoredAppNamesStable() {
+        XCTAssertLessThan(SplitHero.height, 200)
+        let cli = RuleApplication(name: "Claude Code（命令行）", identifier: "com.anthropic.claude-code")
+        XCTAssertFalse(cli.label.isEmpty)
+        XCTAssertEqual(cli.rule(UUID()).target, "Claude Code（命令行）")
+        XCTAssertEqual(RuleApplication(name: "规则", identifier: "org.example.user").label, "规则")
+    }
+
     private func app(_ id: String) -> ExternalInstalledApplication {
         .init(displayName: "同名应用", signingIdentifier: "org.example." + id,
               bundleIdentifier: "org.example.bundle." + id, location: URL(fileURLWithPath: "/synthetic/" + id))

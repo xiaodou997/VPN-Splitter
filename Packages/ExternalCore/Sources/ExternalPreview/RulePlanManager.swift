@@ -22,16 +22,16 @@ struct RulePlanManager: View {
     }
     private var options: [SplitLists.Plan] {
         guard let doc = product.lists.lists else { return [] }
-        return [SplitLists.Plan("日常分流", way: .except, list: doc.except),
-                SplitLists.Plan("仅指定项目走 VPN", way: .only, list: doc.only)] + product.planChoices
+        return [SplitLists.Plan(L("日常分流"), way: .except, list: doc.except),
+                SplitLists.Plan(L("仅指定项目走 VPN"), way: .only, list: doc.only)] + product.planChoices
     }
     private var active: UUID? { product.lists.currentList(product.way, source: product.source)?.id }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            SplitHeading(symbol: "square.stack.3d.up", title: changingFallback ? "未匹配的连接" : "管理规则方案")
+            SplitHeading(symbol: "square.stack.3d.up", title: changingFallback ? L("未匹配的连接") : L("管理规则方案"))
             if changingFallback {
-                Text("「\(product.planName)」当前未匹配时" + product.fallbackLabel + "。保留已有方案，复制规则并调整副本的默认走法。")
+                Text(L("「\(product.planName)」当前未匹配时") + product.fallbackLabel + L("。保留已有方案，复制规则并调整副本的默认走法。"))
                     .fixedSize(horizontal: false, vertical: true)
             } else {
                 Text("同名方案在不同 VPN 来源间共享修改。想单独调整时，先复制一份。").foregroundStyle(SplitStyle.muted)
@@ -52,7 +52,7 @@ struct RulePlanManager: View {
                     Button("停止当前会话") { switching = nil; confirmStop = true }
                 }
             } else if !product.canSelectPlan {
-                Text(product.summary.recovers ? "请先返回首页检查并清理。" : "正在等待保存或连接结束…").foregroundStyle(SplitStyle.muted)
+                Text(product.summary.recovers ? L("请先返回首页检查并清理。") : L("正在等待保存或连接结束…")).foregroundStyle(SplitStyle.muted)
             }
             if let error { SplitNotice(text: error, warning: true) }
             HStack {
@@ -60,7 +60,7 @@ struct RulePlanManager: View {
                     Button("新建方案", systemImage: "plus") { edit = Edit(copy: false) }.disabled(!product.canSelectPlan)
                 }
                 Spacer()
-                Button(changingFallback ? "取消" : "完成") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button(changingFallback ? L("取消") : L("完成")) { dismiss() }.keyboardShortcut(.cancelAction)
                 if changingFallback {
                     Button("复制并调整…") { edit = Edit() }.buttonStyle(SplitPrimaryStyle()).disabled(!product.canSelectPlan)
                 }
@@ -78,14 +78,14 @@ struct RulePlanManager: View {
         }
         .alert("停止当前会话？", isPresented: $confirmStop) {
             Button("取消", role: .cancel) { switching = nil }
-            Button(switching == nil ? "停止" : "停止并切换") {
+            Button(switching == nil ? L("停止") : L("停止并切换")) {
                 pending = switching; switching = nil
                 product.turnOff()
                 if product.canSelectPlan, let item = pending { pending = nil; choose(item) }
             }
         } message: {
-            Text((product.current?.source == .app ? "只关闭分流，原 VPN 由其客户端管理。" : "将断开当前配置文件连接。") +
-                 (switching.map { "选用「" + $0.name + "」后需手动开启。" } ?? ""))
+            Text((product.current?.source == .app ? L("只关闭分流，原 VPN 由其客户端管理。") : L("将断开当前配置文件连接。")) +
+                 (switching.map { L("选用「") + $0.name + L("」后需手动开启。") } ?? ""))
         }
         .alert("删除这份方案？", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
                presenting: deleting) { item in
@@ -93,7 +93,7 @@ struct RulePlanManager: View {
             Button("删除", role: .destructive) {
                 do { try product.deletePlan(item.id); error = nil } catch { self.error = RuleListEditor.message(error) }
             }
-        } message: { item in Text("同时移除「\(item.name)」中的 \(item.list.rules.count) 条规则。") }
+        } message: { item in Text(L("同时移除「\(item.name)」中的 \(item.list.rules.count) 条规则。")) }
     }
 
     private func row(_ item: SplitLists.Plan) -> some View {
@@ -107,17 +107,17 @@ struct RulePlanManager: View {
             SplitIcon(symbol: current ? "checkmark.circle" : "square.stack.3d.up", size: 34)
             VStack(alignment: .leading, spacing: 3) {
                 Text(item.name).fontWeight(.semibold).lineLimit(1).truncationMode(.middle)
-                Text("\(item.list.rules.count) 条 · \(item.way.name)" + (custom ? "" : " · 内置"))
+                Text(L("\(item.list.rules.count) 条 · \(item.way.name)") + (custom ? "" : L(" · 内置")))
                     .foregroundStyle(SplitStyle.muted)
                 if !users.isEmpty {
-                    Text("关联 " + users.map(\.name).joined(separator: "、")).font(.caption).foregroundStyle(SplitStyle.muted)
+                    Text(L("关联 ") + users.map(\.name).joined(separator: L("、"))).font(.caption).foregroundStyle(SplitStyle.muted)
                 }
             }
             Spacer()
             if current { Text("当前方案").foregroundStyle(SplitStyle.mint) }
             else if let reason { Text("不适用").foregroundStyle(SplitStyle.muted).help(reason) }
             else {
-                Button(product.current == nil ? "选用" : "停止并切换…") { choose(item) }.buttonStyle(SplitQuietStyle())
+                Button(product.current == nil ? L("选用") : L("停止并切换…")) { choose(item) }.buttonStyle(SplitQuietStyle())
                     .disabled((!product.canSelectPlan && product.current == nil) || product.lists.busy || pending != nil)
             }
             Menu {
@@ -125,12 +125,12 @@ struct RulePlanManager: View {
                 if custom {
                     Button("重命名…") { edit = Edit(plan: item, rename: true) }
                     Divider()
-                    Button(users.isEmpty ? "删除方案…" : "仍有关联，无法删除", role: .destructive) { deleting = item }
+                    Button(users.isEmpty ? L("删除方案…") : L("仍有关联，无法删除"), role: .destructive) { deleting = item }
                         .disabled(!users.isEmpty)
                 }
             } label: { Image(systemName: "ellipsis").frame(width: 24, height: 26) }
                 .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().disabled(!product.canSelectPlan)
-                .accessibilityLabel("管理 " + item.name)
+                .accessibilityLabel(L("管理 ") + item.name)
         }.frame(height: 73)
     }
 
@@ -153,21 +153,21 @@ struct RuleOverview: View {
     var body: some View {
         let counts = product.countsByRule
         VStack(alignment: .leading, spacing: 13) {
-            SplitHeading(symbol: "network", title: "连接与规则")
+            SplitHeading(symbol: "network", title: L("连接与规则"))
             SplitPanel {
                 SplitFact(title: product.source.name, value: product.headline.title)
                 Divider()
-                SplitFact(title: "规则方案", value: product.planName)
+                SplitFact(title: L("规则方案"), value: product.planName)
                 Divider()
-                SplitFact(title: "未匹配的连接", value: product.fallbackLabel)
+                SplitFact(title: L("未匹配的连接"), value: product.fallbackLabel)
                 ForEach(RulePath.allCases, id: \.self) { path in
                     let rows = product.effect.rules.filter { $0.path(product.way) == path }
                     let total = rows.reduce(0) { $0 + (counts[$1.id] ?? 0) }
                     Divider()
-                    SplitFact(title: path.name, value: "\(rows.count) 条启用" + (counts.isEmpty ? "" : " · 匹配 \(total) 次"))
+                    SplitFact(title: path.name, value: L("\(rows.count) 条启用") + (counts.isEmpty ? "" : L(" · 匹配 \(total) 次")))
                 }
             }
-            Text(product.needsReconnection ? "当前方案已更改，重连后生效。" : product.ruleGuide)
+            Text(product.needsReconnection ? L("当前方案已更改，重连后生效。") : product.ruleGuide)
                 .foregroundStyle(SplitStyle.muted).fixedSize(horizontal: false, vertical: true)
             Text("计数仅来自本次有序代理，按每条新连接的第一个目标计算。出口需要另行验证。")
                 .font(.callout).foregroundStyle(SplitStyle.muted).fixedSize(horizontal: false, vertical: true)

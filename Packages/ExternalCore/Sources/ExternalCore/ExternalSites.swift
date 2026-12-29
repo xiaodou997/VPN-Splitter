@@ -18,18 +18,18 @@ public struct ExternalSites: Equatable, Sendable {
 
         public var message: String {
             switch self {
-            case .none: "没有已打开的网站或 IP 规则。"
-            case .tooWide(let target): "网段 \(target) 太大。每条最多一个 /24 网段（256 个地址），请拆成更小的网段。"
-            case .tooMany: "已打开的网站和 IP 太多。最多同时使用 32 个网站，网站和 IP 合计 64 个。请先关掉一些。"
-            case .tooManyWildcards: "以 *. 开头的项目最多同时打开 \(Wildcard.maximum) 个。请先关掉一些。"
-            case .unanswered(let name): "没有查到「\(name)」的 IPv4 地址。请检查域名和网络，或先停用这条规则。"
-            case .virtualAddress(let name): "原 VPN 为「\(name)」返回了虚拟地址，无法按网站直连。请改填 IP，或在原 VPN 中关闭虚拟 DNS（fake-ip）。"
-            case .privateAddress(let name): "「\(name)」解析到内网地址，不能直连。请先停用这条规则。"
+            case .none: NSLocalizedString("没有已打开的网站或 IP 规则。", comment: "")
+            case .tooWide(let target): String(format: NSLocalizedString("网段 %@ 太大。每条最多一个 /24 网段（256 个地址），请拆成更小的网段。", comment: ""), String(describing: target))
+            case .tooMany: NSLocalizedString("已打开的网站和 IP 太多。最多同时使用 32 个网站，网站和 IP 合计 64 个。请先关掉一些。", comment: "")
+            case .tooManyWildcards: String(format: NSLocalizedString("以 *. 开头的项目最多同时打开 %@ 个。请先关掉一些。", comment: ""), String(describing: Wildcard.maximum))
+            case .unanswered(let name): String(format: NSLocalizedString("没有查到「%@」的 IPv4 地址。请检查域名和网络，或先停用这条规则。", comment: ""), String(describing: name))
+            case .virtualAddress(let name): String(format: NSLocalizedString("原 VPN 为「%@」返回了虚拟地址，无法按网站直连。请改填 IP，或在原 VPN 中关闭虚拟 DNS（fake-ip）。", comment: ""), String(describing: name))
+            case .privateAddress(let name): String(format: NSLocalizedString("「%@」解析到内网地址，不能直连。请先停用这条规则。", comment: ""), String(describing: name))
             case .refused(let target, let reason):
                 switch reason {
-                case .protectedRange: "「\(target)」包含本机、局域网或系统正在使用的 DNS 地址，不能添加直连。请先停用这条规则。"
-                case .existingRouteConflict, .scopedRouteConflict: "「\(target)」与系统里已有的路由冲突，没有改动它。请先停用这条规则。"
-                default: "「\(target)」暂时不能直连。\(reason.message)"
+                case .protectedRange: String(format: NSLocalizedString("「%@」包含本机、局域网或系统正在使用的 DNS 地址，不能添加直连。请先停用这条规则。", comment: ""), String(describing: target))
+                case .existingRouteConflict, .scopedRouteConflict: String(format: NSLocalizedString("「%@」与系统里已有的路由冲突，没有改动它。请先停用这条规则。", comment: ""), String(describing: target))
+                default: String(format: NSLocalizedString("「%@」暂时不能直连。%@", comment: ""), String(describing: target), String(describing: reason.message))
                 }
             }
         }

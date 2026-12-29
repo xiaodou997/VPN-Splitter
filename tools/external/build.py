@@ -9,6 +9,7 @@ import argparse
 import fcntl
 import os
 from pathlib import Path
+from datetime import datetime, timezone
 import platform
 import plistlib
 import shutil
@@ -82,10 +83,16 @@ def main() -> int:
             'CFBundleIconFile': install_brand(app, development=True),
             'CFBundleIdentifier': 'io.github.xiaodou997.VPNSplitter.ExternalPreview',
             'CFBundleName': 'VPN Splitter 预览', 'CFBundleExecutable': 'VPNExternalPreview',
-            'CFBundlePackageType': 'APPL', 'CFBundleVersion': '4', 'CFBundleShortVersionString': '3.0',
+            'CFBundlePackageType': 'APPL', 'CFBundleVersion': datetime.now(timezone.utc).strftime('%Y%m%d.%H%M'),
+            'CFBundleShortVersionString': '1.0.0-preview',
+            'CFBundleDevelopmentRegion': 'zh-Hans', 'CFBundleLocalizations': ['zh-Hans', 'en'],
             'LSMinimumSystemVersion': '26.0', 'NSPrincipalClass': 'NSApplication',
             'NSHighResolutionCapable': True
         }))
+        for language in ('zh-Hans.lproj', 'en.lproj'):
+            shutil.copytree(ROOT / 'apps/macos/Localization' / language, app / 'Contents/Resources' / language)
+        preview_name = app / 'Contents/Resources/en.lproj/InfoPlist.strings'
+        preview_name.write_text('"CFBundleName" = "VPN Splitter Preview";\n"CFBundleDisplayName" = "VPN Splitter Preview";\n')
         shutil.copyfile(regions.checked(), app / 'Contents/Resources' / regions.TABLE)
         # Local development identity only; this app has NO privileged entitlement or extension.
         # Replace only this run's new bundle copy, as for the foreground executor.

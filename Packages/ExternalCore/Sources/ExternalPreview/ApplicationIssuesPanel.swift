@@ -17,8 +17,8 @@ struct ApplicationIssuesPanel: View {
     private var idle: Bool { product.canSelectPlan && !working }
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            SplitHeading(symbol: "exclamationmark.triangle", title: "\(audit.issues.count) 条应用规则需要处理")
-            Text("「\(product.planName)」· 序号与首页一致。停用后，该应用的连接会继续匹配后面的规则。")
+            SplitHeading(symbol: "exclamationmark.triangle", title: L("\(audit.issues.count) 条应用规则需要处理"))
+            Text(L("「\(product.planName)」· 序号与首页一致。停用后，该应用的连接会继续匹配后面的规则。"))
                 .font(.callout).foregroundStyle(SplitStyle.muted)
             ScrollView {
                 VStack(spacing: 10) {
@@ -39,11 +39,11 @@ struct ApplicationIssuesPanel: View {
             }
         }.padding(22).frame(width: 565).background(SplitStyle.paper)
             .disabled(working).interactiveDismissDisabled(working)
-            .alert("停用 \(ids.count) 条规则并开启「\(product.source.name)」？", isPresented: $confirmStart) {
+            .alert(L("停用 \(ids.count) 条规则并开启「\(product.source.name)」？"), isPresented: $confirmStart) {
                 Button("取消", role: .cancel) {}
                 Button("停用并开启") { perform { try await product.disableIssues(ids, in: audit, start: true) } }
             } message: {
-                Text("将保留其余 \(remaining) 条启用的规则。被停用的应用可能改走其他路径，未匹配时\(product.fallbackLabel)。共用此方案的来源也会受影响。")
+                Text(L("将保留其余 \(remaining) 条启用的规则。被停用的应用可能改走其他路径，未匹配时\(product.fallbackLabel)。共用此方案的来源也会受影响。"))
             }
     }
 
@@ -58,7 +58,7 @@ struct ApplicationIssuesPanel: View {
             }
             Text(issue.detail).fixedSize(horizontal: false, vertical: true)
             if let family, family.multiple {
-                DisclosureGroup("查看 \(family.builds.count) 个版本") {
+                DisclosureGroup(L("查看 \(family.builds.count) 个版本")) {
                     ForEach(family.versions, id: \.self) { Text($0).font(.callout) }
                 }
                 if issue.reason == .confirm {
@@ -71,7 +71,7 @@ struct ApplicationIssuesPanel: View {
                 Button("停用此规则") { perform { try await product.disableIssues([issue.id], in: audit, start: false) } }
                     .disabled(!idle)
                 if issue.reason == .handler || issue.reason == .confirm {
-                    Button(issue.reason == .handler ? "替换为 Claude Code" : "一起处理所有版本") {
+                    Button(issue.reason == .handler ? L("替换为 Claude Code") : L("一起处理所有版本")) {
                         perform { try await product.repair(issue, in: audit) }
                     }.disabled(!idle).buttonStyle(SplitPrimaryStyle())
                 }

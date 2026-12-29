@@ -90,6 +90,8 @@ def generate(root: Path, run: Path, generator=None, *, applications=False, signe
         for info in (app_info, ext_info):
             info["VPNApplicationSplit"] = "Product1" if signed else "Unsigned"
             info["NSSystemExtensionUsageDescription"] = "识别所选应用的新连接，让它们通过本机网络直连。"
+        objects[gen.ident("project")].update(developmentRegion="zh-Hans", knownRegions=["zh-Hans", "en", "Base"])
+        app_info.update(CFBundleDevelopmentRegion="zh-Hans", CFBundleLocalizations=["zh-Hans", "en"])
         app_info["CFBundleDisplayName"] = "VPN Splitter"
         app_info["CFBundleName"] = "VPN Splitter"
         app_info["CFBundleShortVersionString"] = "1.0.0"
@@ -152,6 +154,13 @@ def generate(root: Path, run: Path, generator=None, *, applications=False, signe
                     path=str(root / "assets/branding/mascot-owl.webp"), sourceTree="<absolute>")
         objects[gen.ident("root")]["children"].append(brand)
         objects[gen.ident("app.resources")]["files"].append(add("owl.build", isa="PBXBuildFile", fileRef=brand))
+        for language in app_info["CFBundleLocalizations"]:
+            folder_name = language + ".lproj"
+            directory = root / "apps/macos/Localization" / folder_name
+            ref = add(folder_name, isa="PBXFileReference", lastKnownFileType="folder",
+                      path=str(directory), sourceTree="<absolute>")
+            objects[gen.ident("root")]["children"].append(ref)
+            objects[gen.ident("app.resources")]["files"].append(add(folder_name + ".build", isa="PBXBuildFile", fileRef=ref))
         texts = licenses.write(root, folder, wireguard=wireguard, openvpn=openvpn)
         notices = add("licenses", isa="PBXFileReference", lastKnownFileType="folder", path=str(texts), sourceTree="<absolute>")
         objects[gen.ident("root")]["children"].append(notices)

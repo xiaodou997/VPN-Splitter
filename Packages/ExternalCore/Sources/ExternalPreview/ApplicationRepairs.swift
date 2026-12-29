@@ -33,7 +33,7 @@ extension SplitProduct {
         } catch {
             guard !Task.isCancelled, appCheckKey == key else { return }
             applicationAudit = nil
-            auditFailure = "未能完成应用检查，请重新检查。"
+            auditFailure = L("未能完成应用检查，请重新检查。")
         }
     }
 

@@ -11,23 +11,23 @@ public enum RuleInputError: Error, Equatable, Sendable {
 
     public var message: String {
         switch self {
-        case .editSingle: "编辑时请只填一项。要一次添加多项，请用「添加规则」。"
-        case .orderedRange: "这份配置只能访问部分网段。请使用默认直连方案，保留单一走法的规则。"
-        case .invalid(let text): "没有看懂「\(text)」。请填一个网站、IPv4 地址或网段，例如 example.com 或 192.0.2.0/24。"
-        case .wildcard(let text): "「\(text)」里的 * 只能放在最前面，后面跟一个点，例如 *.example.com。"
-        case .broad(let text): "「\(text)」包含的网站太多，不能这样填。请至少写到网站的主域名，例如 *.example.com。"
-        case .region(let name): "这个版本没有「\(name)」的地区数据，不能按它分流。请安装最新的完整版本。"
-        case .ipv6Limit: "最多同时打开 64 条手填的 IPv6 地址或网段。"
-        case .ipv6Range: "请填写公网 IPv6 地址，或 /64 到 /128 的公网 IPv6 网段。"
-        case .ipv6Mode: "手填的 IPv6 地址目前只用于「VPN 应用」的默认 VPN。请先关掉这类条目。"
-        case .ipv6Disabled: "清单中有 IPv6 地址。请在「设置 → 高级」打开 IPv6 分流试用，或先关掉这些条目。"
-        case .regionRange: "这份配置文件只允许一部分地址走 VPN，所以不能选地区。请改为添加网站或 IP。"
-        case .tooMany: "每份清单最多 \(SplitList.maximumRules) 项。"
-        case .empty: "没有找到可以添加的内容。"
-        case .format: "无法识别这个文件。请使用导出的 JSON，或每行一个网站或 IP 的 TXT。"
-        case .file: "请选择不超过 256 KB 的本机文件。"
-        case .duplicate: "它已经在清单里了。"
-        case .normalized(let network): "这个写法会包含更多地址。要添加整个网段，请填 \(network)。"
+        case .editSingle: NSLocalizedString("编辑时请只填一项。要一次添加多项，请用「添加规则」。", comment: "")
+        case .orderedRange: NSLocalizedString("这份配置只能访问部分网段。请使用默认直连方案，保留单一走法的规则。", comment: "")
+        case .invalid(let text): String(format: NSLocalizedString("没有看懂「%@」。请填一个网站、IPv4 地址或网段，例如 example.com 或 192.0.2.0/24。", comment: ""), String(describing: text))
+        case .wildcard(let text): String(format: NSLocalizedString("「%@」里的 * 只能放在最前面，后面跟一个点，例如 *.example.com。", comment: ""), String(describing: text))
+        case .broad(let text): String(format: NSLocalizedString("「%@」包含的网站太多，不能这样填。请至少写到网站的主域名，例如 *.example.com。", comment: ""), String(describing: text))
+        case .region(let name): String(format: NSLocalizedString("这个版本没有「%@」的地区数据，不能按它分流。请安装最新的完整版本。", comment: ""), String(describing: name))
+        case .ipv6Limit: NSLocalizedString("最多同时打开 64 条手填的 IPv6 地址或网段。", comment: "")
+        case .ipv6Range: NSLocalizedString("请填写公网 IPv6 地址，或 /64 到 /128 的公网 IPv6 网段。", comment: "")
+        case .ipv6Mode: NSLocalizedString("手填的 IPv6 地址目前只用于「VPN 应用」的默认 VPN。请先关掉这类条目。", comment: "")
+        case .ipv6Disabled: NSLocalizedString("清单中有 IPv6 地址。请在「设置 → 高级」打开 IPv6 分流试用，或先关掉这些条目。", comment: "")
+        case .regionRange: NSLocalizedString("这份配置文件只允许一部分地址走 VPN，所以不能选地区。请改为添加网站或 IP。", comment: "")
+        case .tooMany: String(format: NSLocalizedString("每份清单最多 %@ 项。", comment: ""), String(describing: SplitList.maximumRules))
+        case .empty: NSLocalizedString("没有找到可以添加的内容。", comment: "")
+        case .format: NSLocalizedString("无法识别这个文件。请使用导出的 JSON，或每行一个网站或 IP 的 TXT。", comment: "")
+        case .file: NSLocalizedString("请选择不超过 256 KB 的本机文件。", comment: "")
+        case .duplicate: NSLocalizedString("它已经在清单里了。", comment: "")
+        case .normalized(let network): String(format: NSLocalizedString("这个写法会包含更多地址。要添加整个网段，请填 %@。", comment: ""), String(describing: network))
         }
     }
 }

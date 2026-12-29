@@ -16,7 +16,7 @@ struct ApplicationReviewPanel: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            SplitHeading(symbol: "square.stack.3d.up", title: "选择组件")
+            SplitHeading(symbol: "square.stack.3d.up", title: L("选择组件"))
             if let binding = Binding($review) {
                 editor(binding)
             } else {
@@ -32,7 +32,7 @@ struct ApplicationReviewPanel: View {
             if let error { SplitNotice(text: error, warning: true) }
             HStack {
                 if let review {
-                    Text("不走 VPN \(review.directCount) · 跟随原 VPN \(review.groups.count - review.directCount) · 共 \(review.total) 个组件")
+                    Text(L("不走 VPN \(review.directCount) · 跟随原 VPN \(review.groups.count - review.directCount) · 共 \(review.total) 个组件"))
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
@@ -60,8 +60,8 @@ struct ApplicationReviewPanel: View {
 
     @ViewBuilder private func editor(_ draft: Binding<ApplicationReview>) -> some View {
         HStack(alignment: .top) {
-            Text(draft.wrappedValue.selection.order.isEmpty ? "勾选的组件按应用规则处理。其他组件仍可命中目标规则。" :
-                "勾选的组件参与顺序匹配。走法由规则决定，请不要在这里指定跟随原 VPN。")
+            Text(draft.wrappedValue.selection.order.isEmpty ? L("勾选的组件按应用规则处理。其他组件仍可命中目标规则。") :
+                L("勾选的组件参与顺序匹配。走法由规则决定，请不要在这里指定跟随原 VPN。"))
                 .foregroundStyle(SplitStyle.muted).fixedSize(horizontal: false, vertical: true)
             Spacer()
             if draft.wrappedValue.groups.count > 1 {
@@ -81,8 +81,8 @@ struct ApplicationReviewPanel: View {
             Text("至少要有一个应用不走 VPN。").foregroundStyle(SplitStyle.amber)
         } else {
             Text(search.isEmpty
-             ? "每个应用至少选一项。选择只保存在这台 Mac，每次开启都会重新核对签名。"
-             : "筛选只改变显示。「仅选匹配项」会替换该应用的选择，其他应用已选的组件仍然保留。")
+             ? L("每个应用至少选一项。选择只保存在这台 Mac，每次开启都会重新核对签名。")
+             : L("筛选只改变显示。「仅选匹配项」会替换该应用的选择，其他应用已选的组件仍然保留。"))
                 .font(.caption).foregroundStyle(.secondary)
         }
     }
@@ -96,7 +96,7 @@ struct ApplicationReviewPanel: View {
             saved()
             dismiss()
         } catch {
-            self.error = (error as? ApplicationSplitFailure)?.message ?? "未能保存本机组件选择。"
+            self.error = (error as? ApplicationSplitFailure)?.message ?? L("未能保存本机组件选择。")
         }
     }
 }
@@ -115,12 +115,12 @@ private struct ApplicationComponentGroup: View {
                 Picker("处理方式", selection: $group.delivery) {
                     Text("不走 VPN").tag(ApplicationFlowPlan.Delivery.direct)
                     Text("跟随原 VPN").tag(ApplicationFlowPlan.Delivery.system)
-                }.labelsHidden().pickerStyle(.segmented).fixedSize().accessibilityLabel(group.title + "的处理方式")
+                }.labelsHidden().pickerStyle(.segmented).fixedSize().accessibilityLabel(group.title + L("的处理方式"))
             }
-            Text(group.owner + (group.team.map { "  ·  " + $0 } ?? "  ·  仅核验主程序"))
+            Text(group.owner + (group.team.map { "  ·  " + $0 } ?? L("  ·  仅核验主程序")))
                 .font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
             if group.versions.count > 1 {
-                DisclosureGroup("已核验 \(group.versions.count) 个版本") {
+                DisclosureGroup(L("已核验 \(group.versions.count) 个版本")) {
                     ForEach(group.versions, id: \.self) { Text($0).font(.callout) }
                 }
             }
@@ -130,12 +130,12 @@ private struct ApplicationComponentGroup: View {
                     Button("建议") { group.chosen = Set(group.candidates.filter(\.suggested)) }
                     Button("全部") { group.chosen = Set(group.candidates) }
                 } else {
-                    Button("仅选匹配项 (\(visible.count))") { group.chosen = Set(visible) }.disabled(visible.isEmpty)
+                    Button(L("仅选匹配项 (\(visible.count))")) { group.chosen = Set(visible) }.disabled(visible.isEmpty)
                 }
             }
             .controlSize(.small)
             if group.excluded > 0 {
-                Text("另有 \(group.excluded) 个组件未通过核验，未纳入。").font(.caption).foregroundStyle(SplitStyle.amber)
+                Text(L("另有 \(group.excluded) 个组件未通过核验，未纳入。")).font(.caption).foregroundStyle(SplitStyle.amber)
             }
             if group.chosen.isEmpty {
                 Text("请重新选择组件").font(.caption).foregroundStyle(SplitStyle.amber)
@@ -151,7 +151,7 @@ private struct ApplicationComponentGroup: View {
                     HStack {
                         Text(component.name).lineLimit(1).truncationMode(.middle)
                         Spacer()
-                        Text(component.kind == "main" ? "主程序" : component.kind.uppercased())
+                        Text(component.kind == "main" ? L("主程序") : component.kind.uppercased())
                             .font(.caption).foregroundStyle(.secondary)
                     }
                 }.toggleStyle(.checkbox).help(component.identifier)

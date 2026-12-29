@@ -4,6 +4,7 @@ import contextlib
 import importlib.util
 import io
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -19,6 +20,7 @@ class ProfileBuildTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix='profile-build-test-') as temp:
             root = Path(temp); binary = root/'binary'; binary.mkdir()
             original = binary/'VPNExternalPreview'; original.write_bytes(b'synthetic pre-signed executable')
+            shutil.copytree(ROOT/'apps/macos/Localization', root/'apps/macos/Localization')
             calls = []
             def check_output(command,**kwargs):
                 if command[0] == '/usr/bin/sw_vers' or '--show-sdk-version' in command: return '26.0\n'
@@ -29,7 +31,12 @@ class ProfileBuildTests(unittest.TestCase):
                 calls.append(command)
                 if command[0] == '/usr/bin/codesign':
                     is_sign = '--sign' in command
-                    if is_sign: self.assertIn('--force',command)
+                    if is_sign:
+                        self.assertIn('--force',command)
+                        for locale in ('zh-Hans', 'en'):
+                            resources = Path(command[-1])/'Contents/Resources'/(locale+'.lproj')
+                            self.assertTrue((resources/'Localizable.strings').is_file())
+                            self.assertTrue((resources/'InfoPlist.strings').is_file())
                     else: self.assertIn('--strict',command)
                     self.assertTrue(kwargs['check'])
                     kwargs['stdout'].write(b'synthetic signing diagnostic\n'); kwargs['stdout'].flush()

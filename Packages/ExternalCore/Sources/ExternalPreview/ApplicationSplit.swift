@@ -18,39 +18,39 @@ enum ApplicationSplitFailure: Error {
     case originalRoute, noDirectRoute, handshake, repeatedFailures, scopeRecovery, leftover, signer, removal, checkRefused, configurationRefused, regions
     var message: String {
         switch self {
-        case .orderConflict: "组件设置中有应用指定了跟随原 VPN。请在「设置 → 高级 → 组件」取消该指定，再按顺序分流。"
-        case .ipv6Unavailable: "无法确认原 VPN 和物理网卡的 IPv6 路径，或扩展没有确认规则。分流已停止。可以在「设置 → 高级」关闭 IPv6 试用，再用 IPv4。"
-        case .checkRefused: "开启前要试着直接连接 223.5.5.5，但系统正用它做 DNS，或另有程序指定了它走哪条路，所以没有开启。请换一个 DNS 后再试。"
-        case .configurationRefused: "macOS 没有添加代理配置，所以没有开启。请再开启一次，并在系统窗口里点「允许」。"
-        case .removal: "macOS 没有移除网络扩展。请重试；仍不行时重启这台 Mac 再试。"
-        case .regions: "这个版本的地区数据不完整，不能按地区分流。请重新安装完整的 VPN Splitter，或先关掉清单里的地区。"
-        case .signer: "有应用换了开发者签名。请先从清单移除它，确认来源后再重新添加。"
-        case .scopeRecovery: "上次的临时设置还没有清理完。请点「检查并清理」。"
-        case .leftover: "有些临时设置被其他程序改过，所以没有动。请在方便时重启这台 Mac，重启后它们就没有了。在那之前不能分流，原来的 VPN 可以照常使用。"
-        case .originalRoute: "无法确认其他流量仍走原来的 VPN，所以没有继续。请检查原来的 VPN。"
-        case .noDirectRoute: "当前网络不能绕过 VPN 直接连接，现在都走原来的 VPN。请检查网络，或换一个网络再试。"
-        case .handshake: "试着直接连接 223.5.5.5 没有成功，所以没有开启。现在都走原来的 VPN。请检查网络后重试。"
-        case .repeatedFailures: "直接连接时连续失败，已经关闭。现在都走原来的 VPN，请重新加载网页。"
-        case .names: "没有办法回答以 *. 开头的域名，所以没有开启。请再试一次。"
-        case .vpnMissing: "没有检测到原来的 VPN。请先在它的应用里连接。"
-        case .ambiguous: "同时检测到多个 VPN 或多个网络，无法确定用哪个，所以没有开启。请只保留一个。"
-        case .restart: "macOS 要求重启才能使用网络扩展。重启后请再开启一次。"
-        case .cancelled: "已取消系统授权，清单已保留。"
-        case .invalidExtension: "系统没有接受网络扩展。请从「应用程序」重新安装完整的 VPN Splitter，不要关闭系统保护。"
-        case .restricted: "此 Mac 的系统策略禁止启用该网络扩展。请联系管理员。"
-        case .interfaceMissing: "没有找到可以直接连接的网络。请检查 Wi-Fi 或有线网络后重试。"
-        case .conflict: "请先退出其他版本的 VPN Splitter，并在那个版本里检查上次是否已正常关闭。"
-        case .unsupported: "请先在清单里打开至少一个应用或地区。"
-        case .capacity: "选中的组件太多。请减少几个应用，或在高级设置里减少组件。"
-        case .bindings: "有几个应用共用同一个组件，无法区分。请只保留其中一个应用，或在高级设置里改选组件。"
-        case .missing: "应用标识缺失或重复，请检查标出的规则。"
-        case .changed: "清单或应用刚刚有变化，请重试。"
-        case .network: "无法确认原来的 VPN 和当前网络，或网络刚刚有变化。请检查 VPN 后重试。"
-        case .ownership: "系统里有另一份分流配置，不确定是不是本应用留下的。请先退出其他版本的 VPN Splitter。"
-        case .approval: "网络扩展还没有获准。请在系统设置里允许 VPN Splitter，然后重新开启。"
-        case .install: "请从「应用程序」打开 VPN Splitter。"
-        case .response: "网络扩展没有确认收到清单，已停止。请重试。"
-        case .timeout: "网络扩展没有及时回应。请重试；仍不行时检查系统权限。"
+        case .orderConflict: L("组件设置中有应用指定了跟随原 VPN。请在「设置 → 高级 → 组件」取消该指定，再按顺序分流。")
+        case .ipv6Unavailable: L("无法确认原 VPN 和物理网卡的 IPv6 路径，或扩展没有确认规则。分流已停止。可以在「设置 → 高级」关闭 IPv6 试用，再用 IPv4。")
+        case .checkRefused: L("开启前要试着直接连接 223.5.5.5，但系统正用它做 DNS，或另有程序指定了它走哪条路，所以没有开启。请换一个 DNS 后再试。")
+        case .configurationRefused: L("macOS 没有添加代理配置，所以没有开启。请再开启一次，并在系统窗口里点「允许」。")
+        case .removal: L("macOS 没有移除网络扩展。请重试；仍不行时重启这台 Mac 再试。")
+        case .regions: L("这个版本的地区数据不完整，不能按地区分流。请重新安装完整的 VPN Splitter，或先关掉清单里的地区。")
+        case .signer: L("有应用换了开发者签名。请先从清单移除它，确认来源后再重新添加。")
+        case .scopeRecovery: L("上次的临时设置还没有清理完。请点「检查并清理」。")
+        case .leftover: L("有些临时设置被其他程序改过，所以没有动。请在方便时重启这台 Mac，重启后它们就没有了。在那之前不能分流，原来的 VPN 可以照常使用。")
+        case .originalRoute: L("无法确认其他流量仍走原来的 VPN，所以没有继续。请检查原来的 VPN。")
+        case .noDirectRoute: L("当前网络不能绕过 VPN 直接连接，现在都走原来的 VPN。请检查网络，或换一个网络再试。")
+        case .handshake: L("试着直接连接 223.5.5.5 没有成功，所以没有开启。现在都走原来的 VPN。请检查网络后重试。")
+        case .repeatedFailures: L("直接连接时连续失败，已经关闭。现在都走原来的 VPN，请重新加载网页。")
+        case .names: L("没有办法回答以 *. 开头的域名，所以没有开启。请再试一次。")
+        case .vpnMissing: L("没有检测到原来的 VPN。请先在它的应用里连接。")
+        case .ambiguous: L("同时检测到多个 VPN 或多个网络，无法确定用哪个，所以没有开启。请只保留一个。")
+        case .restart: L("macOS 要求重启才能使用网络扩展。重启后请再开启一次。")
+        case .cancelled: L("已取消系统授权，清单已保留。")
+        case .invalidExtension: L("系统没有接受网络扩展。请从「应用程序」重新安装完整的 VPN Splitter，不要关闭系统保护。")
+        case .restricted: L("此 Mac 的系统策略禁止启用该网络扩展。请联系管理员。")
+        case .interfaceMissing: L("没有找到可以直接连接的网络。请检查 Wi-Fi 或有线网络后重试。")
+        case .conflict: L("请先退出其他版本的 VPN Splitter，并在那个版本里检查上次是否已正常关闭。")
+        case .unsupported: L("请先在清单里打开至少一个应用或地区。")
+        case .capacity: L("选中的组件太多。请减少几个应用，或在高级设置里减少组件。")
+        case .bindings: L("有几个应用共用同一个组件，无法区分。请只保留其中一个应用，或在高级设置里改选组件。")
+        case .missing: L("应用标识缺失或重复，请检查标出的规则。")
+        case .changed: L("清单或应用刚刚有变化，请重试。")
+        case .network: L("无法确认原来的 VPN 和当前网络，或网络刚刚有变化。请检查 VPN 后重试。")
+        case .ownership: L("系统里有另一份分流配置，不确定是不是本应用留下的。请先退出其他版本的 VPN Splitter。")
+        case .approval: L("网络扩展还没有获准。请在系统设置里允许 VPN Splitter，然后重新开启。")
+        case .install: L("请从「应用程序」打开 VPN Splitter。")
+        case .response: L("网络扩展没有确认收到清单，已停止。请重试。")
+        case .timeout: L("网络扩展没有及时回应。请重试；仍不行时检查系统权限。")
         }
     }
 }
@@ -166,11 +166,11 @@ enum ApplicationExtensionStatus {
 
     var label: String {
         switch self {
-        case .unknown: "授权状态未确认"
-        case .missing: "当前版本尚未获准"
-        case .disabled: "网络扩展已关闭"
-        case .waiting: "等待系统批准"
-        case .enabled: "网络扩展已启用"
+        case .unknown: L("授权状态未确认")
+        case .missing: L("当前版本尚未获准")
+        case .disabled: L("网络扩展已关闭")
+        case .waiting: L("等待系统批准")
+        case .enabled: L("网络扩展已启用")
         }
     }
 }
@@ -247,11 +247,11 @@ final class ApplicationSplit: ObservableObject {
     var serviceAllowed: Bool { !Self.available || serviceStatus == .enabled }
     var serviceLabel: String {
         switch serviceStatus {
-        case .enabled: "已允许，开启分流时自动运行"
-        case .requiresApproval: "请在系统设置的「登录项与扩展」中允许后台运行"
-        case .notRegistered: "首次开启时申请系统授权"
-        case .notFound: RouteServiceClient.hasServiceFiles ? "等待首次注册" : "服务组件缺失，请重新安装 VPN Splitter"
-        @unknown default: "状态未知，请刷新"
+        case .enabled: L("已允许，开启分流时自动运行")
+        case .requiresApproval: L("请在系统设置的「登录项与扩展」中允许后台运行")
+        case .notRegistered: L("首次开启时申请系统授权")
+        case .notFound: RouteServiceClient.hasServiceFiles ? L("等待首次注册") : L("服务组件缺失，请重新安装 VPN Splitter")
+        @unknown default: L("状态未知，请刷新")
         }
     }
     func checkService() {
@@ -263,7 +263,7 @@ final class ApplicationSplit: ObservableObject {
                 defer { serviceStatus = RouteServiceClient.status }
                 if RouteEnvironment.recoveryMarkerAbsent { try await RouteServiceClient.registerAgainIfUpdated() }
                 try await RouteServiceClient.checkConnection()
-                feedback = "后台服务正常。"
+                feedback = L("后台服务正常。")
                 failed = false
             } catch {
                 failed = true
@@ -290,7 +290,7 @@ final class ApplicationSplit: ObservableObject {
                 } else { try RouteServiceClient.register() }
                 failed = false
                 reason = nil
-                feedback = remove ? "已移除后台服务，清单已保留。" : "后台服务已允许。"
+                feedback = remove ? L("已移除后台服务，清单已保留。") : L("后台服务已允许。")
             } catch {
                 failed = true
                 reason = error
@@ -325,7 +325,7 @@ final class ApplicationSplit: ObservableObject {
     }
     var locked: Bool { phase != .idle && phase != .authorizing }
     var canStop: Bool { phase == .starting || phase == .running }
-    static let extensionSettingsPath = "系统设置 → 通用 → 登录项与扩展 → 网络扩展"
+    static let extensionSettingsPath = L("系统设置 → 通用 → 登录项与扩展 → 网络扩展")
 
     func openExtensionSettings() { SMAppService.openSystemSettingsLoginItems() }
 
@@ -340,7 +340,7 @@ final class ApplicationSplit: ObservableObject {
             serviceStatus = RouteServiceClient.status
             authorized = status == .enabled && serviceStatus == .enabled
             if authorized && feedback == Self.message(RouteServiceError.permission) {
-                feedback = "系统权限已就绪。"
+                feedback = L("系统权限已就绪。")
                 failed = false
             }
         } else if status != .enabled { authorized = false }
@@ -348,12 +348,12 @@ final class ApplicationSplit: ObservableObject {
 
     var status: String {
         switch phase {
-        case .idle: "应用分流已关闭"
-        case .authorizing: preparing ? "正在检查应用和网络" : "等待系统授权"
-        case .starting: "正在开启应用分流"
-        case .running: "应用分流已开启"
-        case .stopping: "正在关闭并核对"
-        case .recovery: "上次关闭待核对"
+        case .idle: L("应用分流已关闭")
+        case .authorizing: preparing ? L("正在检查应用和网络") : L("等待系统授权")
+        case .starting: L("正在开启应用分流")
+        case .running: L("应用分流已开启")
+        case .stopping: L("正在关闭并核对")
+        case .recovery: L("上次关闭待核对")
         }
     }
 
@@ -452,7 +452,7 @@ final class ApplicationSplit: ObservableObject {
                     try RouteServiceClient.register()
                 }
                 authorized = true
-                feedback = "系统权限已就绪。"
+                feedback = L("系统权限已就绪。")
             } catch {
                 guard !Task.isCancelled else { return }
                 if error as? RouteServiceError == .permission { openExtensionSettings() }
@@ -563,7 +563,7 @@ final class ApplicationSplit: ObservableObject {
                 try Task.checkCancellation()
                 pending = id
                 activity = ProcessInfo.processInfo.beginActivity(options: [.userInitiatedAllowingIdleSystemSleep],
-                    reason: "保持应用分流期间的网络核查")
+                    reason: L("保持应用分流期间的网络核查"))
                 try await start(id, with: port, dual: selection.dual, ordered: checked.order != nil)
                 var sequence: UInt64 = 0
                 var batch: [UInt32] = [], refused: [UInt32] = []
@@ -779,8 +779,8 @@ final class ApplicationSplit: ObservableObject {
                 guard try await port.inspect() == nil else { throw ApplicationSplitFailure.ownership }
                 pending = nil
                 failed = failure != nil
-                feedback = failure.map { Self.message($0) } ?? (id == nil ? "已确认没有待清理的应用代理配置。" :
-                    "已关闭，都重新走原来的 VPN。")
+                feedback = failure.map { Self.message($0) } ?? (id == nil ? L("已确认没有待清理的应用代理配置。") :
+                    L("已关闭，都重新走原来的 VPN。"))
                 phase = .idle
             } catch {
                 feedback = Self.message(error)
@@ -797,23 +797,23 @@ final class ApplicationSplit: ObservableObject {
         if case ApplicationFlowError.unavailable = error { return ApplicationSplitFailure.interfaceMissing.message }
         if let issue = error as? RouteServiceError {
             switch issue {
-            case .permission: return "请在系统设置的「登录项与扩展」中允许 VPN Splitter 在后台运行，然后重新开启。"
-            case .registration: return "macOS 没有完成后台服务的注册。请在「设置 → 权限」里点后台服务的「启用」重试。"
-            case .notInstalled: return "没有找到后台服务，请从「应用程序」重新打开完整的 VPN Splitter。"
-            case .identity: return "无法验证后台服务的签名，请重新安装 VPN Splitter。"
-            case .timedOut: return "后台服务没有及时回应。请重试；仍不行时检查系统权限。"
-            case .busy: return "后台服务正被另一个 VPN Splitter 使用，请先退出它。"
-            case .capacity: return "同时直接连接的地址已达 \(RouteSession.hostLimit) 个上限。请少开几个连接后重试。"
-            case .changed: return "原来的 VPN 或网络有变化，已停止。请检查网络后重试。"
+            case .permission: return L("请在系统设置的「登录项与扩展」中允许 VPN Splitter 在后台运行，然后重新开启。")
+            case .registration: return L("macOS 没有完成后台服务的注册。请在「设置 → 权限」里点后台服务的「启用」重试。")
+            case .notInstalled: return L("没有找到后台服务，请从「应用程序」重新打开完整的 VPN Splitter。")
+            case .identity: return L("无法验证后台服务的签名，请重新安装 VPN Splitter。")
+            case .timedOut: return L("后台服务没有及时回应。请重试；仍不行时检查系统权限。")
+            case .busy: return L("后台服务正被另一个 VPN Splitter 使用，请先退出它。")
+            case .capacity: return L("同时直接连接的地址已达 \(RouteSession.hostLimit) 个上限。请少开几个连接后重试。")
+            case .changed: return L("原来的 VPN 或网络有变化，已停止。请检查网络后重试。")
             case .cleanup: return ApplicationSplitFailure.scopeRecovery.message
-            case .sites: return "后台服务没有接受网站和 IP 清单，网络设置没有改动。请检查清单后重试。"
-            case .outdated: return "后台服务还是旧版本。请退出后重新打开 VPN Splitter 再试；仍不行时重启 Mac。"
-            case .rejected: return "后台服务拒绝了这次请求。请退出后重新打开 VPN Splitter 再试。"
-            case .unavailable: return "没有连上后台服务。请在「设置 → 权限」中检查后台服务。"
+            case .sites: return L("后台服务没有接受网站和 IP 清单，网络设置没有改动。请检查清单后重试。")
+            case .outdated: return L("后台服务还是旧版本。请退出后重新打开 VPN Splitter 再试；仍不行时重启 Mac。")
+            case .rejected: return L("后台服务拒绝了这次请求。请退出后重新打开 VPN Splitter 再试。")
+            case .unavailable: return L("没有连上后台服务。请在「设置 → 权限」中检查后台服务。")
             }
         }
         if error is ApplicationFlowError { return ApplicationSplitFailure.response.message }
-        return "操作未完成。请检查系统授权、应用版本及原 VPN 状态。"
+        return L("操作未完成。请检查系统授权、应用版本及原 VPN 状态。")
     }
 }
 #endif

@@ -38,10 +38,10 @@ final class SplitPreferences: ObservableObject {
     func confirmQuit(connected: Bool) -> Bool {
         guard remind else { return true }
         let alert = NSAlert()
-        alert.messageText = connected ? "退出并断开 VPN？" : "退出并关闭分流？"
-        alert.informativeText = connected ? "VPN 会一起断开，网络恢复为直接连接。" : "清单里的应用和网站会重新走原来的 VPN。"
-        alert.addButton(withTitle: "退出")
-        alert.addButton(withTitle: "取消")
+        alert.messageText = connected ? L("退出并断开 VPN？") : L("退出并关闭分流？")
+        alert.informativeText = connected ? L("VPN 会一起断开，网络恢复为直接连接。") : L("清单里的应用和网站会重新走原来的 VPN。")
+        alert.addButton(withTitle: L("退出"))
+        alert.addButton(withTitle: L("取消"))
         return alert.runModal() == .alertFirstButtonReturn
     }
 }

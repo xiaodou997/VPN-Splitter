@@ -26,26 +26,26 @@ public struct WGImportError: Error, Equatable, Sendable, CustomStringConvertible
     }
     public var description: String { code.rawValue }
     public var message: String {
-        let location = line.map { "第 \($0) 行：" } ?? ""
+        let location = line.map { String(format: NSLocalizedString("第 %@ 行：", comment: ""), String(describing: $0)) } ?? ""
         let name = field.map { "\($0.rawValue)：" } ?? ""
         let reason: String
         switch code {
-        case .text: reason = "配置必须是 UTF-8 文本，且不能包含控制字符。"
-        case .syntax: reason = "配置结构不正确。只接受一个 Interface 和随后的一组 Peer。"
-        case .duplicate: reason = "出现重复字段、重复 Interface 或相同的 Peer 公钥；未采用最后一项覆盖。"
-        case .unsupported: reason = "包含当前导入器未支持的指令；未忽略、执行或保存该指令。"
-        case .script: reason = "不接受脚本钩子。不会执行脚本，也不会将删除脚本视为等价配置。"
-        case .key: reason = "密钥须为规范 Base64 编码的 32 字节非零值。这里只检查格式，不验证认证。"
-        case .address: reason = "地址或网段格式不正确；IPv4 使用规范十进制，IPv6 不接受作用域标识。"
-        case .endpoint: reason = "端点须为 IPv4:端口、[IPv6]:端口或 ASCII 主机名:端口，端口范围 1–65535。"
-        case .number: reason = "数值超出支持范围，或不是十进制整数。"
-        case .required: reason = "缺少必要字段或 Peer。PrivateKey 和每个 Peer 的 PublicKey 必须存在。"
-        case .limit: reason = "超过导入上限：256 KiB、4096 行、单行 4096 字节、64 个 Peer、2048 个 AllowedIPs。"
-        case .read: reason = "无法读取所选常规文件。符号链接、目录及特殊文件不会被导入；原文件不变。"
-        case .fileType: reason = "当前只导入 WireGuard .conf；OpenVPN .ovpn 尚未开放。"
-        case .metadata: reason = "保存的 WireGuard 结构不合法。请保留原文件，不要清空数据。"
-        case .planning: reason = "配置存在尚未支持或未确认的项目。请查看 WireGuard 结构中的兼容性提示。"
-        case .backend: reason = "此策略已关联 WireGuard 结构；请先移除该结构，再切换能力预设。"
+        case .text: reason = NSLocalizedString("配置必须是 UTF-8 文本，且不能包含控制字符。", comment: "")
+        case .syntax: reason = NSLocalizedString("配置结构不正确。只接受一个 Interface 和随后的一组 Peer。", comment: "")
+        case .duplicate: reason = NSLocalizedString("出现重复字段、重复 Interface 或相同的 Peer 公钥；未采用最后一项覆盖。", comment: "")
+        case .unsupported: reason = NSLocalizedString("包含当前导入器未支持的指令；未忽略、执行或保存该指令。", comment: "")
+        case .script: reason = NSLocalizedString("不接受脚本钩子。不会执行脚本，也不会将删除脚本视为等价配置。", comment: "")
+        case .key: reason = NSLocalizedString("密钥须为规范 Base64 编码的 32 字节非零值。这里只检查格式，不验证认证。", comment: "")
+        case .address: reason = NSLocalizedString("地址或网段格式不正确；IPv4 使用规范十进制，IPv6 不接受作用域标识。", comment: "")
+        case .endpoint: reason = NSLocalizedString("端点须为 IPv4:端口、[IPv6]:端口或 ASCII 主机名:端口，端口范围 1–65535。", comment: "")
+        case .number: reason = NSLocalizedString("数值超出支持范围，或不是十进制整数。", comment: "")
+        case .required: reason = NSLocalizedString("缺少必要字段或 Peer。PrivateKey 和每个 Peer 的 PublicKey 必须存在。", comment: "")
+        case .limit: reason = NSLocalizedString("超过导入上限：256 KiB、4096 行、单行 4096 字节、64 个 Peer、2048 个 AllowedIPs。", comment: "")
+        case .read: reason = NSLocalizedString("无法读取所选常规文件。符号链接、目录及特殊文件不会被导入；原文件不变。", comment: "")
+        case .fileType: reason = NSLocalizedString("当前只导入 WireGuard .conf；OpenVPN .ovpn 尚未开放。", comment: "")
+        case .metadata: reason = NSLocalizedString("保存的 WireGuard 结构不合法。请保留原文件，不要清空数据。", comment: "")
+        case .planning: reason = NSLocalizedString("配置存在尚未支持或未确认的项目。请查看 WireGuard 结构中的兼容性提示。", comment: "")
+        case .backend: reason = NSLocalizedString("此策略已关联 WireGuard 结构；请先移除该结构，再切换能力预设。", comment: "")
         }
         return location + name + reason
     }

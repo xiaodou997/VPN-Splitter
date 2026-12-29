@@ -182,7 +182,7 @@ actor ExternalApplicationCatalog {
             ?? bundle.object(forInfoDictionaryKey: "CFBundleVersion") as? String
         if app.version?.utf8.count ?? 0 > 80 { app.version = nil }
         if identifier.lowercased().hasPrefix("io.github.xiaodou997.vpnsplitter") {
-            app.problem = "不能选择 VPN Splitter 自身"
+            app.problem = NSLocalizedString("不能选择 VPN Splitter 自身", comment: "")
             return app
         }
         guard identities != nil else { return app }
@@ -191,7 +191,7 @@ actor ExternalApplicationCatalog {
               let signedCode = values[kSecCodeInfoUnique as String] as? Data, signedCode.count == 20,
               SecRequirementCreateWithString("anchor apple generic" as CFString, [], &requirement) == errSecSuccess,
               let requirement, SecStaticCodeCheckValidity(staticCode, [], requirement) == errSecSuccess else {
-            app.problem = "应用包未通过签名验证"
+            app.problem = NSLocalizedString("应用包未通过签名验证", comment: "")
             return app
         }
         app.verifiedCode = signedCode
@@ -203,7 +203,7 @@ actor ExternalApplicationCatalog {
         catch is CancellationError { throw CancellationError() }
         catch {
             app.verifiedCode = nil
-            app.problem = "无法完整读取应用组件"
+            app.problem = NSLocalizedString("无法完整读取应用组件", comment: "")
             return app
         }
         for child in candidates {
@@ -381,7 +381,7 @@ actor ExternalApplicationCatalog {
               let binary = fields[kSecCodeInfoMainExecutable as String] as? URL,
               binary.resolvingSymlinksInPath().path == url.path,
               let hash = fields[kSecCodeInfoUnique as String] as? Data, hash.count == 20 else {
-            item.problem = "未找到可核验的官方命令行程序"
+            item.problem = NSLocalizedString("未找到可核验的官方命令行程序", comment: "")
             return item
         }
         item.verifiedCode = hash
@@ -416,15 +416,15 @@ final class ExternalApplicationSearchModel: ObservableObject {
         } catch {
             guard !Task.isCancelled, current == attempt else { return }
             var invalid = app
-            invalid.problem = "读取失败，请重新查找"
+            invalid.problem = L("读取失败，请重新查找")
             checked[app.id] = ApplicationFamily([invalid])
         }
     }
 
     func detail(_ app: ExternalInstalledApplication) -> String {
-        guard let family = checked[app.id] else { return "正在核验…" }
+        guard let family = checked[app.id] else { return L("正在核验…") }
         if let issue = family.problem { return issue }
-        let summary = family.multiple ? "可用 · \(family.builds.count) 个版本" : "可用"
+        let summary = family.multiple ? L("可用 · \(family.builds.count) 个版本") : L("可用")
         if ambiguousNames.contains(app.displayName) { return summary + " · " + app.id }
         return summary
     }

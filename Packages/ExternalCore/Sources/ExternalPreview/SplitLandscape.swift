@@ -32,8 +32,8 @@ struct SplitLandscape: View, Equatable {
     private struct Grid {
         let x, y, tree: CGFloat
         let shore: CGFloat
-        init(_ width: CGFloat, _ shore: CGFloat) {
-            x = width / 330; y = min(x, 2.9) * 0.44; tree = min(x, 2.9) * 0.62; self.shore = shore
+        init(_ width: CGFloat, _ shore: CGFloat, compact: Bool) {
+            x = width / 330; y = min(x, 2.9) * (compact ? 0.24 : 0.44); tree = min(x, 2.9) * (compact ? 0.36 : 0.62); self.shore = shore
         }
         func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint { .init(x: x * self.x, y: shore + (y - 201) * self.y) }
     }
@@ -41,13 +41,13 @@ struct SplitLandscape: View, Equatable {
     var body: some View {
         let night = scheme == .dark, colors = Palette(night: night)
         GeometryReader { geo in
-            let grid = Grid(geo.size.width, shore), size = min(geo.size.width, 1000)
+            let grid = Grid(geo.size.width, shore, compact: !small), size = min(geo.size.width, 1000)
             ZStack {
                 Canvas { context, area in sky(&context, area, colors, night: night) }
                 Circle().fill(RadialGradient(colors: [colors.light, colors.glow.opacity(0)], center: .center, startRadius: 0, endRadius: size * 0.23))
-                    .overlay { Circle().fill(Color(splitHex: 0xFFFBE9)).frame(width: size * 0.088, height: size * 0.088) }
+                    .overlay { Circle().fill(Color(splitHex: 0xFFFBE9)).frame(width: size * (small ? 0.088 : 0.065), height: size * (small ? 0.088 : 0.065)) }
                     .frame(width: size * 0.46, height: size * 0.46)
-                    .position(x: 235 * grid.x, y: shore - (on ? small ? 40 : 67.5 : 14) * grid.y)
+                    .position(x: (small ? 235 : 251) * grid.x, y: shore - (on ? small ? 40 : 95 : 14) * grid.y)
                     .animation(reduceMotion ? nil : .easeInOut(duration: 0.9), value: on)
                 Canvas { context, area in valley(&context, area, grid, colors) }
             }.saturation(on ? 1 : 0.62).animation(reduceMotion ? nil : .easeInOut(duration: 0.9), value: on)
@@ -83,7 +83,7 @@ struct SplitLandscape: View, Equatable {
             context.fill(Path(ellipseIn: CGRect(x: x - radius, y: y - radius, width: radius * 2, height: radius * 2)), with: .color(.white.opacity(0.8)))
         }
         var birds = Path()
-        for (x, y, scale) in [(134.0, 116.0, 1.0), (167, 102, 0.9)] {
+        for (x, y, scale) in [(110.0, 77.0, 1.0), (141, 65, 0.9)] {
             birds.move(to: .init(x: x, y: y))
             birds.addQuadCurve(to: .init(x: x + 10 * scale, y: y + 5), control: .init(x: x + 7 * scale, y: y))
             birds.addQuadCurve(to: .init(x: x + 21 * scale, y: y - 2), control: .init(x: x + 13 * scale, y: y - 1))
@@ -170,13 +170,10 @@ struct SplitRoutes: NSViewRepresentable {
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
         override func layout() {
             super.layout()
-            // From the middle of the lower edge to the cards at both sides.
-            let (x, y) = (bounds.midX, bounds.maxY)
-            for (line, side) in zip(lines, [-1.0, 1.0]) {
+            for (line, end) in zip(lines, [bounds.minX, bounds.maxX]) {
                 let path = CGMutablePath()
-                path.move(to: .init(x: x, y: y))
-                path.addCurve(to: .init(x: x + side * 168, y: y - 56), control1: .init(x: x + side * 38, y: y - 34),
-                              control2: .init(x: x + side * 100, y: y - 14))
+                path.move(to: .init(x: bounds.midX, y: bounds.midY))
+                path.addLine(to: .init(x: end, y: bounds.midY))
                 line.path = path
             }
         }

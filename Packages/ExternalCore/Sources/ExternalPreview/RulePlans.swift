@@ -6,28 +6,28 @@ import PolicyCore
 
 extension SplitProduct {
     var plan: SplitLists.Plan? { lists.lists?.selected(source.rawValue, way) }
-    var planName: String { plan?.name ?? (way == .except ? "日常分流" : "仅指定项目走 VPN") }
+    var planName: String { plan?.name ?? (way == .except ? L("日常分流") : L("仅指定项目走 VPN")) }
     var planChoices: [SplitLists.Plan] { lists.lists?.library?.plans ?? [] }
     var canSelectPlan: Bool { editable && current == nil && !lists.busy && !connections.busy && !tunnel.locked && power.state == .off }
-    var fallbackLabel: String { source == .app ? "跟随原 VPN" : way.fallback.name }
+    var fallbackLabel: String { source == .app ? L("跟随原 VPN") : way.fallback.name }
     var ruleGuide: String {
         if effect.ordered {
             if effect.rules.contains(where: { $0.kind == .domain || $0.kind == .domainSuffix }) {
-                return way == .except ? "从上到下，首条匹配生效。试用时若缺少域名且影响判断，保留原路径。" :
-                    "从上到下，首条匹配生效。试用时若缺少域名且影响判断，可能拒绝连接。"
+                return way == .except ? L("从上到下，首条匹配生效。试用时若缺少域名且影响判断，保留原路径。") :
+                    L("从上到下，首条匹配生效。试用时若缺少域名且影响判断，可能拒绝连接。")
             }
-            return "从上到下，首条匹配生效。仅试用新的 TCP 和 UDP 连接，实际出口待验证。"
+            return L("从上到下，首条匹配生效。仅试用新的 TCP 和 UDP 连接，实际出口待验证。")
         }
-        return "从上往下，首条匹配的规则生效。拖动规则可调整优先级。"
+        return L("从上往下，首条匹配的规则生效。拖动规则可调整优先级。")
     }
     var headline: SplitSummary {
         var value = summary
         if needsReconnection {
-            value.title = "等待重新连接"
-            value.detail = "新规则已保存，当前连接仍按原方案运行"
+            value.title = L("等待重新连接")
+            value.detail = L("新规则已保存，当前连接仍按原方案运行")
             value.tone = .attention
         } else if value.tone == .on && !effect.ordered {
-            value.title = source == .app ? "分流已开启" : "VPN 已连接"
+            value.title = source == .app ? L("分流已开启") : L("VPN 已连接")
         }
         return value
     }
@@ -55,7 +55,7 @@ extension SplitProduct {
 
     private func planTitle(_ raw: String, except id: UUID? = nil) throws -> String {
         let name = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !name.isEmpty, name.count <= 32, !["日常分流", "仅指定项目走 VPN"].contains(name),
+        guard !name.isEmpty, name.count <= 32, !["日常分流", "仅指定项目走 VPN", "Everyday", "Selected Traffic Only"].contains(where: { $0.localizedCaseInsensitiveCompare(name) == .orderedSame }),
               !planChoices.contains(where: { $0.id != id && $0.name.localizedCaseInsensitiveCompare(name) == .orderedSame }) else {
             throw ExternalProfileError.invalidName
         }
@@ -132,7 +132,7 @@ extension SplitProduct {
         if !ip.isEmpty {
             if let v4 = try? IPv4Address(ip) { facts.ipv4 = v4; facts.region = regions?.code(v4) }
             else if let v6 = try? IPv6Address(ip) {
-                if source == .app && !tryIPv6 { return RuleTrace("未开启 IPv6 试用，IPv6 仍按系统选路。") }
+                if source == .app && !tryIPv6 { return RuleTrace(L("未开启 IPv6 试用，IPv6 仍按系统选路。")) }
                 facts.ipv6 = v6; facts.region = regions?.code(v6)
             } else { throw RuleInputError.invalid(ip) }
         }
@@ -141,7 +141,7 @@ extension SplitProduct {
             facts.region = input.region
         }
         let rows = active.map(\.element)
-        guard !rows.isEmpty else { return RuleTrace("没有启用的规则，未匹配时" + fallbackLabel, path: way.fallback) }
+        guard !rows.isEmpty else { return RuleTrace(L("没有启用的规则，未匹配时") + fallbackLabel, path: way.fallback) }
         let owners = Array(Set(rows.compactMap { $0.sourceApp?.identifier })).sorted()
         let data = try OrderedRules.encode(rows, way: way, owners: owners)
         let policy = try OrderedRules.decode(data, way: way, owners: owners, regions: Set(rows.filter { $0.kind == .region }.map(\.target)))
@@ -153,16 +153,16 @@ extension SplitProduct {
         let missing = flags.prefix(result.index ?? flags.count).firstIndex { $0 == nil }
         let winner = result.certainIndex.map { rows[$0].id }
         let path: RulePath? = result.uncertain ? nil : result.action == .direct ? .direct : .vpn
-        let how = path == .direct ? "直连" : source == .app ? "跟随原 VPN" : "走 VPN"
+        let how = path == .direct ? L("直连") : source == .app ? L("跟随原 VPN") : L("走 VPN")
         let message: String
         if result.uncertain {
-            let first = missing.map { "第 \(active[$0].offset + 1) 条缺少信息。" } ?? ""
-            message = "条件不足，" + first + "请补充域名、IP 或地区。"
+            let first = missing.map { L("第 \(active[$0].offset + 1) 条缺少信息。") } ?? ""
+            message = L("条件不足，") + first + L("请补充域名、IP 或地区。")
         } else if missing != nil {
-            message = "部分条件未知，无法确认首条命中。预计" + how
+            message = L("部分条件未知，无法确认首条命中。预计") + how
         } else if let hit = matches.first {
-            message = "第 \(hit.index + 1) 条 · \(hit.rule.text) → " + how
-        } else { message = "没有命中规则 → " + how }
+            message = L("第 \(hit.index + 1) 条 · \(hit.rule.text) → ") + how
+        } else { message = L("没有命中规则 → ") + how }
         return RuleTrace(message, path: path, hits: matches, winner: winner, region: facts.region)
     }
 }

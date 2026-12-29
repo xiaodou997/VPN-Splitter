@@ -236,6 +236,10 @@ def main(argv: list[str] | None = None) -> int:
         if any(p.get("VPNApplicationSplit") != marker for p in (app_info, info)):
             raise ValueError("application-mode")
         if args.applications:
+            for language in ("zh-Hans", "en"):
+                resources = app / "Contents/Resources" / (language + ".lproj")
+                if not all((resources / name).is_file() for name in ("Localizable.strings", "InfoPlist.strings")):
+                    raise ValueError("application-localizations")
             if not (app / "Contents/Resources/mascot-owl.webp").is_file():
                 raise ValueError("application-assets")
             licenses.check(app, (project.parent / licenses.FOLDER / licenses.INDEX).read_bytes())

@@ -105,11 +105,11 @@ typealias SiteLookup6 = AddressLookup<IPv6Address>
     var canStop: Bool { phase == .starting || phase == .running }
     var status: String {
         switch phase {
-        case .idle: "网站与 IP 分流已关闭"
-        case .starting: "正在开启网站与 IP 分流"
-        case .running: "网站与 IP 分流已开启"
-        case .stopping: "正在关闭并核对"
-        case .recovery: "上次关闭待核对"
+        case .idle: L("网站与 IP 分流已关闭")
+        case .starting: L("正在开启网站与 IP 分流")
+        case .running: L("网站与 IP 分流已开启")
+        case .stopping: L("正在关闭并核对")
+        case .recovery: L("上次关闭待核对")
         }
     }
 
@@ -173,7 +173,7 @@ typealias SiteLookup6 = AddressLookup<IPv6Address>
         defer { listener?.close() }
         if let listener { try await routes.answer(sites.wildcards, port: listener.port) }
         activity = ProcessInfo.processInfo.beginActivity(options: [.userInitiatedAllowingIdleSystemSleep],
-                                                         reason: "保持网站与 IP 分流期间的网络核查")
+                                                         reason: L("保持网站与 IP 分流期间的网络核查"))
         phase = .running
 
         let baseline = try await routes.original()
@@ -280,7 +280,7 @@ typealias SiteLookup6 = AddressLookup<IPv6Address>
             do {
                 try await routes.audit()
                 failed = false
-                feedback = "已确认没有残留的临时路由。"
+                feedback = L("已确认没有残留的临时路由。")
                 phase = .idle
             } catch {
                 feedback = Self.message(error)
@@ -306,7 +306,7 @@ typealias SiteLookup6 = AddressLookup<IPv6Address>
             do {
                 try await routes.leave(.sites)
                 failed = failure != nil
-                feedback = failure.map { Self.message($0) } ?? "网站与 IP 分流已关闭，这些地址沿用原 VPN。"
+                feedback = failure.map { Self.message($0) } ?? L("网站与 IP 分流已关闭，这些地址沿用原 VPN。")
                 phase = .idle
             } catch {
                 failed = true

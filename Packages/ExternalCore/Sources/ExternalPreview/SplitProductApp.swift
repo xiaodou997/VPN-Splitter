@@ -48,8 +48,13 @@ struct SplitProductApp: App {
         .windowResizability(.contentMinSize)
         .restorationBehavior(.disabled)
         .commands {
-            CommandGroup(replacing: .newItem) {}
+            CommandGroup(replacing: .newItem) { RuleFileCommands(product: product) }
+            CommandGroup(after: .appInfo) {
+                Button(L("复制版本信息") + " · " + ProductVersion.current.display) { _ = ProductVersion.current.copy() }
+            }
             CommandMenu("VPN") { SplitCommands(product: product) }
+            CommandMenu("规则") { RuleCommands(product: product) }
+            CommandGroup(replacing: .help) { HelpCommands(product: product) }
             CommandGroup(replacing: .appTermination) {
                 Button("退出 VPN Splitter") { NSApplication.shared.terminate(nil) }.keyboardShortcut("q")
             }
@@ -66,27 +71,77 @@ struct SplitProductApp: App {
 
 private struct SplitCommands: View {
     @ObservedObject var product: SplitProduct
-    @Environment(\.openWindow) private var openWindow
-
     var body: some View {
+        Picker("使用哪个 VPN", selection: Binding(get: { product.source }, set: { product.look(at: $0) })) {
+            ForEach(product.sources, id: \.self) { Text($0.name).tag($0) }
+        }.pickerStyle(.inline)
+        Divider()
         Button("开启") { product.startFromControl() }
             .disabled(!product.switchable || product.position != .off || product.needsFile)
         Button("关闭") { product.turn(.off) }.keyboardShortcut(".", modifiers: .command).disabled(product.position == .off)
         Divider()
-        Button("添加应用…") { ask(.add(.application)) }.keyboardShortcut("a", modifiers: [.command, .shift]).disabled(!changeable)
-        // Preserve both shortcuts. Both open the same mixed domain/IP editor.
-        Button("添加域名…") { ask(.add(.site)) }.keyboardShortcut("n", modifiers: .command).disabled(!changeable)
-        Button("添加 IP…") { ask(.add(.address)) }.keyboardShortcut("n", modifiers: [.command, .shift]).disabled(!changeable)
-        Button("添加地区…") { ask(.add(.region)) }.disabled(!changeable)
-        Divider()
-        Button("规则试算…") { ask(.simulate) }.keyboardShortcut("t", modifiers: .command)
-        Button("查网站走哪条路…") { ask(.question) }.keyboardShortcut("k", modifiers: .command)
-        Button("帮助") { ask(.help) }
+        WindowCommand("连接与规则…", .overview, product)
+        if product.source != .app { WindowCommand("管理连接…", .connections, product) }
     }
-    private var changeable: Bool { product.editable && !product.needsFile }
-    private func ask(_ request: SplitProduct.Request) {
-        product.request = request
-        openWindow(id: "splitter")
+}
+
+/// Menu actions and toolbar buttons enter the same window workflow, including
+/// confirmation, revision checks and validation. Opening the window does not start a VPN.
+private struct WindowCommand: View {
+    @ObservedObject var product: SplitProduct
+    @Environment(\.openWindow) private var openWindow
+    let title: LocalizedStringKey
+    let request: SplitProduct.Request
+    init(_ title: LocalizedStringKey, _ request: SplitProduct.Request, _ product: SplitProduct) {
+        self.title = title; self.request = request; self.product = product
+    }
+    var body: some View {
+        Button(title) {
+            product.request = request
+            openWindow(id: "splitter")
+            NSApp.activate()
+        }
+    }
+}
+
+private struct RuleFileCommands: View {
+    @ObservedObject var product: SplitProduct
+    var body: some View {
+        WindowCommand("添加配置文件…", .connect(nil), product).disabled(product.sources.count < 2)
+        Divider()
+        WindowCommand("导入规则…", .importRules, product).keyboardShortcut("i", modifiers: [.command, .shift])
+            .disabled(!product.editable || product.needsFile)
+        WindowCommand("导出当前规则…", .exportRules, product).keyboardShortcut("e", modifiers: [.command, .shift])
+            .disabled(!product.editable || product.needsFile || product.rules.isEmpty)
+    }
+}
+
+private struct RuleCommands: View {
+    @ObservedObject var product: SplitProduct
+    var body: some View {
+        Group {
+            WindowCommand("添加应用…", .add(.application), product).keyboardShortcut("a", modifiers: [.command, .shift])
+            WindowCommand("添加域名…", .add(.site), product).keyboardShortcut("n")
+            WindowCommand("添加 IP…", .add(.address), product).keyboardShortcut("n", modifiers: [.command, .shift])
+            WindowCommand("添加地区…", .add(.region), product)
+            Divider()
+            WindowCommand("搜索规则", .find, product).keyboardShortcut("f")
+            WindowCommand("批量管理", .batch, product).disabled(product.rules.isEmpty)
+            WindowCommand("撤销规则修改", .undoRule, product).keyboardShortcut("z", modifiers: [.command, .option])
+                .disabled(!product.lists.canUndo(product.way, source: product.source))
+            WindowCommand("管理方案…", .plan, product).keyboardShortcut("p", modifiers: [.command, .shift])
+            Divider()
+            WindowCommand("规则试算…", .simulate, product).keyboardShortcut("t")
+        }.disabled(!product.editable || product.needsFile)
+        WindowCommand("查网站走哪条路…", .question, product).keyboardShortcut("k")
+    }
+}
+
+private struct HelpCommands: View {
+    @ObservedObject var product: SplitProduct
+    var body: some View {
+        WindowCommand("VPN Splitter 帮助", .help, product).keyboardShortcut("?", modifiers: .command)
+        Button("复制版本信息") { _ = ProductVersion.current.copy() }
     }
 }
 
@@ -94,7 +149,7 @@ private struct SplitMenuLabel: View {
     @ObservedObject var product: SplitProduct
     var body: some View {
         Image(systemName: product.needsUser ? "exclamationmark.triangle" : product.current == nil ? "arrow.triangle.branch" : "arrow.triangle.branch.circle.fill")
-            .accessibilityLabel("VPN Splitter，" + product.summary.title)
+            .accessibilityLabel(L("VPN Splitter，") + product.summary.title)
     }
 }
 
@@ -120,16 +175,16 @@ struct SplitMenu: View {
             SplitModeSwitch(product: product, small: true).padding(.top, -26)
             VStack(spacing: 2) {
                 if let notice = product.notice { SplitNotice(text: notice.text, warning: notice.warning).padding(.bottom, 6) }
-                if summary.recovers { SplitRow(title: "检查并清理", symbol: "wrench.and.screwdriver") { product.power.recover() } }
+                if summary.recovers { SplitRow(title: L("检查并清理"), symbol: "wrench.and.screwdriver") { product.power.recover() } }
                 if product.power.state == .asking || product.tunnel.phase == .authorizing {
-                    SplitRow(title: "打开系统设置…", symbol: "checkmark.shield") { product.split.openExtensionSettings() }
+                    SplitRow(title: L("打开系统设置…"), symbol: "checkmark.shield") { product.split.openExtensionSettings() }
                 }
                 if product.sources.count > 1 { sources }
-                SplitRow(title: "查网站走哪条路", symbol: "magnifyingglass") { product.request = .question; show() }
-                if !product.needsFile { SplitRow(title: "规则试算", symbol: "arrow.triangle.branch") { product.request = .simulate; show() } }
-                SplitRow(title: "打开 VPN Splitter", symbol: "macwindow") { show() }
-                SplitRow(title: "设置…", symbol: "gearshape") { NSApp.activate(); openSettings() }
-                SplitRow(title: "退出", symbol: "xmark.circle") { NSApp.terminate(nil) }
+                SplitRow(title: L("查网站走哪条路"), symbol: "magnifyingglass") { product.request = .question; show() }
+                if !product.needsFile { SplitRow(title: L("规则试算"), symbol: "arrow.triangle.branch") { product.request = .simulate; show() } }
+                SplitRow(title: L("打开 VPN Splitter"), symbol: "macwindow") { show() }
+                SplitRow(title: L("设置…"), symbol: "gearshape") { NSApp.activate(); openSettings() }
+                SplitRow(title: L("退出"), symbol: "xmark.circle") { NSApp.terminate(nil) }
             }.padding(10).padding(.top, 4)
         }.frame(width: 352).background(SplitStyle.background).tint(SplitStyle.tint)
     }

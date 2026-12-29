@@ -64,6 +64,25 @@ final class ScreenTests: XCTestCase {
             try await house.until { product.current == nil && !product.tunnel.locked && power.state == .off }
         }
 
+        if only == "28-" {
+            let fixture = ProductVersion(info: ["CFBundleShortVersionString": "1.0.0", "CFBundleVersion": "20261229.0000"])
+            let view = SplitHome(product: product, version: fixture)
+            let apps = ["Calendar", "Notes", "Mail", "Preview"]
+            let examples = apps.enumerated().map { index, title in
+                ExternalInstalledApplication(displayName: title, signingIdentifier: "org.example.demo\(index)",
+                    bundleIdentifier: nil, location: URL(fileURLWithPath: "/synthetic/app\(index).app"),
+                    verifiedCode: Data(repeating: UInt8(index + 1), count: 20))
+            }
+            house.installed = examples
+            try product.editor.add(examples)
+            try product.editor.add("example.com\n*.example.org")
+            try product.editor.add(regions: ["JP"])
+            try await house.saved()
+            await product.checkApplications()
+            try await draw("28-home", view, width: 860, height: 752)
+            try await draw("28-compact", view, width: 780, height: 600)
+            return
+        }
         if only == "27-" {
             let cli = ExternalInstalledApplication(displayName: "Claude Code（命令行）", signingIdentifier: "com.anthropic.claude-code",
                 bundleIdentifier: nil, location: URL(fileURLWithPath: "/synthetic/cli"), verifiedCode: Data(repeating: 1, count: 20),

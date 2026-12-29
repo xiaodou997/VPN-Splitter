@@ -39,10 +39,10 @@ final class LoginStart: ObservableObject {
     var isOn: Bool { status == .enabled }
     var changeable: Bool { system.installed || isOn }
     var detail: String {
-        if failed { return "没有设置成功，请重试。" }
-        if !changeable { return "请先把 VPN Splitter 放进「应用程序」文件夹，再从那里打开。" }
-        if status == .requiresApproval { return "macOS 里关闭了它。请在「系统设置 → 通用 → 登录项与扩展」里允许 VPN Splitter。" }
-        return "注销、重启或关机时分流或 VPN 正开着，下次登录后就自动继续。"
+        if failed { return L("没有设置成功，请重试。") }
+        if !changeable { return L("请先把 VPN Splitter 放进「应用程序」文件夹，再从那里打开。") }
+        if status == .requiresApproval { return L("macOS 里关闭了它。请在「系统设置 → 通用 → 登录项与扩展」里允许 VPN Splitter。") }
+        return L("注销、重启或关机时分流或 VPN 正开着，下次登录后就自动继续。")
     }
 
     /// The user can also change it in System Settings.

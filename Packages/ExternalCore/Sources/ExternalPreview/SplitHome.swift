@@ -31,12 +31,12 @@ struct SplitHome: View {
     }
 
     @ObservedObject var product: SplitProduct
+    var version = ProductVersion.current
     @Environment(\.openSettings) private var openSettings
     @AppStorage("splitSettingsTab") private var settingsTab = SplitSettingsTab.general.rawValue
     @State private var sheet: Sheet?
     @AppStorage("splitShowOrderedHits") private var showCounts = true
     @State private var scrollTo: UUID?
-    @State private var searching = false
     @State private var batchList: SplitList?
     @State private var selection = Set<UUID>()
     @State private var confirmBatch = false
@@ -53,7 +53,7 @@ struct SplitHome: View {
     private var shown: [ExternalSavedRule] {
         let key = query.trimmingCharacters(in: .whitespacesAndNewlines)
         return product.rules.filter {
-            key.isEmpty || $0.text.localizedCaseInsensitiveContains(key) || $0.target.localizedCaseInsensitiveContains(key)
+            key.isEmpty || $0.sourceApp?.label.localizedCaseInsensitiveContains(key) == true || $0.text.localizedCaseInsensitiveContains(key) || $0.target.localizedCaseInsensitiveContains(key)
                 || $0.sourceApp?.name.localizedCaseInsensitiveContains(key) == true
         }
     }
@@ -61,7 +61,6 @@ struct SplitHome: View {
     var body: some View {
         VStack(spacing: 0) {
             SplitHero(product: product, help: { sheet = .help }, settings: { settings(.general) }, open: handle)
-            SplitModeSwitch(product: product).padding(.top, -35).zIndex(1)
             VStack(alignment: .leading, spacing: 0) {
                 VStack(spacing: 0) {
                     if product.power.state == .asking || product.tunnel.phase == .authorizing {
@@ -69,7 +68,7 @@ struct SplitHome: View {
                                             service: product.power.state == .asking).padding(.bottom, 12)
                     }
                     messages
-                }.padding(.top, 20)
+                }.padding(.top, 14)
                 if product.needsFile { chooser } else {
                     header.padding(.top, 2)
                     ScrollViewReader { proxy in
@@ -79,13 +78,12 @@ struct SplitHome: View {
                             self.scrollTo = nil
                         }
                     }
-                    fallback
                 }
                 footer
-            }.padding(.horizontal, 36).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            }.padding(.horizontal, 24).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
         .ignoresSafeArea(.container, edges: .top)
-        .frame(minWidth: 780, minHeight: 680).background(SplitStyle.background).tint(SplitStyle.tint)
+        .frame(minWidth: 780, minHeight: 600).background(SplitStyle.background).tint(SplitStyle.tint)
         .dropDestination(for: URL.self) { urls, _ in _ = dropped(urls) }
         .task { await product.split.refreshExtensionStatus() }
         .task(id: product.appCheckKey) { await product.checkApplications() }
@@ -103,7 +101,7 @@ struct SplitHome: View {
         .onChange(of: product.way) { clear() }
         .onChange(of: product.plan?.id) { clear() }
         .onChange(of: product.rules) { endBatch() }
-        .alert("移除所选的 \(selection.count) 条规则？", isPresented: $confirmBatch) {
+        .alert(L("移除所选的 \(selection.count) 条规则？"), isPresented: $confirmBatch) {
             Button("取消", role: .cancel) {}
             Button("移除", role: .destructive) { apply(.remove) }
         } message: { Text("其余规则保留原来的顺序。") }
@@ -119,7 +117,7 @@ struct SplitHome: View {
     @ViewBuilder private var messages: some View {
         if product.summary.recovers {
             HStack(spacing: 12) {
-                SplitNotice(text: product.notice?.text ?? "上次留下的临时设置还没有清理。", warning: true)
+                SplitNotice(text: product.notice?.text ?? L("上次留下的临时设置还没有清理。"), warning: true)
                 Button("检查并清理") { product.power.recover() }.buttonStyle(SplitPrimaryStyle())
             }.padding(.bottom, 14)
         } else if !product.needsFile, product.lists.failure == nil, let first = product.appIssues.first,
@@ -127,7 +125,7 @@ struct SplitHome: View {
             HStack(spacing: 10) {
                 Image(systemName: "exclamationmark.circle.fill").foregroundStyle(.red)
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(first.label + (audit.issues.count > 1 ? " 等 \(audit.issues.count) 条规则需要处理" : ""))
+                    Text(first.label + (audit.issues.count > 1 ? L(" 等 \(audit.issues.count) 条规则需要处理") : ""))
                         .font(.headline).lineLimit(1).truncationMode(.middle)
                     Text(first.detail).font(.callout).foregroundStyle(.secondary).lineLimit(2)
                 }
@@ -160,50 +158,58 @@ struct SplitHome: View {
 
     private var header: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 11) {
-                Text("分流规则").font(.system(size: 19, weight: .bold))
+            HStack(spacing: 9) {
+                Text("分流规则").font(.system(size: 18, weight: .bold)).fixedSize()
+                Button { handle(.plan) } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "square.stack.3d.up")
+                        Text(product.planName).lineLimit(1).truncationMode(.middle)
+                        Image(systemName: "chevron.down").font(.caption2)
+                    }
+                }.buttonStyle(RuleToolStyle()).help(L("管理方案 · ") + product.planName)
                 if product.checkingApplications && product.appIssues.isEmpty {
                     ProgressView().controlSize(.small).help("正在核验启用的应用规则")
                 }
-                Button { sheet = .plan } label: {
-                    HStack(spacing: 5) {
-                        Label(product.planName, systemImage: "square.stack.3d.up").lineLimit(1).truncationMode(.middle)
-                        Image(systemName: "chevron.down").font(.caption2)
-                    }.foregroundStyle(SplitStyle.tint)
-                }.buttonStyle(.plain).help("管理方案 · " + product.planName)
-                Spacer()
+                Spacer(minLength: 0)
                 if batchList != nil {
-                    Button("完成", action: endBatch).buttonStyle(SplitQuietStyle())
+                    Button("完成", action: endBatch).buttonStyle(SplitPrimaryStyle())
                 } else {
-                    if product.lists.canUndo(product.way, source: product.source) {
-                        Button("撤销", systemImage: "arrow.uturn.backward") {
-                            attempt { try product.lists.undo(product.way, source: product.source) }
-                        }.disabled(!editable).buttonStyle(.plain).help("撤销上次规则调整")
-                    }
-                    Button("搜索规则", systemImage: "magnifyingglass") {
-                        searching.toggle(); query = ""
-                        searchFocused = searching
-                    }.buttonStyle(.plain).labelStyle(.iconOnly).help("搜索规则")
-                    Button("批量管理", systemImage: "checklist") {
-                        clear()
-                        batchList = product.lists.currentList(product.way, source: product.source)
-                    }.buttonStyle(.plain).labelStyle(.iconOnly).disabled(!editable || product.rules.isEmpty).help("批量管理")
-                    Button("试算", systemImage: "arrow.triangle.branch") { sheet = .simulate }
-                        .buttonStyle(SplitQuietStyle())
-                    Button("添加规则", systemImage: "plus") { sheet = .compose(nil, .application) }
-                        .buttonStyle(SplitPrimaryStyle()).disabled(!editable)
+                    HStack(spacing: 6) {
+                        Image(systemName: "magnifyingglass")
+                        TextField("搜索规则", text: $query).textFieldStyle(.plain).focused($searchFocused)
+                            .onExitCommand { clear() }
+                        if !query.isEmpty {
+                            Button { clear() } label: { Image(systemName: "xmark.circle.fill") }
+                                .buttonStyle(.plain).accessibilityLabel("清空搜索")
+                        }
+                    }.foregroundStyle(SplitStyle.muted).padding(.horizontal, 10)
+                        .frame(minWidth: 118, idealWidth: 170, maxWidth: 214).frame(height: 34)
+                        .background(SplitStyle.paper, in: .rect(cornerRadius: 9))
+                        .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(searchFocused ? SplitStyle.tint : SplitStyle.separator))
+                    Button("试算", systemImage: "arrow.triangle.branch") { handle(.simulate) }
+                        .buttonStyle(RuleToolStyle()).fixedSize().help("规则试算 ⌘T")
+                    Menu {
+                        Button("查网站走哪条路…", systemImage: "magnifyingglass") { handle(.question) }
+                        Divider()
+                        Button("批量管理", systemImage: "checklist") { handle(.batch) }
+                            .disabled(!editable || product.rules.isEmpty)
+                        Button("撤销规则修改", systemImage: "arrow.uturn.backward") { handle(.undoRule) }
+                            .disabled(!editable || !product.lists.canUndo(product.way, source: product.source))
+                        Divider()
+                        Button("导入规则…", systemImage: "square.and.arrow.down") { handle(.importRules) }.disabled(!editable)
+                        Button("导出当前规则…", systemImage: "square.and.arrow.up") { handle(.exportRules) }
+                            .disabled(!editable || product.rules.isEmpty)
+                    } label: {
+                        Image(systemName: "ellipsis").frame(width: 16).contentShape(.rect)
+                    }.menuStyle(.button).buttonStyle(RuleToolStyle()).menuIndicator(.hidden)
+                        .fixedSize().help("更多规则操作").accessibilityLabel("更多规则操作")
+                    Button("添加规则", systemImage: "plus") { handle(.add(.application)) }
+                        .buttonStyle(SplitPrimaryStyle()).fixedSize().disabled(!editable)
                 }
-            }.frame(height: 38)
+            }.frame(height: 36)
             if batchList != nil { batchBar }
-            else if searching {
-                HStack {
-                    TextField("搜索应用、域名、IP 或地区", text: $query).textFieldStyle(.roundedBorder).focused($searchFocused)
-                        .onExitCommand { clear() }
-                    Button("完成") { clear() }
-                }
-            }
             HStack {
-                Text(error ?? product.auditFailure ?? (batchList != nil ? "批量修改不会改变规则顺序。" : query.isEmpty ? product.ruleGuide : "搜索保留原始序号。清空搜索后可移动规则。"))
+                Text(error ?? product.auditFailure ?? (batchList != nil ? L("批量修改不会改变规则顺序。") : query.isEmpty ? product.ruleGuide : L("搜索保留原始序号。清空搜索后可移动规则。")))
                     .font(.system(size: 13)).foregroundStyle(error == nil && product.auditFailure == nil ? SplitStyle.muted : SplitStyle.amber)
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer()
@@ -216,8 +222,8 @@ struct SplitHome: View {
 
     private var batchBar: some View {
         HStack(spacing: 12) {
-            Text("已选 \(selection.count) 项").fontWeight(.semibold)
-            Button(selection.count == product.rules.count ? "取消全选" : "全选") {
+            Text(L("已选 \(selection.count) 项")).fontWeight(.semibold)
+            Button(selection.count == product.rules.count ? L("取消全选") : L("全选")) {
                 selection = selection.count == product.rules.count ? [] : Set(product.rules.map(\.id))
             }
             Spacer()
@@ -256,7 +262,7 @@ struct SplitHome: View {
                     } else {
                         VStack(spacing: 10) {
                             Text("先添加一条规则").font(.system(size: 15, weight: .semibold))
-                            Text(product.way == .except ? "例如，让微信直连，其他应用继续走 VPN。" : "例如，只让浏览器通过 VPN 连接。")
+                            Text(product.way == .except ? L("例如，让微信直连，其他应用继续走 VPN。") : L("例如，只让浏览器通过 VPN 连接。"))
                                 .foregroundStyle(SplitStyle.muted)
                             HStack {
                                 Button("应用", systemImage: "square.grid.2x2") { sheet = .compose(nil, .application) }
@@ -295,26 +301,28 @@ struct SplitHome: View {
         }.scrollBounceBehavior(.basedOnSize)
     }
 
-    private var fallback: some View {
-        HStack(spacing: 10) {
-            Image(systemName: "arrow.turn.down.right")
-            Text("未匹配的连接").fontWeight(.medium)
-            Spacer()
-            if product.source == .app || product.obstacle(.except) != nil {
-                Label(product.fallbackLabel, systemImage: "lock").help(product.obstacle(product.source == .app ? .only : .except) ?? "")
-            } else {
-                Button { sheet = .fallback } label: {
-                    HStack { Text(product.fallbackLabel); Image(systemName: "chevron.down").font(.caption) }
-                }.buttonStyle(.plain).help("复制当前规则并调整未匹配走法")
+    private var footer: some View {
+        HStack(spacing: 9) {
+            if !product.needsFile {
+                Image(systemName: "arrow.turn.down.right")
+                Text("未匹配的连接")
+                if product.source == .app || product.obstacle(.except) != nil {
+                    Label(product.fallbackLabel, systemImage: "lock").help(product.obstacle(product.source == .app ? .only : .except) ?? "")
+                } else {
+                    Button { sheet = .fallback } label: {
+                        HStack { Text(product.fallbackLabel); Image(systemName: "chevron.down").font(.caption) }
+                    }.buttonStyle(.plain).help("复制当前规则并调整未匹配走法")
+                }
             }
-        }.font(.system(size: 13)).foregroundStyle(SplitStyle.muted).padding(.horizontal, 16).frame(height: 40)
-            .background(SplitStyle.groove, in: .rect(cornerRadius: 12)).padding(.top, 8)
+            Spacer()
+            VersionButton(version: version)
+        }.font(.system(size: 12.5)).foregroundStyle(SplitStyle.muted).padding(.horizontal, 6).frame(height: 42)
     }
 
     private var chooser: some View {
         VStack(spacing: 7) {
             SplitIcon(symbol: "doc", size: 52).padding(.bottom, 6)
-            Text("把 \(product.source.fileExtension) 文件拖到这里").font(.system(size: 17, weight: .semibold))
+            Text(L("把 \(product.source.fileExtension) 文件拖到这里")).font(.system(size: 17, weight: .semibold))
             Text("文件由 VPN 提供方给你，只保存在这台 Mac。").foregroundStyle(SplitStyle.muted).padding(.bottom, 10)
             Button("选择文件…") { sheet = .connect(nil) }.buttonStyle(SplitPrimaryStyle())
         }.frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -324,32 +332,29 @@ struct SplitHome: View {
             .padding(.top, 14)
     }
 
-    private var footer: some View {
-        HStack {
-            Button("查网站走哪条路", systemImage: "magnifyingglass") { sheet = .question }
-            Spacer()
-            if !product.needsFile {
-                Button("管理方案", systemImage: "square.stack.3d.up") { sheet = .plan }
-                Spacer()
-                Menu("导入或导出规则") {
-                    Button("导入规则…") { transfer(importing: true) }
-                    Button("导出当前规则…") { transfer(importing: false) }.disabled(product.rules.isEmpty)
-                }.menuStyle(.button).menuIndicator(.hidden).fixedSize().disabled(!editable)
-            }
-        }.buttonStyle(.plain).font(.system(size: 13)).foregroundStyle(SplitStyle.muted).frame(height: 52)
-    }
-
     // MARK: Actions
 
     private func locate(_ id: UUID) { clear(); scrollTo = id }
-    private func clear() { error = nil; query = ""; searching = false; endBatch() }
+    private func clear() { error = nil; query = ""; searchFocused = false; endBatch() }
     private func attempt(_ work: () throws -> Void) {
         error = nil
         do { try work() } catch { self.error = RuleListEditor.message(error) }
     }
     private func enable(_ rule: ExternalSavedRule, _ on: Bool) { attempt { try editor.enable(rule, on) } }
     private func handle(_ request: SplitProduct.Request) {
+        guard sheet == nil, !transferring else { return }
         switch request {
+        case .plan: if !product.needsFile { sheet = .plan }
+        case .find: endBatch(); searchFocused = true
+        case .batch:
+            guard editable, !product.needsFile, !product.rules.isEmpty else { return }
+            clear()
+            batchList = product.lists.currentList(product.way, source: product.source)
+        case .undoRule:
+            guard editable, product.lists.canUndo(product.way, source: product.source) else { return }
+            attempt { try product.lists.undo(product.way, source: product.source) }
+        case .importRules, .exportRules:
+            if !product.needsFile { transfer(importing: request == .importRules) }
         case .add(let wanted):
             guard editable, !product.needsFile else { return }
             sheet = .compose(nil, wanted)
@@ -368,7 +373,7 @@ struct SplitHome: View {
         openSettings()
     }
     private func chooseFile() {
-        guard let url = ConnectionImportSheet.panel("选择添加这个连接时用的 .conf 文件").first else { return }
+        guard let url = ConnectionImportSheet.panel(L("选择添加这个连接时用的 .conf 文件")).first else { return }
         product.supply(url)
     }
     /// Applications and web addresses go to the list, a VPN file starts an import.
@@ -452,13 +457,13 @@ struct SplitPermissionCard: View {
     var body: some View {
         SplitPanel {
             VStack(alignment: .leading, spacing: 12) {
-                if applications { line("网络扩展", service ? "用来处理你选中的应用和地区。" : "用来连接你添加的 VPN。", split.extensionStatus == .enabled) }
+                if applications { line(L("网络扩展"), service ? L("用来处理你选中的应用和地区。") : L("用来连接你添加的 VPN。"), split.extensionStatus == .enabled) }
                 if applications && service {
                     Text("开启前会试着连接 223.5.5.5，确认能直接上网。对方能看到你的公网 IP。").font(.callout).foregroundStyle(SplitStyle.muted)
                 }
-                if service { line("后台服务", "只在开启期间添加临时设置，关闭后撤销。", split.serviceStatus == .enabled) }
+                if service { line(L("后台服务"), L("只在开启期间添加临时设置，关闭后撤销。"), split.serviceStatus == .enabled) }
                 HStack {
-                    Text("在「\(ApplicationSplit.extensionSettingsPath)」里打开 VPN Splitter。").foregroundStyle(SplitStyle.muted)
+                    Text(L("在「\(ApplicationSplit.extensionSettingsPath)」里打开 VPN Splitter。")).foregroundStyle(SplitStyle.muted)
                         .fixedSize(horizontal: false, vertical: true)
                     Spacer()
                     Button("打开系统设置") { split.openExtensionSettings() }.buttonStyle(SplitPrimaryStyle())
@@ -472,7 +477,7 @@ struct SplitPermissionCard: View {
             Text(title).fontWeight(.semibold)
             Text(detail).foregroundStyle(SplitStyle.muted)
             Spacer()
-            Text(done ? "已允许" : "等你允许").foregroundStyle(done ? SplitStyle.mint : SplitStyle.amber)
+            Text(done ? L("已允许") : L("等你允许")).foregroundStyle(done ? SplitStyle.mint : SplitStyle.amber)
         }
     }
 }

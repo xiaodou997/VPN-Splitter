@@ -63,7 +63,7 @@ struct OpenSourceSheet: View {
             VStack(alignment: .leading, spacing: 10) {
                 Text(component.copyright)
                 if !component.note.isEmpty { Text(component.note) }
-                if !component.source.isEmpty { Text("来源：" + component.source) }
+                if !component.source.isEmpty { Text(L("来源：") + component.source) }
                 Divider()
                 Text(component.text).font(.system(size: 11, design: .monospaced))
             }.textSelection(.enabled).fixedSize(horizontal: false, vertical: true)

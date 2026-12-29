@@ -12,7 +12,7 @@ struct ApplicationFamily: Equatable, Sendable {
     var versions: [String] {
         builds.enumerated().map { index, app in
             let version = app.version.map { " · " + $0 } ?? ""
-            return app.displayName + version + (multiple ? "（版本 \(index + 1)）" : "")
+            return app.displayName + version + (multiple ? L("（版本 \(index + 1)）") : "")
         }
     }
 
@@ -34,15 +34,15 @@ struct ApplicationFamily: Equatable, Sendable {
         guard let first = items.first else { return nil }
         builds = items
         if let bad = items.first(where: { $0.problem != nil || $0.verifiedCode?.count != 20 }) {
-            problem = bad.problem ?? "无法核实应用签名"
+            problem = bad.problem ?? L("无法核实应用签名")
             return
         }
         guard !Self.isHandler(first.displayName, id: first.id) else {
-            problem = "仅用于打开链接，请选择 Claude Code 命令行程序"
+            problem = L("仅用于打开链接，请选择 Claude Code 命令行程序")
             return
         }
         guard items.allSatisfy({ $0.id == first.id && $0.team == first.team && $0.command == first.command }) else {
-            problem = "签名标识相同，但开发者或程序类型不同，不能合并"
+            problem = L("签名标识相同，但开发者或程序类型不同，不能合并")
             return
         }
         var seen = Set<Data>()
@@ -51,7 +51,7 @@ struct ApplicationFamily: Equatable, Sendable {
             return seen.insert(code).inserted
         }
         if builds.count > 1, first.team?.isEmpty != false {
-            problem = "多个版本没有可核实的共同开发者"
+            problem = L("多个版本没有可核实的共同开发者")
             return
         }
         problem = nil
@@ -108,19 +108,19 @@ struct ApplicationIssue: Identifiable, Equatable, Sendable {
     var detail: String {
         switch reason {
         case .invalid(let text): text
-        case .handler: "这是打开链接的启动器。请改用已验签的 Claude Code 命令行程序。"
-        case .confirm: "发现同一开发者的多个版本，需确认是否一起处理。"
-        case .signer: "开发者签名已变化，请核实来源后移除并重新添加。"
+        case .handler: L("这是打开链接的启动器。请改用已验签的 Claude Code 命令行程序。")
+        case .confirm: L("发现同一开发者的多个版本，需确认是否一起处理。")
+        case .signer: L("开发者签名已变化，请核实来源后移除并重新添加。")
         }
     }
-    var label: String { "第 \(number) 条「\(name)」" }
+    var label: String { L("第 \(number) 条「\(name)」") }
 }
 
 struct ApplicationIssues: Error, Sendable {
     let items: [ApplicationIssue]
     var message: String {
-        guard let first = items.first else { return "请重新检查应用规则。" }
-        return first.label + "：" + first.detail + (items.count > 1 ? " 另有 \(items.count - 1) 条需要处理。" : "")
+        guard let first = items.first else { return L("请重新检查应用规则。") }
+        return first.label + "：" + first.detail + (items.count > 1 ? L(" 另有 \(items.count - 1) 条需要处理。") : "")
     }
 }
 
@@ -146,21 +146,21 @@ struct ApplicationAudit: Sendable {
             guard rule.enabled, let owner = rule.sourceApp else { continue }
             let reason: ApplicationIssue.Reason?
             if owner.identifier.lowercased().hasPrefix("io.github.xiaodou997.vpnsplitter") {
-                reason = .invalid("不能选择 VPN Splitter 自身")
+                reason = .invalid(L("不能选择 VPN Splitter 自身"))
             } else if rule.kind == .application, direct[owner.identifier, default: []].count > 1 {
-                reason = .invalid("同一个应用有重复规则，请保留一条")
+                reason = .invalid(L("同一个应用有重复规则，请保留一条"))
             } else if let family = families[owner.identifier] {
                 if ApplicationFamily.isHandler(owner.name, id: owner.identifier) {
                     reason = family.first.command && family.problem == nil ? .handler :
-                        .invalid("这是打开链接的启动器，未找到已验签的 Claude Code 命令行程序")
+                        .invalid(L("这是打开链接的启动器，未找到已验签的 Claude Code 命令行程序"))
                 } else if let problem = family.problem { reason = .invalid(problem) }
                 else if let saved = previous.first(where: { $0.rule == rule.id && $0.owner == owner.identifier }),
                         saved.team != family.first.team { reason = .signer }
                 else if !family.builds.contains(where: { $0.displayName == owner.name }) {
-                    reason = .invalid("应用名称已变化，请重新选择")
+                    reason = .invalid(L("应用名称已变化，请重新选择"))
                 } else if let consent { reason = consent.check(family, row: rule.id) }
                 else { reason = family.multiple ? .confirm : nil }
-            } else { reason = .invalid("未找到应用，请确认已安装或重新选择") }
+            } else { reason = .invalid(L("未找到应用，请确认已安装或重新选择")) }
             if let reason { issues.append(.init(id: rule.id, number: i + 1, name: owner.name, reason: reason)) }
         }
     }

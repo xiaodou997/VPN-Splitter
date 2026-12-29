@@ -8,7 +8,7 @@ import ProviderConfiguration
 enum SplitSource: String, CaseIterable {
     /// The VPN of another application, which this app neither connects nor disconnects.
     case app, openVPN, wireGuard
-    var name: String { kind?.name ?? "VPN 应用" }
+    var name: String { kind?.name ?? L("VPN 应用") }
     var kind: ManagedProtocol? {
         switch self { case .app: nil; case .openVPN: .openVPN; case .wireGuard: .wireGuard }
     }
@@ -21,14 +21,14 @@ enum SplitPosition: String, CaseIterable {
     case off, except, only
     init(_ way: SplitWay) { self = way == .except ? .except : .only }
     var way: SplitWay? { switch self { case .off: nil; case .except: .except; case .only: .only } }
-    var name: String { switch self { case .off: "关闭"; case .except: "默认 VPN"; case .only: "默认直连" } }
+    var name: String { switch self { case .off: L("关闭"); case .except: L("默认 VPN"); case .only: L("默认直连") } }
 
     /// The title describes unlisted traffic. The subtitle describes what the list changes.
     func detail(for source: SplitSource) -> String {
         switch self {
-        case .off: source == .app ? "不分流" : "不连接"
-        case .except: "选中的直连"
-        case .only: "选中的走 VPN"
+        case .off: source == .app ? L("不分流") : L("不连接")
+        case .except: L("选中的直连")
+        case .only: L("选中的走 VPN")
         }
     }
 }
@@ -36,7 +36,7 @@ enum SplitPosition: String, CaseIterable {
 /// What a list selects.
 enum SplitKind: String, CaseIterable {
     case application, site, address, region
-    var name: String { switch self { case .application: "应用"; case .site: "网站"; case .address: "IP"; case .region: "地区" } }
+    var name: String { switch self { case .application: L("应用"); case .site: L("网站"); case .address: "IP"; case .region: L("地区") } }
     var symbol: String {
         switch self { case .application: "square.grid.2x2"; case .site: "globe"; case .address: "server.rack"; case .region: "map" }
     }
@@ -45,7 +45,7 @@ enum SplitKind: String, CaseIterable {
     }
     /// What the proxy carries out of these, as a sentence names it.
     static func proxied(_ rules: [ExternalSavedRule]) -> String {
-        [SplitKind.application, .region].filter { kind in rules.contains { SplitKind($0.kind) == kind } }.map(\.name).joined(separator: "和")
+        [SplitKind.application, .region].filter { kind in rules.contains { SplitKind($0.kind) == kind } }.map(\.name).joined(separator: L("和"))
     }
 }
 
@@ -77,11 +77,11 @@ struct SplitEffect: Equatable {
 extension SplitWay {
     var name: String { SplitPosition(self).name }
     /// What happens to the entries.
-    var entry: String { self == .except ? "不走 VPN" : "走 VPN" }
+    var entry: String { self == .except ? L("不走 VPN") : L("走 VPN") }
     func consequence(_ count: Int) -> String {
         switch self {
-        case .except: count == 0 ? "全部流量都走 VPN" : "选中的 \(count) 项直接连接，其他都走 VPN"
-        case .only: "选中的 \(count) 项走 VPN，其他都直接连接"
+        case .except: count == 0 ? L("全部流量都走 VPN") : L("选中的 \(count) 项直接连接，其他都走 VPN")
+        case .only: L("选中的 \(count) 项走 VPN，其他都直接连接")
         }
     }
 }

@@ -16,12 +16,12 @@ struct SiteAnswer: Equatable {
         case invalid, network, unsupported, failed, slow, unanswered(String)
         var message: String {
             switch self {
-            case .invalid: "没有看懂这个网址。请填一个网站、IPv4 或 IPv6 地址，例如 example.com。"
-            case .network: "这里一次只能查一个地址，不能查网段。"
-            case .unsupported: "请填一个不带接口名称的 IPv6 单播地址。暂不支持链路本地和映射地址。"
-            case .failed: "系统未能完成地址查询，请检查网络后再试。"
-            case .slow: "查地址用了太久，请检查网络后再试。"
-            case .unanswered(let name): "这台 Mac 的 DNS 没有给出「\(name)」的 IPv4 或 IPv6 地址。请检查网址和网络。"
+            case .invalid: L("没有看懂这个网址。请填一个网站、IPv4 或 IPv6 地址，例如 example.com。")
+            case .network: L("这里一次只能查一个地址，不能查网段。")
+            case .unsupported: L("请填一个不带接口名称的 IPv6 单播地址。暂不支持链路本地和映射地址。")
+            case .failed: L("系统未能完成地址查询，请检查网络后再试。")
+            case .slow: L("查地址用了太久，请检查网络后再试。")
+            case .unanswered(let name): L("这台 Mac 的 DNS 没有给出「\(name)」的 IPv4 或 IPv6 地址。请检查网址和网络。")
             }
         }
     }
@@ -77,7 +77,7 @@ struct SiteAnswer: Equatable {
         let codes = ways.map { now.region($0.address) }, wanted = Set(now.rules.filter { $0.enabled && $0.kind == .region }.map(\.target))
         var seen: [String] = []
         for code in codes.compactMap({ $0 }) where !seen.contains(code) { seen.append(code) }
-        places = seen.map(RegionName.of).joined(separator: "、")
+        places = seen.map(RegionName.of).joined(separator: L("、"))
         let chosen = codes.map { $0.map(wanted.contains) == true }
         // A name in the list has its own routes. The rest of the answer is about them.
         let byRegion = !isListed && chosen.contains(true)
@@ -85,33 +85,32 @@ struct SiteAnswer: Equatable {
 
         let (asks, does) = (Self.words(entry), Self.words(path))
         switch listed {
-        case .yes: list = "在清单里，要求\(asks)"
-        case .off: list = "在清单里，但开关关着"
-        case .related, .no: list = "不在清单里"
+        case .yes: list = L("在清单里，要求\(asks)")
+        case .off: list = L("在清单里，但开关关着")
+        case .related, .no: list = L("不在清单里")
         }
-        title = path == .vpn && external ? "走原来的 VPN" : does
+        title = path == .vpn && external ? L("走原来的 VPN") : does
         reason = ""
-        if case .related(let name) = listed {
-            notes.append("清单里有「\(name)」，" + (Wildcard.covers(name, target.target) ? "它只代表自己。要包括子域名，请填 *.\(name)。" : "但它不包括「\(target.target)」。"))
+        if case .related(let name) = listed, !byRegion {
+            notes.append(L("清单里有「\(name)」，") + (Wildcard.covers(name, target.target) ? L("它只代表自己。要包括子域名，请填 *.\(name)。") : L("但它不包括「\(target.target)」。")))
         }
-        if now.systemProxy { notes.append("这台 Mac 设置了系统代理。浏览器等应用会先连到代理，之后走哪条路由代理决定。") }
+        if now.systemProxy { notes.append(L("这台 Mac 设置了系统代理。浏览器等应用会先连到代理，之后走哪条路由代理决定。")) }
 
         if byRegion {
-            let whole = !chosen.contains(false), name = whole ? places : "选中的地区"
-            list = "地区「\(seen.filter(wanted.contains).map(RegionName.of).joined(separator: "、"))」在清单里"
-            notes.removeAll { $0.hasPrefix("清单里有") }
+            let whole = !chosen.contains(false), name = whole ? places : L("选中的地区")
+            list = L("地区「\(seen.filter(wanted.contains).map(RegionName.of).joined(separator: L("、")))」在清单里")
             if !now.on {
                 reason = Self.off(path, external)
-                later = "切换到「\(now.way.name)」后，" + (whole ? "它会\(asks)，因为它的地址在\(name)。" : "它的几个地址只有一部分在\(name)，走哪条路要看连到哪一个。")
+                later = L("切换到「\(now.way.name)」后，") + (whole ? L("它会\(asks)，因为它的地址在\(name)。") : L("它的几个地址只有一部分在\(name)，走哪条路要看连到哪一个。"))
             } else if !now.relays {
                 differs = true
-                reason = "它的地址在\(name)，清单要求\(asks)，但地区现在没有生效。"
+                reason = L("它的地址在\(name)，清单要求\(asks)，但地区现在没有生效。")
             } else if whole {
-                path = entry; title = entry == .vpn && external ? "走原来的 VPN" : asks
-                reason = "它的地址在\(name)，地区规则预计让它\(asks)。下面列出代理处理前的系统选路。"
+                path = entry; title = entry == .vpn && external ? L("走原来的 VPN") : asks
+                reason = L("它的地址在\(name)，地区规则预计让它\(asks)。下面列出代理处理前的系统选路。")
             } else {
-                path = .unclear; title = "看连到哪个地址"
-                reason = "它有几个地址，只有一部分在清单选中的地区。打开它时连到哪一个，由应用决定。"
+                path = .unclear; title = L("看连到哪个地址")
+                reason = L("它有几个地址，只有一部分在清单选中的地区。打开它时连到哪一个，由应用决定。")
             }
             return
         }
@@ -121,35 +120,35 @@ struct SiteAnswer: Equatable {
         // What the list names, and an address that the VPN takes anyway, goes there for every application.
         if now.way == .only, applications, !isListed, !now.on || path == .direct {
             if now.on {
-                path = .unclear; title = "看由哪个应用打开"
-                reason = "选中的应用打开它时走 VPN，其他应用按下面的方式连接。"
+                path = .unclear; title = L("看由哪个应用打开")
+                reason = L("选中的应用打开它时走 VPN，其他应用按下面的方式连接。")
             } else {
                 reason = Self.off(path, external)
-                later = "打开后，选中的应用打开它时走 VPN，其他应用直接连接。"
+                later = L("打开后，选中的应用打开它时走 VPN，其他应用直接连接。")
             }
             return
         }
         if now.way == .except, now.on, applications {
-            notes.append("清单里的应用打开它时直接连接，和这里的结果无关。")
+            notes.append(L("清单里的应用打开它时直接连接，和这里的结果无关。"))
         }
         guard path != .unclear else {
             if ways.allSatisfy({ $0.way == .none }) {
-                title = "没有可用路径"; reason = "系统当前没有可用的 IPv4 路径。"
+                title = L("没有可用路径"); reason = L("系统当前没有可用的 IPv4 路径。")
             } else if ways.contains(where: { $0.way == .unknown }) {
-                reason = "系统没有说明会怎样连接它。请过一会儿再查。"
+                reason = L("系统没有说明会怎样连接它。请过一会儿再查。")
             } else {
-                reason = "它有几个地址，现在走的路不一样。打开它时连到哪一个，由应用决定。"
+                reason = L("它有几个地址，现在走的路不一样。打开它时连到哪一个，由应用决定。")
                 differs = isListed && now.on
             }
             return
         }
         guard now.on else {
             reason = Self.off(path, external)
-            let start = "切换到「\(now.way.name)」后", after = isListed ? entry : other
+            let start = L("切换到「\(now.way.name)」后"), after = isListed ? entry : other
             var disabled = false
             if case .off = listed { disabled = true }
-            later = (disabled ? "它在清单里，但开关关着。" : "") + (after != path ? "\(start)，它会\(Self.words(after))。"
-                : isListed || disabled ? "\(start)不变。" : "\(start)不变，它不在清单里。")
+            later = (disabled ? L("它在清单里，但开关关着。") : "") + (after != path ? L("\(start)，它会\(Self.words(after))。")
+                : isListed || disabled ? L("\(start)不变。") : L("\(start)不变，它不在清单里。"))
             return
         }
 
@@ -158,25 +157,25 @@ struct SiteAnswer: Equatable {
             blocks.first { block in ways.allSatisfy { block.contains($0.address) } }
         }
         let local = ways.allSatisfy { !ExternalPlanner.publicApplicationHost($0.address) }
-        let absent = if case .off = listed { "它在清单里，但开关关着" } else { "它不在清单里" }
+        let absent = if case .off = listed { L("它在清单里，但开关关着") } else { L("它不在清单里") }
         switch (isListed, path == (isListed ? entry : other)) {
-        case (true, true): reason = "它在清单里，已经生效。"
+        case (true, true): reason = L("它在清单里，已经生效。")
         case (true, false):
             differs = true
-            reason = "清单要求它\(asks)，但现在没有生效。"
+            reason = L("清单要求它\(asks)，但现在没有生效。")
             if external, ways.contains(where: { ExternalPlanner.isUnroutableForDirect($0.address) }) {
-                reason += "原来的 VPN 给它的是虚拟地址，不能按网站直接连接。请改填 IP，或在原来的 VPN 里关闭虚拟 DNS（fake-ip）。"
+                reason += L("原来的 VPN 给它的是虚拟地址，不能按网站直接连接。请改填 IP，或在原来的 VPN 里关闭虚拟 DNS（fake-ip）。")
             } else if target.kind == .domain {
-                reason += "它的地址可能刚换过，请过一分钟再查。仍然这样时，关闭后再打开。"
-            } else { reason += "请关闭后再打开。" }
-        case (false, true): reason = external ? "\(absent)，跟随原来的 VPN。之后怎样转发由那个应用决定。" : "\(absent)，所以\(does)。"
+                reason += L("它的地址可能刚换过，请过一分钟再查。仍然这样时，关闭后再打开。")
+            } else { reason += L("请关闭后再打开。") }
+        case (false, true): reason = external ? L("\(absent)，跟随原来的 VPN。之后怎样转发由那个应用决定。") : L("\(absent)，所以\(does)。")
         case (false, false):
-            if let block = covered(blocks) { reason = "它的地址在清单的 \(block.shortText) 里，所以也\(does)。" }
+            if let block = covered(blocks) { reason = L("它的地址在清单的 \(block.shortText) 里，所以也\(does)。") }
             else if covered(now.routes) != nil || ways.allSatisfy({ way in now.routes.contains { $0.contains(way.address) } }) {
-                reason = "它和清单里的网站用着同一个 IP，所以也\(does)。"
-            } else if local, path == .direct { reason = "它是本地网络里的地址，不经过 VPN。" }
-            else if external { reason = "\(absent)，但原来的 VPN 没有接管这个地址。" }
-            else { reason = "\(absent)，但它的地址现在\(does)，可能和清单里的某个网站用着同一个 IP。" }
+                reason = L("它和清单里的网站用着同一个 IP，所以也\(does)。")
+            } else if local, path == .direct { reason = L("它是本地网络里的地址，不经过 VPN。") }
+            else if external { reason = L("\(absent)，但原来的 VPN 没有接管这个地址。") }
+            else { reason = L("\(absent)，但它的地址现在\(does)，可能和清单里的某个网站用着同一个 IP。") }
         }
     }
 
@@ -197,22 +196,22 @@ struct SiteAnswer: Equatable {
     }
     private static func off(_ path: Path, _ external: Bool) -> String {
         switch (path, external) {
-        case (.vpn, true): "现在没有分流，原来的 VPN 接管了它。"
-        case (.direct, true): "现在没有分流。原来的 VPN 没有连接，或没有接管它。"
-        case (.vpn, false): "这个连接没有打开，是这台 Mac 上的其他 VPN 接管了它。"
-        case (.direct, false): "VPN 还没有连接。"
-        case (.unclear, _): "没有开启。"
+        case (.vpn, true): L("现在没有分流，原来的 VPN 接管了它。")
+        case (.direct, true): L("现在没有分流。原来的 VPN 没有连接，或没有接管它。")
+        case (.vpn, false): L("这个连接没有打开，是这台 Mac 上的其他 VPN 接管了它。")
+        case (.direct, false): L("VPN 还没有连接。")
+        case (.unclear, _): L("没有开启。")
         }
     }
     private static func words(_ path: Path) -> String {
-        switch path { case .vpn: "走 VPN"; case .direct: "直接连接"; case .unclear: "不确定" }
+        switch path { case .vpn: L("走 VPN"); case .direct: L("直接连接"); case .unclear: L("不确定") }
     }
     static func words(_ way: Way) -> String {
         switch way {
         case .tunnel(let name): "VPN（\(name)）"
-        case .direct(let name): "直接连接（\(name)）"
-        case .none: "没有可用的网络"
-        case .unknown: "系统没有说明"
+        case .direct(let name): L("直接连接（\(name)）")
+        case .none: L("没有可用的网络")
+        case .unknown: L("系统没有说明")
         }
     }
 }
@@ -326,7 +325,7 @@ final class SiteQuery: ObservableObject {
     func invalidate() {
         guard state != .idle else { return }
         job?.cancel(); job = nil
-        state = .failed("网络或分流设置已变化，请重新查询。")
+        state = .failed(L("网络或分流设置已变化，请重新查询。"))
     }
     private func fail(_ error: any Error) { state = .failed((error as? SiteAnswer.Problem ?? .invalid).message) }
 
@@ -355,7 +354,7 @@ struct SiteQuerySheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            SplitHeading(symbol: "arrow.triangle.branch", title: "查网站走哪条路")
+            SplitHeading(symbol: "arrow.triangle.branch", title: L("查网站走哪条路"))
             HStack(spacing: 10) {
                 TextField("网址、IPv4 或 IPv6 地址", text: $text).textFieldStyle(.roundedBorder).controlSize(.large).focused($focused)
                     .onSubmit(ask)
@@ -393,7 +392,7 @@ struct SiteQuerySheet: View {
     private func ask() {
         error = nil
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-        guard events.subscribe(site: true) else { error = "无法确认网络状态，请稍后重试。"; return }
+        guard events.subscribe(site: true) else { error = L("无法确认网络状态，请稍后重试。"); return }
         query.ask(text, product)
     }
 
@@ -402,7 +401,7 @@ struct SiteQuerySheet: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 10) {
                 if let notice = answer.notice { SplitNotice(text: notice, warning: true) }
-                if answer.proxy { SplitNotice(text: "这台 Mac 设置了系统代理。应用可能先连接代理，之后的路径由代理决定。") }
+                if answer.proxy { SplitNotice(text: L("这台 Mac 设置了系统代理。应用可能先连接代理，之后的路径由代理决定。")) }
                 ForEach(answer.sections, id: \.family) { section in
                     SplitPanel {
                         VStack(alignment: .leading, spacing: 6) {
@@ -415,15 +414,15 @@ struct SiteQuerySheet: View {
                                 Text(section.detail).foregroundStyle(SplitStyle.muted).lineSpacing(2).fixedSize(horizontal: false, vertical: true)
                             }
                         }.padding(12).frame(maxWidth: .infinity, alignment: .leading)
-                        if !section.list.isEmpty { Divider(); SplitFact(title: "清单", value: section.list) }
-                        if !section.places.isEmpty { Divider(); SplitFact(title: "地址所在的地区", value: section.places) }
+                        if !section.list.isEmpty { Divider(); SplitFact(title: L("清单"), value: section.list) }
+                        if !section.places.isEmpty { Divider(); SplitFact(title: L("地址所在的地区"), value: section.places) }
                         ForEach(section.rows.prefix(2), id: \.address) { row in
                             Divider()
                             SplitFact(title: row.address, value: row.way).textSelection(.enabled)
                         }
                         if section.rows.count > 2 {
                             Divider()
-                            DisclosureGroup("另有 \(section.rows.count - 2) 个地址") {
+                            DisclosureGroup(L("另有 \(section.rows.count - 2) 个地址")) {
                                 ForEach(section.rows.dropFirst(2), id: \.address) { row in
                                     SplitFact(title: row.address, value: row.way).textSelection(.enabled)
                                 }

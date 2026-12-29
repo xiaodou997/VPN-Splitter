@@ -239,13 +239,13 @@ final class SplitSwitch: ObservableObject {
             }
             edited = false; renewed = false
             let list: SavedSplitList
-            do { list = try await saved() } catch { return end(.init(text: "清单没有保存成功，请检查后重新开启。")) }
+            do { list = try await saved() } catch { return end(.init(text: L("清单没有保存成功，请检查后重新开启。"))) }
             do { try split.routes.ipv6.begin(list.enabledRules) }
             catch { return end(.init(text: RuleListEditor.message(error), remedy: .advanced)) }
             let apps = split.routes.ipv6.active || !Self.half(list, apps: true).isEmpty, targets = !Self.half(list, apps: false).isEmpty
             guard apps || targets else {
                 ran = [] // The user switched off the last one.
-                return end(.init(text: "清单里没有打开的项目，已关闭。"))
+                return end(.init(text: L("清单里没有打开的项目，已关闭。")))
             }
             // Check before either half starts. A broken app rule cannot silently leave
             // only the site exceptions active, including on a live rule change.
@@ -337,7 +337,7 @@ final class SplitSwitch: ObservableObject {
         defer { if allowed() { if apps { allowedApps = true }; allowedService = true } }
         if allowed() { return nil }
         guard apps ? !allowedApps : !allowedService else {
-            return .init(text: "系统权限已被关闭，分流已停止。重新允许后再开启。", remedy: .permissions)
+            return .init(text: L("系统权限已被关闭，分流已停止。重新允许后再开启。"), remedy: .permissions)
         }
         stage = .asking
         if apps { split.activate(list, consent: true) } else { split.manageService(remove: false) }
@@ -349,7 +349,7 @@ final class SplitSwitch: ObservableObject {
                 await split.refreshExtensionStatus()
                 if allowed() { return nil }
                 guard ContinuousClock.now < limit else {
-                    return .init(text: "没有等到系统授权，尚未开启。允许后再点一次即可。", remedy: .permissions)
+                    return .init(text: L("没有等到系统授权，尚未开启。允许后再点一次即可。"), remedy: .permissions)
                 }
             }
             await signal.wait(pace.approval)
@@ -411,8 +411,8 @@ final class SplitSwitch: ObservableObject {
                 if part { apps = false } else { targets = false }
                 guard apps || targets else { return .ended(Self.explain(reason)) }
                 // The other half does what the user asked for. It goes on.
-                let what = part ? SplitKind.proxied(list.enabledRules) : "网站和 IP ", worked = ran.remove(part ? .apps : .sites) != nil
-                problem = .init(text: what + (worked ? "的分流已停止。" : "没有开启。") + Self.explain(reason).text, remedy: Self.explain(reason).remedy)
+                let what = part ? SplitKind.proxied(list.enabledRules) : L("网站和 IP "), worked = ran.remove(part ? .apps : .sites) != nil
+                problem = .init(text: what + (worked ? L("的分流已停止。") : L("没有开启。")) + Self.explain(reason).text, remedy: Self.explain(reason).remedy)
                 if worked { onStop?(.half(what)) }
             }
             if apps, split.phase == .running { ran.insert(.apps) }

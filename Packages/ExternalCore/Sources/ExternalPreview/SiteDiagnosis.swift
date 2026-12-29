@@ -57,14 +57,14 @@ struct SitePaths<Address: Hashable & Sendable>: Sendable {
     var comparison: ExternalIPv6PathProbe.Comparison?
 
     var systemTitle: String {
-        if truncated { return "仅检查前 32 个地址" }
+        if truncated { return L("仅检查前 32 个地址") }
         switch SiteAnswer.path(ways) {
-        case .direct: return "直接连接"
-        case .vpn: return "走隧道"
+        case .direct: return L("直接连接")
+        case .vpn: return L("走隧道")
         case .unclear:
-            if ways.allSatisfy({ $0 == .none }) { return "没有可用路径" }
-            if ways.contains(.unknown) { return "无法确定" }
-            return "各地址走法不同"
+            if ways.allSatisfy({ $0 == .none }) { return L("没有可用路径") }
+            if ways.contains(.unknown) { return L("无法确定") }
+            return L("各地址走法不同")
         }
     }
 
@@ -112,7 +112,7 @@ struct SiteDiagnosis: Equatable {
         }
         if let v4, let rule = target.rule {
             if let issue = v4.issue {
-                sections.append(.init(family: "IPv4", title: issue.rawValue, warning: issue != .empty))
+                sections.append(.init(family: "IPv4", title: NSLocalizedString(issue.rawValue, comment: ""), warning: issue != .empty))
             } else {
                 var situation = now
                 situation.systemProxy = false // Shown once for both families.
@@ -122,9 +122,9 @@ struct SiteDiagnosis: Equatable {
                                       warning: answer.differs || v4.truncated || SiteAnswer.path(v4.ways) == .unclear,
                                       list: answer.list, places: answer.places, notes: answer.notes)
                 if let later = answer.later { section.detail += later }
-                if v4.truncated { section.detail = "其余地址的走法尚未确认。" }
+                if v4.truncated { section.detail = L("其余地址的走法尚未确认。") }
                 if ordered {
-                    section = .init(family: "IPv4", title: v4.systemTitle, detail: "这里显示代理处理前的选路。请用「试算」核对应用和规则顺序。",
+                    section = .init(family: "IPv4", title: v4.systemTitle, detail: L("这里显示代理处理前的选路。请用「试算」核对应用和规则顺序。"),
                                     rows: answer.rows, warning: v4.truncated, places: answer.places)
                     addable = false
                 }
@@ -133,22 +133,22 @@ struct SiteDiagnosis: Equatable {
         }
         if let v6 {
             if let issue = v6.issue {
-                sections.append(.init(family: "IPv6", title: issue.rawValue, warning: issue != .empty))
+                sections.append(.init(family: "IPv6", title: NSLocalizedString(issue.rawValue, comment: ""), warning: issue != .empty))
             } else {
                 let external = now.source == .app
                 let path = SiteAnswer.path(v6.ways)
                 let rows = zip(v6.addresses, v6.ways).map { ip, way in
-                    let text = if case .tunnel(let id) = way { "隧道（\(id)）" } else { SiteAnswer.words(way) }
+                    let text = if case .tunnel(let id) = way { L("隧道（\(id)）") } else { SiteAnswer.words(way) }
                     return SiteAnswer.Row(address: ip.description, way: text)
                 }
-                let detail = external ? (now.ipv6Active ? "这里是代理处理前的系统选路。应用、地区、网站和 IP 规则可能改变实际走法。" :
-                    "VPN 应用模式只分流 IPv4。IPv6 仍按系统原来的方式连接。")
-                    : "这里只显示系统选路。应用和地区规则、隧道内的处理可能改变实际结果。"
-                let places = Set(v6.addresses.compactMap(now.region6)).sorted().map(RegionName.of).joined(separator: "、")
+                let detail = external ? (now.ipv6Active ? L("这里是代理处理前的系统选路。应用、地区、网站和 IP 规则可能改变实际走法。") :
+                    L("VPN 应用模式只分流 IPv4。IPv6 仍按系统原来的方式连接。"))
+                    : L("这里只显示系统选路。应用和地区规则、隧道内的处理可能改变实际结果。")
+                let places = Set(v6.addresses.compactMap(now.region6)).sorted().map(RegionName.of).joined(separator: L("、"))
                 var section = Section(family: "IPv6", title: v6.systemTitle, detail: detail, rows: rows,
                                       warning: path == .unclear || v6.truncated, places: places)
                 if ordered, now.ipv6Active || !external {
-                    section.list = "按应用和规则顺序处理，请用「试算」核对"
+                    section.list = L("按应用和规则顺序处理，请用「试算」核对")
                 } else if external, now.on, now.ipv6Active, !v6.truncated {
                     let regions = Set(now.rules.filter { $0.enabled && $0.kind == .region }.map(\.target))
                     let hits = v6.addresses.count { ip in
@@ -156,21 +156,21 @@ struct SiteDiagnosis: Equatable {
                             now.region6(ip).map(regions.contains) == true)
                     }
                     let byApp = now.rules.contains { $0.enabled && $0.kind == .application }
-                    section.list = hits == 0 ? (byApp ? "未匹配 IPv6 目标，还要看发起连接的应用" : "没有匹配的 IPv6 目标") :
-                        hits == v6.addresses.count ? "匹配 IPv6 直连规则，出口待验证" : "部分地址匹配 IPv6 直连规则"
+                    section.list = hits == 0 ? (byApp ? L("未匹配 IPv6 目标，还要看发起连接的应用") : L("没有匹配的 IPv6 目标")) :
+                        hits == v6.addresses.count ? L("匹配 IPv6 直连规则，出口待验证") : L("部分地址匹配 IPv6 直连规则")
                 }
                 if external, now.on, !v6.truncated, path == .vpn, let comparison = v6.comparison {
                     switch comparison {
-                    case .hasSource: section.detail += "物理网卡有可选的 IPv6 源地址，尚未验证能否直连。"
-                    case .noPath: section.detail += "物理网卡没有可用的 IPv6 路径。"
-                    case .uncertain: section.detail += "无法确认物理网卡的 IPv6 路径。"
+                    case .hasSource: section.detail += L("物理网卡有可选的 IPv6 源地址，尚未验证能否直连。")
+                    case .noPath: section.detail += L("物理网卡没有可用的 IPv6 路径。")
+                    case .uncertain: section.detail += L("无法确认物理网卡的 IPv6 路径。")
                     }
                 }
                 sections.append(section)
                 if let v4, !v4.truncated, !v6.truncated {
                     switch (SiteAnswer.path(v4.ways), path) {
-                    case (.vpn, .direct): notice = "系统把 IPv4 交给隧道，IPv6 直接连接。"
-                    case (.direct, .vpn): notice = "系统让 IPv4 直接连接，IPv6 走隧道。"
+                    case (.vpn, .direct): notice = L("系统把 IPv4 交给隧道，IPv6 直接连接。")
+                    case (.direct, .vpn): notice = L("系统让 IPv4 直接连接，IPv6 走隧道。")
                     default: break
                     }
                 }

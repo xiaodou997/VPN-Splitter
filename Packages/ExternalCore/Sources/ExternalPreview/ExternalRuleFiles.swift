@@ -26,7 +26,7 @@ enum ExternalRuleFiles {
 
     @MainActor static func choose() async throws -> ExternalRuleTransfer.Incoming? {
         let panel = NSOpenPanel()
-        panel.message = "选择导出的 JSON，或每行一个网站、IPv4 地址或网段的 TXT 文件。"
+        panel.message = L("选择导出的 JSON，或每行一个网站、IPv4 地址或网段的 TXT 文件。")
         panel.allowedContentTypes = [.json, .plainText]
         panel.resolvesAliases = false
         guard await panel.begin() == .OK, let url = panel.url else { return nil }
@@ -36,9 +36,9 @@ enum ExternalRuleFiles {
     @MainActor static func export(_ list: SplitList, way: SplitWay) async throws {
         let data = try ExternalRuleTransfer.encode(list, way: way)
         let panel = NSSavePanel()
-        panel.message = "文件里有你选的应用、网站和 IP，请只分享给信任的人。不含密钥和连接配置。"
+        panel.message = L("文件里有你选的应用、网站和 IP，请只分享给信任的人。不含密钥和连接配置。")
         panel.allowedContentTypes = [.json]
-        panel.nameFieldStringValue = way == .except ? "VPN-Splitter-不走VPN.json" : "VPN-Splitter-走VPN.json"
+        panel.nameFieldStringValue = way == .except ? L("VPN-Splitter-不走VPN.json") : L("VPN-Splitter-走VPN.json")
         guard await panel.begin() == .OK, let url = panel.url else { return }
         try await Task.detached {
             guard url.isFileURL, url.pathExtension.lowercased() == "json" else { throw RuleInputError.format }

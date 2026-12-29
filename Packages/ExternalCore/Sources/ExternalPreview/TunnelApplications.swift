@@ -196,13 +196,13 @@ final class TunnelApplications: ObservableObject {
     }
     /// `what`: applications, regions or both.
     static func message(_ reason: any Error, _ tunnel: ApplicationFlowPlan.Tunnel, _ what: String) -> String {
-        let still = tunnel == .around ? "它们仍走 VPN" : "它们仍直接连接"
+        let still = tunnel == .around ? L("它们仍走 VPN") : L("它们仍直接连接")
         return switch reason {
         case ApplicationSplitFailure.configurationRefused:
-            "macOS 没有添加代理配置，选中的\(what)没有生效，\(still)。请点「重新连接」，并在系统窗口里点「允许」。"
-        case ApplicationSplitFailure.repeatedFailures: "选中的\(what)直接连接时连续失败，现在先走 VPN，过一会儿自动再试。"
-        case _ where passes(reason): "选中的\(what)还没有生效，\(still)。正在自动重试。"
-        default: "选中的\(what)没有生效，\(still)。" + ApplicationSplit.message(reason)
+            L("macOS 没有添加代理配置，选中的\(what)没有生效，\(still)。请点「重新连接」，并在系统窗口里点「允许」。")
+        case ApplicationSplitFailure.repeatedFailures: L("选中的\(what)直接连接时连续失败，现在先走 VPN，过一会儿自动再试。")
+        case _ where passes(reason): L("选中的\(what)还没有生效，\(still)。正在自动重试。")
+        default: L("选中的\(what)没有生效，\(still)。") + ApplicationSplit.message(reason)
         }
     }
 }

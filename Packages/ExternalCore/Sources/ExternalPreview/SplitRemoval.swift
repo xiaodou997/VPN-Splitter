@@ -104,16 +104,16 @@ final class SplitRemoval: ObservableObject {
 
     static func message(_ step: Step, _ error: any Error) -> String {
         switch (step, error) {
-        case (_, ManagedTransferError.busy): "另一个 VPN Splitter 正在运行。请先退出它，再重试。"
-        case (.session, Failure.stillOn): "还没有停下来。请等一会儿再重试。"
-        case (.session, Failure.routes), (.session, ApplicationSplitFailure.leftover): "还不能确认临时设置已经撤销，所以后面的都没有动。请重启这台 Mac 再重试。"
-        case (.session, _): "还不能确认临时设置已经撤销，所以后面的都没有动。\(SiteSplit.message(error))"
-        case (.configurations, _): "没有移除成功。请重试，或在「系统设置 → VPN」里移除名称带 VPN Splitter 的配置。"
-        case (.networkExtension, ApplicationSplitFailure.cancelled): "你取消了系统的确认，后面的都没有动。"
-        case (.networkExtension, ApplicationSplitFailure.restricted): "这台 Mac 的系统策略不允许移除它。请联系管理员。"
-        case (.networkExtension, _): "macOS 没有移除它。请重试，或在「\(ApplicationSplit.extensionSettingsPath)」里关闭 VPN Splitter。"
-        case (.service, _): "没有移除成功。请重试，或在「系统设置 → 通用 → 登录项与扩展」里关闭 VPN Splitter。"
-        case (.data, _): "没有删完。请解锁这台 Mac，再重试。"
+        case (_, ManagedTransferError.busy): L("另一个 VPN Splitter 正在运行。请先退出它，再重试。")
+        case (.session, Failure.stillOn): L("还没有停下来。请等一会儿再重试。")
+        case (.session, Failure.routes), (.session, ApplicationSplitFailure.leftover): L("还不能确认临时设置已经撤销，所以后面的都没有动。请重启这台 Mac 再重试。")
+        case (.session, _): L("还不能确认临时设置已经撤销，所以后面的都没有动。\(SiteSplit.message(error))")
+        case (.configurations, _): L("没有移除成功。请重试，或在「系统设置 → VPN」里移除名称带 VPN Splitter 的配置。")
+        case (.networkExtension, ApplicationSplitFailure.cancelled): L("你取消了系统的确认，后面的都没有动。")
+        case (.networkExtension, ApplicationSplitFailure.restricted): L("这台 Mac 的系统策略不允许移除它。请联系管理员。")
+        case (.networkExtension, _): L("macOS 没有移除它。请重试，或在「\(ApplicationSplit.extensionSettingsPath)」里关闭 VPN Splitter。")
+        case (.service, _): L("没有移除成功。请重试，或在「系统设置 → 通用 → 登录项与扩展」里关闭 VPN Splitter。")
+        case (.data, _): L("没有删完。请解锁这台 Mac，再重试。")
         }
     }
 }
@@ -177,8 +177,8 @@ struct SplitRemovalSheet: View {
                 }
                 if removal.phase == .idle {
                     Divider()
-                    SplitSettingsRow(title: offersConnections ? "同时删除清单、连接和密码" : "同时删除清单", detail: erases
-                        ? "删除后不能恢复。\(offersConnections ? "你的 .ovpn 和 .conf 原文件不受影响。" : "")" : "现在会保留，重新安装后可以继续使用。") {
+                    SplitSettingsRow(title: offersConnections ? L("同时删除清单、连接和密码") : L("同时删除清单"), detail: erases
+                        ? L("删除后不能恢复。\(offersConnections ? L("你的 .ovpn 和 .conf 原文件不受影响。") : "")") : L("现在会保留，重新安装后可以继续使用。")) {
                         Toggle(isOn: $erases) { EmptyView() }.toggleStyle(SplitSwitchStyle()).accessibilityLabel("同时删除保存的内容")
                     }
                 }
@@ -193,10 +193,10 @@ struct SplitRemovalSheet: View {
 
     private var title: String {
         switch removal.phase {
-        case .idle: "卸载 VPN Splitter"
-        case .running: "正在卸载"
-        case .stopped: "还有没移除的部分"
-        case .finished: "已卸载"
+        case .idle: L("卸载 VPN Splitter")
+        case .running: L("正在卸载")
+        case .stopped: L("还有没移除的部分")
+        case .finished: L("已卸载")
         }
     }
     private var steps: [SplitRemoval.Step] {
@@ -204,11 +204,11 @@ struct SplitRemovalSheet: View {
     }
     private var note: String? {
         switch removal.phase {
-        case .idle: "网络扩展和后台服务由这台 Mac 的所有用户共用，会一起移除。"
+        case .idle: L("网络扩展和后台服务由这台 Mac 的所有用户共用，会一起移除。")
         case .running: nil
-        case .stopped: "已经移除的不用再处理。"
-        case .finished: "最后一步：把「应用程序」里的 VPN Splitter 拖到废纸篓。" + (removal.needsRestart ? "重启这台 Mac 后，网络扩展才会完全移除。" : "") +
-            (removal.keepsData ? "清单\(offersConnections ? "、连接和密码" : "")还保留着，重新安装后可以继续使用。" : "")
+        case .stopped: L("已经移除的不用再处理。")
+        case .finished: L("最后一步：把「应用程序」里的 VPN Splitter 拖到废纸篓。") + (removal.needsRestart ? L("重启这台 Mac 后，网络扩展才会完全移除。") : "") +
+            (removal.keepsData ? L("清单\(offersConnections ? L("、连接和密码") : "")还保留着，重新安装后可以继续使用。") : "")
         }
     }
 
@@ -216,7 +216,7 @@ struct SplitRemovalSheet: View {
         switch removal.phase {
         case .idle:
             Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
-            Button(erases ? "卸载并删除" : "卸载", role: .destructive) { removal.start(erasing: erases) }
+            Button(erases ? L("卸载并删除") : L("卸载"), role: .destructive) { removal.start(erasing: erases) }
         case .running: ProgressView().controlSize(.small)
         case .stopped:
             Button("关闭") { dismiss(); removal.reset() }.keyboardShortcut(.cancelAction)
@@ -236,22 +236,22 @@ struct SplitRemovalSheet: View {
         return SplitSettingsRow(title: name, detail: text) {
             switch state {
             case nil: EmptyView()
-            case .waiting: Text(removal.phase == .stopped ? "没有动" : "等待").foregroundStyle(SplitStyle.muted)
+            case .waiting: Text(removal.phase == .stopped ? L("没有动") : L("等待")).foregroundStyle(SplitStyle.muted)
             case .running: ProgressView().controlSize(.small)
-            case .done: Label(step == .session ? "已关闭" : step == .data ? "已删除" : "已移除", systemImage: "checkmark").foregroundStyle(SplitStyle.mint)
+            case .done: Label(step == .session ? L("已关闭") : step == .data ? L("已删除") : L("已移除"), systemImage: "checkmark").foregroundStyle(SplitStyle.mint)
             case .afterRestart: Text("重启后移除").foregroundStyle(SplitStyle.amber)
             case .kept: Text("保留").foregroundStyle(SplitStyle.muted)
             case .failed: Image(systemName: "exclamationmark.triangle").foregroundStyle(SplitStyle.amber).accessibilityLabel("没有移除")
             }
-        }.accessibilityElement(children: .combine).accessibilityHint(attention ? "需要处理" : "")
+        }.accessibilityElement(children: .combine).accessibilityHint(attention ? L("需要处理") : "")
     }
     private func words(_ step: SplitRemoval.Step) -> (String, String) {
         switch step {
-        case .session: ("分流和 VPN 连接", "正在关闭，并确认临时设置已经撤销。")
-        case .configurations: ("系统里的 VPN 配置", "只移除 VPN Splitter 自己创建的。")
-        case .networkExtension: ("网络扩展", "macOS 会要求输入密码。")
-        case .service: ("后台服务和登录项", "开启期间用来添加临时设置的部分，以及登录时自动打开。")
-        case .data: (offersConnections ? "清单、连接和密码" : "清单", "正在删除。")
+        case .session: (L("分流和 VPN 连接"), L("正在关闭，并确认临时设置已经撤销。"))
+        case .configurations: (L("系统里的 VPN 配置"), L("只移除 VPN Splitter 自己创建的。"))
+        case .networkExtension: (L("网络扩展"), L("macOS 会要求输入密码。"))
+        case .service: (L("后台服务和登录项"), L("开启期间用来添加临时设置的部分，以及登录时自动打开。"))
+        case .data: (offersConnections ? L("清单、连接和密码") : L("清单"), L("正在删除。"))
         }
     }
 }
