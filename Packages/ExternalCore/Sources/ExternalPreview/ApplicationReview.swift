@@ -14,6 +14,7 @@ struct ApplicationReview: Sendable {
         let team: String?
         let candidates: [ApplicationComponent]
         let excluded: Int
+        var versions: [String] = []
         var chosen: Set<ApplicationComponent>
         var delivery: ApplicationFlowPlan.Delivery = .direct
 
@@ -32,9 +33,13 @@ struct ApplicationReview: Sendable {
             chosen = []
             delivery = .system
             guard team == preference.team, let delivery = preference.delivery else { return }
-            let matches = candidates.filter { preference.components.contains(Key($0)) }
-            guard matches.count == preference.components.count,
-                  Set(matches.map(Key.init)) == preference.components else { return }
+            let wantsMain = preference.components.contains { $0.kind == "main" && $0.identifier == owner }
+            let matches = candidates.filter { item in
+                (wantsMain && item.kind == "main" && item.identifier == owner) || preference.components.contains(Key(item))
+            }
+            let saved = preference.components.filter { $0.kind != "main" }
+            guard Set(matches.filter { $0.kind != "main" }.map(Key.init)) == saved,
+                  !wantsMain || matches.contains(where: { $0.kind == "main" }) else { return }
             self.delivery = delivery
             chosen = Set(matches)
         }
@@ -77,18 +82,18 @@ struct ApplicationReview: Sendable {
     var total: Int { groups.reduce(0) { $0 + $1.chosen.count } }
     private var preferenceKey: String { "applicationComponents.v2." + selection.list.uuidString }
 
-    init(selection: ApplicationSelection, installed: [ExternalInstalledApplication]) throws {
+    init(selection: ApplicationSelection, installed: [ExternalInstalledApplication], defaults: UserDefaults? = nil) throws {
         self.selection = selection
-        let byID = Dictionary(grouping: installed, by: \.signingIdentifier)
+        let audit = ApplicationAudit(list: selection.sourceList, installed: installed, defaults: defaults)
+        try audit.requireValid()
         groups = try selection.rules.map { rule in
-            guard let id = rule.applicationIdentifier, let list = byID[id], list.count == 1,
-                  let app = list.first, app.displayName == rule.target,
-                  let code = app.verifiedCode, code.count == 20 else { throw ApplicationSplitFailure.missing }
-            let main = ApplicationComponent(name: app.executableName ?? app.displayName, identifier: id,
-                                            code: code, kind: "main", nativeIdentity: app.nativeIdentity)
-            let components = [main] + app.components
-            return Group(id: rule.id, title: rule.target, owner: id, team: app.team, candidates: components,
-                         excluded: app.excluded, chosen: Set(components.filter(\.suggested)))
+            guard let id = rule.applicationIdentifier, let family = audit.families[id] else {
+                throw ApplicationSplitFailure.missing
+            }
+            let components = family.components
+            return Group(id: rule.id, title: rule.target, owner: id, team: family.first.team, candidates: components,
+                         excluded: family.builds.reduce(0) { $0 + $1.excluded }, versions: family.versions,
+                         chosen: Set(components.filter(\.suggested)))
         }
     }
 
@@ -126,7 +131,8 @@ struct ApplicationReview: Sendable {
         for index in groups.indices {
             let group = groups[index]
             guard let saved = preferences.first(where: { $0.rule == group.id }) else { continue }
-            guard saved.owner == group.owner, saved.team == group.team else { throw ApplicationSplitFailure.signer }
+            guard saved.owner == group.owner else { continue } // The user replaced this row with another application.
+            guard saved.team == group.team else { throw ApplicationSplitFailure.signer }
             groups[index].recall(saved)
             guard groups[index].chosen.isEmpty else { continue }
             groups[index].chosen = group.chosen.union(group.candidates.filter { saved.components.contains(Key($0)) })
@@ -207,7 +213,7 @@ struct ApplicationReview: Sendable {
         }
         for (reviewed, fresh) in zip(groups, current.groups) {
             guard reviewed.id == fresh.id, reviewed.owner == fresh.owner, reviewed.team == fresh.team,
-                  reviewed.candidates == fresh.candidates, reviewed.excluded == fresh.excluded else {
+                  reviewed.versions == fresh.versions, reviewed.candidates == fresh.candidates, reviewed.excluded == fresh.excluded else {
                 throw ApplicationSplitFailure.changed
             }
         }

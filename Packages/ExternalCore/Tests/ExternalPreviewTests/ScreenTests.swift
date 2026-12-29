@@ -64,6 +64,21 @@ final class ScreenTests: XCTestCase {
             try await house.until { product.current == nil && !product.tunnel.locked && power.state == .off }
         }
 
+        if only == "27-" {
+            let cli = ExternalInstalledApplication(displayName: "Claude Code（命令行）", signingIdentifier: "com.anthropic.claude-code",
+                bundleIdentifier: nil, location: URL(fileURLWithPath: "/synthetic/cli"), verifiedCode: Data(repeating: 1, count: 20),
+                team: "Example", command: true)
+            house.installed.append(cli)
+            let handler = RuleApplication(name: "Claude Code URL Handler", identifier: cli.id)
+            try product.editor.add([ApplicationFixture.rule, handler.rule(UUID()), ApplicationFixture.region])
+            try await house.saved()
+            await product.checkApplications()
+            let audit = try XCTUnwrap(product.applicationAudit)
+            try await home("27-issue")
+            try await draw("27-details", ApplicationIssuesPanel(product: product, audit: audit, locate: { _ in }), width: 609)
+            return
+        }
+
         // MARK: Next to the VPN of another application
         try await home("01-empty")
         let example = RuleApplication(name: "Chat", identifier: ApplicationFixture.id)

@@ -95,7 +95,7 @@ struct RuleListEditor {
 
     /// Append new rows in input order. Re-enabling an existing condition keeps its rank.
     @discardableResult func add(_ text: String) throws -> SplitKind { try add(ExternalRuleTransfer.targets(text)) }
-    @discardableResult func add(_ new: [ExternalSavedRule]) throws -> SplitKind {
+    @discardableResult func add(_ new: [ExternalSavedRule], selectedApplications: Bool = false) throws -> SplitKind {
         guard let first = new.first else { throw RuleInputError.empty }
         try check(new.filter(\.enabled))
         var changed = false
@@ -103,7 +103,10 @@ struct RuleListEditor {
             for rule in new {
                 if let i = rules.firstIndex(where: { Self.same($0, rule) }) {
                     guard rules[i].path(way) == rule.path(way) else { throw RuleInputError.duplicate }
-                    if rule.enabled, !rules[i].enabled { rules[i].enabled = true; changed = true }
+                    if rule.enabled, !rules[i].enabled {
+                        if selectedApplications, rule.kind == .application { rules[i].target = rule.target }
+                        rules[i].enabled = true; changed = true
+                    }
                 } else {
                     // Another copy of the same file must not bring the same number twice.
                     let id = rules.contains { $0.id == rule.id } ? UUID() : rule.id
@@ -229,14 +232,15 @@ struct RuleListEditor {
     }
 
     static func message(_ error: any Error) -> String {
-        (error as? ExternalSites.Problem)?.message ?? (error as? ManagedWireGuardInputError)?.consumerMessage ??
+        if let issues = error as? ApplicationIssues { return issues.message }
+        return (error as? ExternalSites.Problem)?.message ?? (error as? ManagedWireGuardInputError)?.consumerMessage ??
             (error as? RuleInputError)?.message ?? (error as? ExternalProfileError)?.message ?? "没有完成，清单没有改动。请重试。"
     }
 }
 
 /// What a row says about its entry right now. Empty when there is nothing worth saying.
 struct RuleRowStatus: Equatable {
-    enum Tone { case quiet, good, attention }
+    enum Tone { case quiet, good, attention, invalid }
     var text = ""
     var tone = Tone.quiet
 

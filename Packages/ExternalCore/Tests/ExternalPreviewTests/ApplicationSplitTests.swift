@@ -190,7 +190,7 @@ final class ApplicationSplitTests: XCTestCase {
             target: "Self", applicationIdentifier: "io.github.xiaodou997.VPNSplitter.FlowProbe")])))
         let apps = try ApplicationSelection(F.saved([F.rule, .init(target: "192.0.2.1/32", enabled: false)]))
         XCTAssertThrowsError(try ApplicationReview(selection: apps, installed: []))
-        XCTAssertThrowsError(try ApplicationReview(selection: apps, installed: [F.app, F.app]))
+        XCTAssertEqual(try ApplicationReview(selection: apps, installed: [F.app, F.app]).total, 1) // Same signed copy.
         var changed = F.app
         changed.verifiedCode = nil
         XCTAssertThrowsError(try ApplicationReview(selection: apps, installed: [changed]))

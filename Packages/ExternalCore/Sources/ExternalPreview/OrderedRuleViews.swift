@@ -49,10 +49,10 @@ struct OrderedRuleRow: View {
             else { SplitIcon(symbol: SplitKind(rule.kind).symbol, size: 38) }
             Button(action: edit) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(title).font(.system(size: 14.5, weight: .semibold)).lineLimit(1).truncationMode(.middle)
+                    Text(title).font(.system(size: 14.5, weight: .semibold)).foregroundStyle(status.tone == .invalid ? Color.red : Color.primary).lineLimit(1).truncationMode(.middle)
                     Text(status.text.isEmpty ? (rule.enabled ? subtitle : "已停用") : status.text)
                         .font(.system(size: 12.5)).lineLimit(1)
-                        .foregroundStyle(status.tone == .attention ? SplitStyle.amber : status.tone == .good ? SplitStyle.mint : SplitStyle.muted)
+                        .foregroundStyle(status.tone == .invalid ? Color.red : status.tone == .attention ? SplitStyle.amber : status.tone == .good ? SplitStyle.mint : SplitStyle.muted)
                 }.frame(maxWidth: .infinity, alignment: .leading).contentShape(.rect)
             }.buttonStyle(.plain).opacity(rule.enabled ? 1 : 0.65).help(title + " · 编辑规则")
             if let hits {
@@ -103,6 +103,18 @@ struct OrderedRuleEditor: View {
     @State private var draft: RuleDraft
     @StateObject private var search = ExternalApplicationSearchModel()
     @State private var regionQuery = ""
+    @State private var saving = false
+    @State private var commitJob: Task<Void, Never>?
+    @State private var confirmVersions = false
+    private var includesVersions: Bool {
+        draft.category == .app && draft.apps.contains { search.checked[$0.identifier]?.multiple == true }
+    }
+    private var checked: Bool {
+        draft.category != .app || draft.apps.allSatisfy { owner in
+            guard let family = search.checked[owner.identifier] else { return false }
+            return family.problem == nil && family.builds.contains { $0.displayName == owner.name }
+        }
+    }
     @State private var error: String?
     @Environment(\.dismiss) private var dismiss
 
@@ -172,17 +184,33 @@ struct OrderedRuleEditor: View {
                     .foregroundStyle(SplitStyle.muted).font(.callout)
                 Spacer()
                 Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("保存", action: commit).buttonStyle(SplitPrimaryStyle()).keyboardShortcut(.defaultAction)
-                    .disabled(!product.editable || draft.empty)
+                Button(saving ? "正在核验…" : "保存") {
+                    if includesVersions { confirmVersions = true } else { commit() }
+                }.buttonStyle(SplitPrimaryStyle()).keyboardShortcut(.defaultAction)
+                    .disabled(!product.editable || draft.empty || !checked)
             }
-        }.frame(width: 440).padding(24).background(SplitStyle.paper)
+        }.frame(width: 475).padding(24).background(SplitStyle.paper)
+            .disabled(saving)
+            .onDisappear { commitJob?.cancel() }
+            .alert("一起处理这些应用的所有版本？", isPresented: $confirmVersions) {
+                Button("取消", role: .cancel) {}
+                Button("使用所有版本并保存", action: commit)
+            } message: {
+                Text(draft.apps.compactMap { app in
+                    guard let group = search.checked[app.identifier], group.multiple else { return nil }
+                    return group.versions.joined(separator: "、")
+                }.joined(separator: "\n") + "\n以后只纳入同一开发者、同一标识且通过验签的版本。")
+            }
             .onChange(of: product.source) { dismiss() }
             .onChange(of: product.plan?.id) { dismiss() }
     }
 
     private var appChooser: some View {
         VStack(alignment: .leading, spacing: 8) {
-            TextField("搜索应用或命令，例如 curl", text: $search.query).textFieldStyle(.roundedBorder)
+            Picker("程序类型", selection: $search.filter) {
+                ForEach(ExternalApplicationSearchModel.Filter.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+            }.pickerStyle(.segmented).labelsHidden()
+            TextField("搜索应用、命令或签名标识", text: $search.query).textFieldStyle(.roundedBorder)
             switch search.state {
             case .loading: ProgressView("正在读取本机应用…").frame(maxWidth: .infinity, minHeight: 186)
             case .timedOut: Button("读取超时，重新查找") { search.retry() }.frame(maxWidth: .infinity, minHeight: 186)
@@ -190,22 +218,30 @@ struct OrderedRuleEditor: View {
                 let existing = Set(product.rules.filter { $0.kind == .application && $0.id != draft.original?.id && $0.enabled }.compactMap(\.applicationIdentifier))
                 grid(empty: search.results.isEmpty) {
                     ForEach(search.results) { app in
-                        let selected = draft.apps.contains { $0.identifier == app.id }
-                        choice(app.displayName, selected, existing.contains(app.id),
-                               detail: search.ambiguousNames.contains(app.displayName) ? app.id : nil) {
-                            ExternalAppIcon(identifier: app.bundleIdentifier ?? app.id, size: 29)
+                        let selected = draft.apps.contains { $0.identifier == app.id && $0.name == app.displayName }
+                        let family = search.checked[app.id]
+                        choice(app.displayName, selected, existing.contains(app.id), detail: search.detail(app)) {
+                            if app.command { SplitIcon(symbol: "terminal", size: 29) }
+                            else { ExternalAppIcon(identifier: app.bundleIdentifier ?? app.id, size: 29) }
                         } action: {
                             if selected { draft.apps.removeAll { $0.identifier == app.id } }
                             else {
                                 if editing { draft.apps.removeAll() }
                                 draft.apps.append(.init(name: app.displayName, identifier: app.id))
                             }
-                        }.help(app.signingIdentifier)
+                        }.disabled(family == nil || family?.problem != nil)
+                            .task(id: app.id) { await search.check(app) }
+                            .help(([app.id, search.detail(app)] + (family?.versions ?? [])).joined(separator: "\n"))
                     }
                 }
             }
             selectedSummary(draft.apps.count, appNames)
-        }.task(id: search.attempt) { await search.load() }
+        }.task(id: search.attempt) {
+            await search.load()
+            if let owner = draft.original?.sourceApp, let app = search.applications.first(where: { $0.id == owner.identifier }) {
+                await search.check(app)
+            }
+        }
     }
 
     @ViewBuilder private var regionChooser: some View {
@@ -271,6 +307,18 @@ struct OrderedRuleEditor: View {
     private func commit() {
         do {
             let items = try draft.rows(for: product.way)
+            if draft.category == .app {
+                guard !saving, let snapshot = product.appCheckKey.list else { return }
+                saving = true
+                commitJob = Task {
+                    defer { saving = false }
+                    do {
+                        try await product.saveApplications(items, replacing: draft.original, expected: search.checked, snapshot: snapshot)
+                        saved(); dismiss()
+                    } catch { self.error = RuleListEditor.message(error) }
+                }
+                return
+            }
             if let original = draft.original { try product.editor.save(items[0], replacing: original) }
             else { try product.editor.add(items) }
             saved(); dismiss()

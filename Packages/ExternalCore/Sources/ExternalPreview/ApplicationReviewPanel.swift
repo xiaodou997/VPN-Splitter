@@ -53,7 +53,7 @@ struct ApplicationReviewPanel: View {
                 review = snapshot
             } catch {
                 guard !Task.isCancelled else { return }
-                self.error = (error as? ApplicationSplitFailure)?.message ?? "扫描未完成，请减少应用数量后重试。"
+                self.error = ApplicationSplit.message(error)
             }
         }
     }
@@ -119,9 +119,14 @@ private struct ApplicationComponentGroup: View {
             }
             Text(group.owner + (group.team.map { "  ·  " + $0 } ?? "  ·  仅核验主程序"))
                 .font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+            if group.versions.count > 1 {
+                DisclosureGroup("已核验 \(group.versions.count) 个版本") {
+                    ForEach(group.versions, id: \.self) { Text($0).font(.callout) }
+                }
+            }
             HStack {
                 if term.isEmpty {
-                    Button("仅主程序") { group.chosen = Set(group.candidates.prefix(1)) }
+                    Button("仅主程序") { group.chosen = Set(group.candidates.filter { $0.kind == "main" }) }
                     Button("建议") { group.chosen = Set(group.candidates.filter(\.suggested)) }
                     Button("全部") { group.chosen = Set(group.candidates) }
                 } else {
@@ -138,7 +143,10 @@ private struct ApplicationComponentGroup: View {
             if visible.isEmpty { Text("没有匹配的组件").foregroundStyle(.secondary) }
             ForEach(visible, id: \.self) { component in
                 Toggle(isOn: Binding(get: { group.chosen.contains(component) }, set: { value in
-                    if value { group.chosen.insert(component) } else { group.chosen.remove(component) }
+                    let sameRole = group.candidates.filter {
+                        component.kind == "main" ? $0.kind == "main" : ApplicationReview.Key($0) == ApplicationReview.Key(component)
+                    }
+                    if value { group.chosen.formUnion(sameRole) } else { group.chosen.subtract(sameRole) }
                 })) {
                     HStack {
                         Text(component.name).lineLimit(1).truncationMode(.middle)

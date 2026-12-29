@@ -53,7 +53,10 @@ import ExternalCore
             }, network: { .init(interface: gate.house?.online == false ? nil : "en0") }, defaults: base.defaults)
         product = SplitProduct(split: split, sites: sites, power: power, tunnel: tunnel,
             connections: ConnectionLibrary(drafts: ConnectionDrafts(directory: drafts), files: files, defaults: base.defaults),
-            lists: model, login: LoginStart(items.system, defaults: base.defaults), alerts: StopAlerts(notes.system, defaults: base.defaults), regions: ApplicationFixture.regions, defaults: base.defaults, pace: pace)
+            lists: model, login: LoginStart(items.system, defaults: base.defaults), alerts: StopAlerts(notes.system, defaults: base.defaults), regions: ApplicationFixture.regions, defaults: base.defaults, pace: pace,
+            inspectApplications: { list in
+                ApplicationAudit(list: list, installed: gate.house?.installed ?? [], defaults: gate.house?.base.defaults)
+            })
         gate.house = self
     }
     /// A saved connection, by default one that may carry everything.

@@ -247,6 +247,13 @@ final class SplitSwitch: ObservableObject {
                 ran = [] // The user switched off the last one.
                 return end(.init(text: "清单里没有打开的项目，已关闭。"))
             }
+            // Check before either half starts. A broken app rule cannot silently leave
+            // only the site exceptions active, including on a live rule change.
+            if ApplicationSplit.available, apps, targets, list.enabledRules.contains(where: { $0.sourceApp != nil }) {
+                do { try await ApplicationAudit.scan(list.list).requireValid() }
+                catch { return end(Self.explain(error)) }
+                guard wanted, !asleep, !edited else { continue }
+            }
             if let obstacle = await obstacle() {
                 guard case .paused = obstacle else { return }
                 stage = obstacle
@@ -400,7 +407,7 @@ final class SplitSwitch: ObservableObject {
                     return edited || asleep ? .again : .retry(reason)
                 }
                 // A dual-stack site and the proxy make one grant. Stop both on partial failure.
-                if split.routes.ipv6.active { _ = await quiet(); return .ended(Self.explain(reason)) }
+                if split.routes.ipv6.active || reason is ApplicationIssues { _ = await quiet(); return .ended(Self.explain(reason)) }
                 if part { apps = false } else { targets = false }
                 guard apps || targets else { return .ended(Self.explain(reason)) }
                 // The other half does what the user asked for. It goes on.

@@ -38,6 +38,12 @@ final class SplitProduct: ObservableObject {
     /// The countries and regions that this app knows. Nil when a build carries no data.
     let regions: RegionCatalog?
     @Published var request: Request?
+    let applicationDefaults: UserDefaults
+    let inspectApplications: @MainActor (SplitList) async throws -> ApplicationAudit
+    @Published var applicationAudit: ApplicationAudit?
+    @Published var auditAttempt = UUID()
+    @Published var checkingApplications = false
+    @Published var auditFailure: String?
     /// The one on the screen.
     @Published private(set) var source: SplitSource
     /// Why the last press did nothing.
@@ -55,7 +61,10 @@ final class SplitProduct: ObservableObject {
     init(split: ApplicationSplit, sites: SiteSplit, power: SplitSwitch, tunnel: ManagedConnection,
          connections: ConnectionLibrary, lists: SplitListModel, data: SplitData? = nil,
          login: LoginStart = LoginStart(.absent), alerts: StopAlerts = StopAlerts(.absent), sources: [SplitSource] = SplitSource.allCases, works: Bool = true, regions: RegionCatalog? = .bundled,
-         defaults: UserDefaults = .standard, pace: SplitSwitch.Pace = .init()) {
+         defaults: UserDefaults = .standard, pace: SplitSwitch.Pace = .init(),
+         inspectApplications: @escaping @MainActor (SplitList) async throws -> ApplicationAudit = { try await ApplicationAudit.scan($0) }) {
+        applicationDefaults = defaults
+        self.inspectApplications = inspectApplications
         self.split = split; self.sites = sites; self.power = power
         self.tunnel = tunnel; self.connections = connections; self.lists = lists
         self.login = login; self.alerts = alerts; self.sources = sources; self.works = works; self.regions = regions; self.pace = pace
@@ -386,6 +395,14 @@ final class SplitProduct: ObservableObject {
     }
 
     func status(_ rule: ExternalSavedRule) -> RuleRowStatus {
+        if let issue = appIssues.first(where: { $0.id == rule.id }) {
+            return .init(text: issue.detail, tone: .invalid)
+        }
+        if rule.enabled, current == nil, let owner = rule.sourceApp,
+           let audit = applicationAudit, audit.list == appCheckKey.list,
+           let family = audit.families[owner.identifier], family.multiple {
+            return .init(text: "已核验 \(family.builds.count) 个版本")
+        }
         if rule.enabled, let stop = rules.firstIndex(where: { $0.id == rule.id }),
            let earlier = rules[..<stop].firstIndex(where: { $0.enabled && $0.covers(rule) }) {
             return .init(text: "已被第 \(earlier + 1) 条覆盖，可上移", tone: .attention)

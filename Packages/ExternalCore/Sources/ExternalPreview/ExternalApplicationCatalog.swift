@@ -13,6 +13,13 @@ struct ExternalInstalledApplication: Identifiable, Hashable, Sendable {
     var verifiedCode: Data? = nil
     var team: String? = nil
     var components: [ApplicationComponent] = []
+    var version: String? = nil
+    var command = false
+    var auxiliary: Bool {
+        let value = displayName.lowercased()
+        return ["url handler", " launcher", " updater", " helper", "启动器", "更新器"].contains { value.hasSuffix($0) }
+    }
+    var problem: String? = nil
     var excluded = 0
     var executableName: String? = nil
     var nativeIdentity: NativeRuleIdentity? = nil
@@ -77,34 +84,37 @@ actor ExternalApplicationCatalog {
         if let home = manager.urls(for: .applicationDirectory, in: .userDomainMask).first {
             roots.append(home)
         }
-        var verified: [URL: ExternalInstalledApplication] = [:]
-        var bySigningID: [String: ExternalInstalledApplication] = [:]
+        var found: [URL: ExternalInstalledApplication] = [:]
         for root in roots where manager.fileExists(atPath: root.path) {
             for item in Self.candidateURLs(in: root) {
                 try Task.checkCancellation()
                 guard let candidate = try Self.inspect(item, verifying: identities) else { continue }
-                if let identities {
-                    guard identities.contains(candidate.signingIdentifier) else { continue }
-                    let key = candidate.location.resolvingSymlinksInPath()
-                    verified[key] = candidate
-                    continue
-                }
-                let old = bySigningID[candidate.signingIdentifier]
-                if old == nil || candidate.displayName.localizedStandardCompare(old!.displayName) == .orderedAscending {
-                    bySigningID[candidate.signingIdentifier] = candidate
-                }
+                found[candidate.location.resolvingSymlinksInPath()] = candidate
             }
         }
-        try Task.checkCancellation()
         for tool in Self.commandTools() where identities?.contains(tool.id) != false {
-            if identities != nil { verified[tool.location] = tool }
-            else { bySigningID[tool.id] = tool }
+            found[tool.location] = tool
         }
-        if identities != nil { return Array(verified.values) }
-        return bySigningID.values.sorted {
-            let order = $0.displayName.localizedStandardCompare($1.displayName)
-            return order == .orderedSame ? $0.signingIdentifier < $1.signingIdentifier : order == .orderedAscending
+        for tool in try Self.developerTools(verifying: identities) {
+            found[tool.location] = tool
         }
+        return found.values.sorted { $0.location.path < $1.location.path }
+    }
+
+    // Only check visible choices. Saving and starting both enumerate the roots again.
+    func verify(_ entries: [ExternalInstalledApplication]) throws -> [ExternalInstalledApplication] {
+        var result: [ExternalInstalledApplication] = []
+        for item in entries {
+            try Task.checkCancellation()
+            if item.command {
+                if let spec = Tool.all.first(where: { $0.identifier == item.id }) {
+                    result.append(Self.command(item.location, spec, verify: true))
+                } else { result.append(item) }
+            } else if let app = try Self.inspect(item.location, verifying: [item.id]) {
+                result.append(app)
+            } else { throw CocoaError(.fileReadUnknown) }
+        }
+        return result
     }
 
     /// An application the user dropped on the window. Only from the folders that are scanned
@@ -157,31 +167,45 @@ actor ExternalApplicationCatalog {
         let name = display.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty, name.count <= 128 else { return nil }
 
-        var staticCode: SecStaticCode?
-        guard SecStaticCodeCreateWithPath(url as CFURL, SecCSFlags(rawValue: 0), &staticCode) == errSecSuccess,
-              let staticCode else { return nil }
-        var information: CFDictionary?
-        guard SecCodeCopySigningInformation(staticCode, SecCSFlags(rawValue: kSecCSSigningInformation), &information) == errSecSuccess,
-              let values = information as? [String: Any],
-              let identifier = values[kSecCodeInfoIdentifier as String] as? String,
-              valid(identifier), identities?.contains(identifier) != false else { return nil }
-        guard let signedCode = values[kSecCodeInfoUnique as String] as? Data, !signedCode.isEmpty else { return nil }
-        // The picker needs only identity metadata. Hashing every app's sealed
-        // resources delays the list and is still required when authorizing or starting.
-        guard identities != nil else {
-            return .init(displayName: name, signingIdentifier: identifier,
-                         bundleIdentifier: bundle.bundleIdentifier, location: url)
+        var staticCode: SecStaticCode?, information: CFDictionary?
+        let status = SecStaticCodeCreateWithPath(url as CFURL, [], &staticCode)
+        if status == errSecSuccess, let staticCode {
+            SecCodeCopySigningInformation(staticCode, SecCSFlags(rawValue: kSecCSSigningInformation), &information)
         }
-        var requirement: SecRequirement?
-        guard SecRequirementCreateWithString("anchor apple generic" as CFString, [], &requirement) == errSecSuccess,
-              let requirement, SecStaticCodeCheckValidity(staticCode, [], requirement) == errSecSuccess else { return nil }
+        let values = information as? [String: Any] ?? [:]
+        guard let identifier = values[kSecCodeInfoIdentifier as String] as? String ?? bundle.bundleIdentifier,
+              valid(identifier), identities?.contains(identifier) != false else { return nil }
         let team = values[kSecCodeInfoTeamIdentifier as String] as? String
         var app = ExternalInstalledApplication(displayName: name, signingIdentifier: identifier,
-            bundleIdentifier: bundle.bundleIdentifier, location: url, verifiedCode: signedCode, team: team)
+            bundleIdentifier: bundle.bundleIdentifier, location: url, team: team)
+        app.version = bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+            ?? bundle.object(forInfoDictionaryKey: "CFBundleVersion") as? String
+        if app.version?.utf8.count ?? 0 > 80 { app.version = nil }
+        if identifier.lowercased().hasPrefix("io.github.xiaodou997.vpnsplitter") {
+            app.problem = "不能选择 VPN Splitter 自身"
+            return app
+        }
+        guard identities != nil else { return app }
+        var requirement: SecRequirement?
+        guard status == errSecSuccess, let staticCode,
+              let signedCode = values[kSecCodeInfoUnique as String] as? Data, signedCode.count == 20,
+              SecRequirementCreateWithString("anchor apple generic" as CFString, [], &requirement) == errSecSuccess,
+              let requirement, SecStaticCodeCheckValidity(staticCode, [], requirement) == errSecSuccess else {
+            app.problem = "应用包未通过签名验证"
+            return app
+        }
+        app.verifiedCode = signedCode
         app.executableName = (values[kSecCodeInfoMainExecutable as String] as? URL)?.lastPathComponent
         app.nativeIdentity = .read(staticCode, fields: values, bundle: url)
         guard let team, !team.isEmpty else { return app }
-        let candidates = try nestedBundles(in: url)
+        let candidates: [URL]
+        do { candidates = try nestedBundles(in: url) }
+        catch is CancellationError { throw CancellationError() }
+        catch {
+            app.verifiedCode = nil
+            app.problem = "无法完整读取应用组件"
+            return app
+        }
         for child in candidates {
             try Task.checkCancellation()
             guard let component = component(at: child, team: team, requirement: requirement) else {
@@ -294,7 +318,7 @@ actor ExternalApplicationCatalog {
                   let fields = info as? [String: Any], fields[kSecCodeInfoIdentifier as String] as? String == identifier,
                   let hash = fields[kSecCodeInfoUnique as String] as? Data, hash.count == 20 else { return nil }
             return .init(displayName: label, signingIdentifier: identifier, bundleIdentifier: nil, location: url,
-                         verifiedCode: hash, executableName: tool, nativeIdentity: .init(executable: path, requirement: rule))
+                         verifiedCode: hash, command: true, executableName: tool, nativeIdentity: .init(executable: path, requirement: rule))
         }
         var result = ["curl", "ssh", "rsync", "scp"].compactMap { inspect("/usr/bin/" + $0, $0, $0 + "（命令行）") }
         var git: ExternalInstalledApplication?
@@ -313,6 +337,58 @@ actor ExternalApplicationCatalog {
         return result
     }
 
+    struct Tool: Sendable {
+        let name, title, identifier, team: String
+        static let all = [
+            Tool(name: "claude", title: "Claude Code（命令行）", identifier: "com.anthropic.claude-code", team: "Q6L2SF6YDW"),
+            Tool(name: "codex", title: "Codex CLI", identifier: "codex", team: "2DC432GLL2")
+        ]
+    }
+
+    // Only known entry points. Resolve the active Homebrew or native install, never
+    // enumerate old releases. A script, redirect to another tool or ad-hoc build fails.
+    private static func developerTools(verifying ids: Set<String>?) throws -> [ExternalInstalledApplication] {
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        let roots = [home.appendingPathComponent(".local/bin"), URL(fileURLWithPath: "/opt/homebrew/bin"),
+                     URL(fileURLWithPath: "/usr/local/bin")]
+        var entries: [ExternalInstalledApplication] = []
+        for spec in Tool.all where ids?.contains(spec.identifier) != false {
+            var seen = Set<URL>()
+            for root in roots {
+                try Task.checkCancellation()
+                let target = root.appendingPathComponent(spec.name).resolvingSymlinksInPath()
+                guard seen.insert(target).inserted, FileManager.default.isExecutableFile(atPath: target.path),
+                      (try? target.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else { continue }
+                entries.append(command(target, spec, verify: ids != nil))
+            }
+        }
+        return entries
+    }
+
+    private static func command(_ url: URL, _ spec: Tool, verify: Bool) -> ExternalInstalledApplication {
+        var item = ExternalInstalledApplication(displayName: spec.title, signingIdentifier: spec.identifier,
+            bundleIdentifier: nil, location: url, team: spec.team, command: true, executableName: spec.name)
+        guard verify else { return item }
+        let rule = "anchor apple generic and identifier \"\(spec.identifier)\" and certificate leaf[subject.OU] = \"\(spec.team)\""
+        var code: SecStaticCode?, requirement: SecRequirement?, info: CFDictionary?
+        guard url.resolvingSymlinksInPath().path == url.path,
+              SecStaticCodeCreateWithPath(url as CFURL, [], &code) == errSecSuccess, let code,
+              SecRequirementCreateWithString(rule as CFString, [], &requirement) == errSecSuccess, let requirement,
+              SecStaticCodeCheckValidity(code, [], requirement) == errSecSuccess,
+              SecCodeCopySigningInformation(code, SecCSFlags(rawValue: kSecCSSigningInformation), &info) == errSecSuccess,
+              let fields = info as? [String: Any], fields[kSecCodeInfoIdentifier as String] as? String == spec.identifier,
+              fields[kSecCodeInfoTeamIdentifier as String] as? String == spec.team,
+              let binary = fields[kSecCodeInfoMainExecutable as String] as? URL,
+              binary.resolvingSymlinksInPath().path == url.path,
+              let hash = fields[kSecCodeInfoUnique as String] as? Data, hash.count == 20 else {
+            item.problem = "未找到可核验的官方命令行程序"
+            return item
+        }
+        item.verifiedCode = hash
+        item.nativeIdentity = .init(executable: url.path, requirement: rule)
+        return item
+    }
+
     private static func valid(_ value: String) -> Bool {
         (1...255).contains(value.utf8.count) && value.utf8.allSatisfy { byte in
             (48...57).contains(byte) || (65...90).contains(byte) || (97...122).contains(byte) ||
@@ -324,7 +400,35 @@ actor ExternalApplicationCatalog {
 @MainActor
 final class ExternalApplicationSearchModel: ObservableObject {
     enum State { case loading, loaded, timedOut }
+    enum Filter: String, CaseIterable { case all = "全部", desktop = "桌面应用", command = "命令行工具" }
+    @Published var filter = Filter.all
     @Published var query = ""
+    @Published private(set) var checked: [String: ApplicationFamily] = [:]
+    private var candidates: [String: [ExternalInstalledApplication]] = [:]
+
+    func check(_ app: ExternalInstalledApplication) async {
+        guard checked[app.id] == nil, let group = candidates[app.id] else { return }
+        let current = attempt
+        do {
+            let verified = try await ExternalApplicationCatalog.picker.verify(group)
+            guard !Task.isCancelled, current == attempt else { return }
+            checked[app.id] = ApplicationFamily(verified)
+        } catch {
+            guard !Task.isCancelled, current == attempt else { return }
+            var invalid = app
+            invalid.problem = "读取失败，请重新查找"
+            checked[app.id] = ApplicationFamily([invalid])
+        }
+    }
+
+    func detail(_ app: ExternalInstalledApplication) -> String {
+        guard let family = checked[app.id] else { return "正在核验…" }
+        if let issue = family.problem { return issue }
+        let summary = family.multiple ? "可用 · \(family.builds.count) 个版本" : "可用"
+        if ambiguousNames.contains(app.displayName) { return summary + " · " + app.id }
+        return summary
+    }
+
     @Published private(set) var applications: [ExternalInstalledApplication] = []
     private(set) var ambiguousNames = Set<String>()
     @Published private(set) var state: State = .loading
@@ -332,11 +436,14 @@ final class ExternalApplicationSearchModel: ObservableObject {
 
     var results: [ExternalInstalledApplication] {
         let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !needle.isEmpty else { return applications }
-        return applications.filter {
-            $0.displayName.localizedCaseInsensitiveContains(needle) ||
-            $0.signingIdentifier.localizedCaseInsensitiveContains(needle) ||
-            ($0.bundleIdentifier?.localizedCaseInsensitiveContains(needle) ?? false)
+        return applications.filter { app in
+            guard filter == .all || app.command == (filter == .command) else { return false }
+            if needle.isEmpty { return app.command || !app.auxiliary }
+            return candidates[app.id]?.contains {
+                $0.displayName.localizedCaseInsensitiveContains(needle) ||
+                $0.id.localizedCaseInsensitiveContains(needle) ||
+                ($0.bundleIdentifier?.localizedCaseInsensitiveContains(needle) ?? false)
+            } == true
         }
     }
 
@@ -367,8 +474,13 @@ final class ExternalApplicationSearchModel: ObservableObject {
             state = .timedOut
             return
         }
-        ambiguousNames = Set(Dictionary(grouping: apps, by: \.displayName).filter { $0.value.count > 1 }.keys)
-        applications = apps
+        checked = [:]
+        candidates = Dictionary(grouping: apps, by: \.id)
+        applications = candidates.values.compactMap { ApplicationFamily.candidates($0).first }.sorted {
+            let order = $0.displayName.localizedStandardCompare($1.displayName)
+            return order == .orderedSame ? $0.id < $1.id : order == .orderedAscending
+        }
+        ambiguousNames = Set(Dictionary(grouping: applications, by: \.displayName).filter { $0.value.count > 1 }.keys)
         state = .loaded
     }
 }
@@ -401,98 +513,4 @@ struct ApplicationChoices {
     }
 }
 
-struct ExternalApplicationPicker: View {
-    @StateObject private var search = ExternalApplicationSearchModel()
-    @State var choices: ApplicationChoices
-    let selected: ([ExternalInstalledApplication]) throws -> Void
-    @Environment(\.dismiss) private var dismiss
-    @State private var failure: String?
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            SplitHeading(symbol: "square.grid.2x2", title: "选择应用")
-            HStack(spacing: 8) {
-                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                TextField("搜索应用名称或标识", text: $search.query)
-                    .textFieldStyle(.plain)
-                if !search.query.isEmpty {
-                    Button { search.query = "" } label: { Image(systemName: "xmark.circle.fill") }
-                        .buttonStyle(.plain).foregroundStyle(.secondary).accessibilityLabel("清除搜索")
-                }
-            }
-            .padding(10)
-            .background(SplitStyle.background, in: .rect(cornerRadius: 9))
-            .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(SplitStyle.separator))
-            applicationList
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(SplitStyle.background, in: .rect(cornerRadius: 10))
-            if let failure { SplitNotice(text: failure, warning: true) }
-            HStack {
-                if !choices.values.isEmpty { Text("已选 \(choices.values.count) 个").foregroundStyle(.secondary) }
-                Spacer()
-                Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button(choices.single ? "选用" : "添加") {
-                    do { try selected(choices.values); dismiss() }
-                    catch { failure = RuleListEditor.message(error) }
-                }.buttonStyle(SplitPrimaryStyle()).keyboardShortcut(.defaultAction).disabled(choices.values.isEmpty)
-            }
-        }
-        .padding(22).frame(width: 470, height: 460)
-        .background(SplitStyle.paper)
-        .task(id: search.attempt) { await search.load() }
-    }
-
-    @ViewBuilder private var applicationList: some View {
-        switch search.state {
-        case .loading:
-            HStack(spacing: 8) {
-                ProgressView().controlSize(.small)
-                Text("正在查找本机应用…").foregroundStyle(.secondary)
-            }
-        case .timedOut:
-            ContentUnavailableView {
-                Label("读取应用列表超时", systemImage: "clock")
-            } actions: {
-                Button("重试") { search.retry() }
-            }
-        case .loaded:
-            if search.applications.isEmpty {
-                ContentUnavailableView {
-                    Label("没有找到可选应用", systemImage: "app")
-                } actions: {
-                    Button("重新查找") { search.retry() }
-                }
-            } else if search.results.isEmpty {
-                ContentUnavailableView("没有匹配的应用", systemImage: "magnifyingglass")
-            } else {
-                List(search.results) { app in
-                    let saved = choices.saved.contains(app.id)
-                    let checked = choices.values.contains { $0.id == app.id }
-                    Button {
-                        choices.toggle(app); failure = nil
-                    } label: {
-                        HStack(spacing: 11) {
-                            Image(nsImage: NSWorkspace.shared.icon(forFile: app.location.path))
-                                .resizable().frame(width: 34, height: 34)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(app.displayName).fontWeight(.medium).lineLimit(1).truncationMode(.middle)
-                                if search.ambiguousNames.contains(app.displayName) {
-                                    Text(app.signingIdentifier).font(.caption).foregroundStyle(.secondary)
-                                        .lineLimit(1).truncationMode(.middle)
-                                }
-                            }
-                            Spacer()
-                            if saved { Text("已在清单里").foregroundStyle(.secondary) }
-                            else {
-                                Image(systemName: checked ? "checkmark.square.fill" : "square")
-                                    .font(.title2).foregroundStyle(checked ? SplitStyle.tint : .secondary)
-                            }
-                        }.contentShape(.rect).padding(.vertical, 4)
-                    }.buttonStyle(.plain).disabled(saved).help(app.signingIdentifier)
-                        .accessibilityValue(saved ? "已在清单里" : checked ? "已选" : "未选")
-                }.listStyle(.plain).scrollContentBackground(.hidden).clipShape(.rect(cornerRadius: 10))
-            }
-        }
-    }
-}
 #endif

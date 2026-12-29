@@ -43,7 +43,7 @@ enum ApplicationSplitFailure: Error {
         case .unsupported: "请先在清单里打开至少一个应用或地区。"
         case .capacity: "选中的组件太多。请减少几个应用，或在高级设置里减少组件。"
         case .bindings: "有几个应用共用同一个组件，无法区分。请只保留其中一个应用，或在高级设置里改选组件。"
-        case .missing: "有应用无法确认身份，或装了多个版本。请重新选择它，或先关掉它的开关。"
+        case .missing: "应用标识缺失或重复，请检查标出的规则。"
         case .changed: "清单或应用刚刚有变化，请重试。"
         case .network: "无法确认原来的 VPN 和当前网络，或网络刚刚有变化。请检查 VPN 后重试。"
         case .ownership: "系统里有另一份分流配置，不确定是不是本应用留下的。请先退出其他版本的 VPN Splitter。"
@@ -57,6 +57,7 @@ enum ApplicationSplitFailure: Error {
 
 /// The switched-on applications and regions of one list, as they were saved.
 struct ApplicationSelection: Equatable, Sendable {
+    let sourceList: SplitList
     let revision: UUID
     /// Of the list. The chosen components are remembered under it.
     let list: UUID
@@ -72,7 +73,8 @@ struct ApplicationSelection: Equatable, Sendable {
 
     init(_ saved: SavedSplitList, dual: Bool = false) throws {
         // The IPv6 proxy shares website selection with SiteSplit but receives only addresses.
-        let enabled = try saved.list.validated().enabledRules
+        sourceList = try saved.list.validated()
+        let enabled = sourceList.enabledRules
         way = saved.way
         order = saved.list.needsOrdering(saved.way) ? enabled : []
         var selected = enabled.filter { $0.kind == .application }
@@ -108,7 +110,7 @@ struct ApplicationSelection: Equatable, Sendable {
     func inventory() async throws -> ApplicationReview {
         guard !rules.isEmpty else { return try ApplicationReview(selection: self, installed: []) }
         let apps = try await ExternalApplicationCatalog.shared.scan(verifying: Set(rules.compactMap(\.applicationIdentifier)))
-        return try ApplicationReview(selection: self, installed: apps)
+        return try ApplicationReview(selection: self, installed: apps, defaults: .standard)
     }
 }
 
@@ -433,7 +435,7 @@ final class ApplicationSplit: ObservableObject {
                 guard let index = original.link.linkIndex else { throw ApplicationSplitFailure.network }
                 var inventory = try await resolve(selection)
                 for i in inventory.groups.indices {
-                    inventory.groups[i].chosen = Set(inventory.groups[i].candidates.prefix(1))
+                    inventory.groups[i].chosen = Set(inventory.groups[i].candidates.filter { $0.kind == "main" })
                 }
                 _ = try inventory.plan(interfaceIndex: index, ipv6Tunnel: selection.dual ? original.vpn.linkIndex : nil)
                 guard try await routes.matches(original) else { throw ApplicationSplitFailure.network }
@@ -730,6 +732,7 @@ final class ApplicationSplit: ObservableObject {
     /// fixed words and row shapes. No address, name or interface.
     private func log(_ failure: any Error) {
         let word = switch failure {
+        case is ApplicationIssues: "applicationIdentity"
         case let failure as ApplicationSplitFailure: "\(failure)"
         case let failure as RouteServiceError: failure.rawValue
         case is ApplicationFlowError: "flow"
@@ -787,6 +790,7 @@ final class ApplicationSplit: ObservableObject {
     }
 
     static func message(_ error: Error) -> String {
+        if let issues = error as? ApplicationIssues { return issues.message }
         if let failure = error as? ApplicationSplitFailure { return failure.message }
         if (error as? CocoaError)?.code == .fileReadTooLarge { return ApplicationSplitFailure.capacity.message }
         if error is ExternalProfileError { return ApplicationSplitFailure.changed.message }

@@ -2,6 +2,8 @@
 
 ## 当前交付与下一步
 
+2026-12-29 · [EX-FLOW-19 应用身份、多版本与命令行工具](evidence/ex-flow-19-application-identity.md)。添加时核验应用，首页按原序号列出异常。用户可原位修复、明确确认后停用异常行，或让同一开发者的多个有效版本共用规则。真实出口与恢复待现场验证。
+
 2026-12-29 · [EX-INT-18-FIX-01 修复后台服务回复被拒时的闪退](evidence/ex-int-18-fix-01-xpc-reply.md)。用匿名 XPC 连接复现旧版崩溃，修正 App 的错误回调，保留签名校验。签名版覆盖升级和服务接替仍待现场验证。
 
 2026-12-28 · [RULE-ORDER-03 原生交互与分行计数](evidence/rule-order-03-interactions.md)。补齐试算提优、批量操作与撤销、方案管理、导入及菜单栏入口。按 [ADR-RULE-ORDER-03](adr/ADR-RULE-ORDER-03-interactions.md) 只统计能确定首行的新连接，未接管的流量没有计数。签名版真实出口、重连、撤销和异常恢复仍待验证。

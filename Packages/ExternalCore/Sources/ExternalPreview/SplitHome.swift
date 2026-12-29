@@ -8,10 +8,12 @@ import ExternalCore
 /// One window with the VPN source, power switch and the chosen plan (ADR-RULE-ORDER-01).
 struct SplitHome: View {
     private enum Sheet: Identifiable {
+        case applications(ApplicationAudit)
         case compose(ExternalSavedRule?, SplitKind), simulate, plan, fallback, overview, importing(ExternalRuleTransfer.Incoming)
         case connect(URL?), account(ProfileDraft, connects: Bool), connections, question, help, removal
         var id: String {
             switch self {
+            case .applications: "applicationIssues"
             case .compose(let rule, _): "compose" + (rule?.id.uuidString ?? "")
             case .simulate: "simulate"
             case .plan: "plan"
@@ -33,6 +35,7 @@ struct SplitHome: View {
     @AppStorage("splitSettingsTab") private var settingsTab = SplitSettingsTab.general.rawValue
     @State private var sheet: Sheet?
     @AppStorage("splitShowOrderedHits") private var showCounts = true
+    @State private var scrollTo: UUID?
     @State private var searching = false
     @State private var batchList: SplitList?
     @State private var selection = Set<UUID>()
@@ -69,7 +72,13 @@ struct SplitHome: View {
                 }.padding(.top, 20)
                 if product.needsFile { chooser } else {
                     header.padding(.top, 2)
-                    list
+                    ScrollViewReader { proxy in
+                        list.onChange(of: scrollTo) {
+                            guard let scrollTo else { return }
+                            withAnimation { proxy.scrollTo(scrollTo, anchor: .center) }
+                            self.scrollTo = nil
+                        }
+                    }
                     fallback
                 }
                 footer
@@ -79,8 +88,10 @@ struct SplitHome: View {
         .frame(minWidth: 780, minHeight: 680).background(SplitStyle.background).tint(SplitStyle.tint)
         .dropDestination(for: URL.self) { urls, _ in _ = dropped(urls) }
         .task { await product.split.refreshExtensionStatus() }
+        .task(id: product.appCheckKey) { await product.checkApplications() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             Task { await product.split.refreshExtensionStatus() }
+            if !product.appIssues.isEmpty && !product.checkingApplications && sheet == nil { product.auditAttempt = UUID() }
         }
         .onChange(of: product.request, initial: true) { _, request in
             guard let request else { return }
@@ -111,6 +122,20 @@ struct SplitHome: View {
                 SplitNotice(text: product.notice?.text ?? "上次留下的临时设置还没有清理。", warning: true)
                 Button("检查并清理") { product.power.recover() }.buttonStyle(SplitPrimaryStyle())
             }.padding(.bottom, 14)
+        } else if !product.needsFile, product.lists.failure == nil, let first = product.appIssues.first,
+                  let audit = product.applicationAudit, !product.runs, product.current == nil {
+            HStack(spacing: 10) {
+                Image(systemName: "exclamationmark.circle.fill").foregroundStyle(.red)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(first.label + (audit.issues.count > 1 ? " 等 \(audit.issues.count) 条规则需要处理" : ""))
+                        .font(.headline).lineLimit(1).truncationMode(.middle)
+                    Text(first.detail).font(.callout).foregroundStyle(.secondary).lineLimit(2)
+                }
+                Spacer()
+                if product.checkingApplications { ProgressView().controlSize(.small) }
+                Button("定位规则") { locate(first.id) }.buttonStyle(SplitQuietStyle())
+                Button("处理规则…") { sheet = .applications(audit) }.buttonStyle(SplitPrimaryStyle())
+            }.padding(12).background(Color.red.opacity(0.065), in: .rect(cornerRadius: 12)).padding(.bottom, 12)
         } else if let notice = product.notice {
             HStack(spacing: 10) {
                 SplitNotice(text: notice.text, warning: notice.warning)
@@ -137,6 +162,9 @@ struct SplitHome: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 11) {
                 Text("分流规则").font(.system(size: 19, weight: .bold))
+                if product.checkingApplications && product.appIssues.isEmpty {
+                    ProgressView().controlSize(.small).help("正在核验启用的应用规则")
+                }
                 Button { sheet = .plan } label: {
                     HStack(spacing: 5) {
                         Label(product.planName, systemImage: "square.stack.3d.up").lineLimit(1).truncationMode(.middle)
@@ -175,8 +203,8 @@ struct SplitHome: View {
                 }
             }
             HStack {
-                Text(error ?? (batchList != nil ? "批量修改不会改变规则顺序。" : query.isEmpty ? product.ruleGuide : "搜索保留原始序号。清空搜索后可移动规则。"))
-                    .font(.system(size: 13)).foregroundStyle(error == nil ? SplitStyle.muted : SplitStyle.amber)
+                Text(error ?? product.auditFailure ?? (batchList != nil ? "批量修改不会改变规则顺序。" : query.isEmpty ? product.ruleGuide : "搜索保留原始序号。清空搜索后可移动规则。"))
+                    .font(.system(size: 13)).foregroundStyle(error == nil && product.auditFailure == nil ? SplitStyle.muted : SplitStyle.amber)
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer()
                 if batchList == nil && showCounts && !product.countsByRule.isEmpty {
@@ -313,6 +341,7 @@ struct SplitHome: View {
 
     // MARK: Actions
 
+    private func locate(_ id: UUID) { clear(); scrollTo = id }
     private func clear() { error = nil; query = ""; searching = false; endBatch() }
     private func attempt(_ work: () throws -> Void) {
         error = nil
@@ -351,9 +380,23 @@ struct SplitHome: View {
             return true
         }
         guard editable, !product.needsFile else { return false }
-        let apps = urls.compactMap(ExternalApplicationCatalog.dropped)
-        if !apps.isEmpty {
-            attempt { try editor.add(apps) }
+        let files = urls.filter { $0.pathExtension.lowercased() == "app" }
+        if !files.isEmpty, let snapshot = product.appCheckKey.list {
+            transferring = true; error = nil
+            Task {
+                defer { transferring = false }
+                do {
+                    let apps = files.compactMap(ExternalApplicationCatalog.dropped)
+                    guard apps.count == files.count else { throw ExternalProfileError.invalidRules }
+                    let rows = apps.map { RuleApplication(name: $0.displayName, identifier: $0.id).rule(UUID()) }
+                    let checked = try await ApplicationAudit.scan(SplitList(id: snapshot.id, rules: rows))
+                    try checked.requireValid()
+                    guard apps.allSatisfy({ app in
+                        checked.families[app.id]?.builds.contains { $0.location.resolvingSymlinksInPath() == app.location.resolvingSymlinksInPath() } == true
+                    }) else { throw ExternalProfileError.invalidRules }
+                    try await product.saveApplications(rows, replacing: nil, expected: checked.families, snapshot: snapshot)
+                } catch { self.error = RuleListEditor.message(error) }
+            }
             return true
         }
         let sites = urls.filter { !$0.isFileURL }.compactMap { $0.host() }
@@ -379,6 +422,8 @@ struct SplitHome: View {
 
     @ViewBuilder private func content(_ item: Sheet) -> some View {
         switch item {
+        case .applications(let audit):
+            ApplicationIssuesPanel(product: product, audit: audit, locate: locate)
         case .compose(let rule, let choice):
             OrderedRuleEditor(product: product, original: rule, kind: choice) { query = ""; error = nil }
         case .simulate: RuleSimulation(product: product)

@@ -101,7 +101,7 @@ final class ManagedConnection: ObservableObject {
             case .file: "无法使用钥匙串中的配置。请解锁这台 Mac 后重试，或重新选择原来的 .conf 文件。"
             case .lost: "找不到这个连接保存的配置。请在「管理连接」里移除它，再重新导入 .ovpn 文件。"
             case .noAccount: "请先填写这个连接的账号和密码。"
-            case .applications: "有应用无法确认身份，或装了多个版本。请在清单里重新选择它，或先关闭它的开关。"
+            case .applications: "当前应用组件不支持系统按应用连接，请检查应用规则。"
             case .tooMany: "选中的应用包含的组件太多。请减少几个应用再连接。"
             case .everyone: "这台 Mac 没有把选中的应用和其他应用分开，已断开 VPN，所有应用恢复直接连接。"
             case .held: "VPN 已断开，但系统还没有确认放开选中的应用。如果它们不能上网，请在「系统设置 → VPN」中移除 VPN Splitter。"
@@ -183,13 +183,21 @@ final class ManagedConnection: ObservableObject {
     /// Every signed part of the selected applications, checked where they are installed.
     static let installed: @Sendable (SavedSplitList) async throws -> [ManagedApplicationRule] = { list in
         let review = try await ApplicationSelection(list).inventory()
-        let rules = try Set(review.groups.flatMap(\.candidates).map { part -> ManagedApplicationRule in
-            guard let identity = part.nativeIdentity,
-                  let rule = ManagedApplicationRule(identifier: part.identifier, requirement: identity.requirement) else {
-                throw Failure.applications
+        var rules = Set<ManagedApplicationRule>()
+        var issues: [ApplicationIssue] = []
+        for group in review.groups {
+            for part in group.candidates {
+                guard let identity = part.nativeIdentity,
+                      let rule = ManagedApplicationRule(identifier: part.identifier, requirement: identity.requirement) else {
+                    let index = list.list.rules.firstIndex { $0.id == group.id } ?? 0
+                    issues.append(.init(id: group.id, number: index + 1, name: group.title,
+                                        reason: .invalid("系统无法按应用识别这个版本的组件")))
+                    break
+                }
+                rules.insert(rule)
             }
-            return rule
-        })
+        }
+        guard issues.isEmpty else { throw ApplicationIssues(items: issues) }
         guard rules.count <= ManagedApplicationRule.maximumCount else { throw Failure.tooMany }
         return rules.sorted { ($0.identifier, $0.requirement) < ($1.identifier, $1.requirement) }
     }
@@ -242,6 +250,9 @@ final class ManagedConnection: ObservableObject {
             defer { job = nil }
             do {
                 try await verify()
+                if Self.available, run.scope != .applications, let list = run.list, list.enabledRules.contains(where: { $0.sourceApp != nil }) {
+                    try await ApplicationAudit.scan(list.list).requireValid()
+                }
                 let applications = run.scope == .applications ? try await applications(run.list) : []
                 guard let files else { throw Failure.install }
                 let file: Data
@@ -339,7 +350,7 @@ final class ManagedConnection: ObservableObject {
             let rules = try await installed(list)
             guard !rules.isEmpty else { throw Failure.applications }
             return rules
-        } catch let error as Failure { throw error } catch is CancellationError { throw CancellationError() }
+        } catch let issues as ApplicationIssues { throw issues } catch let error as Failure { throw error } catch is CancellationError { throw CancellationError() }
         catch { throw Failure.applications }
     }
 
@@ -471,6 +482,7 @@ final class ManagedConnection: ObservableObject {
         case is ManagedRun.Failure, is ExternalProfileError: return "清单刚刚有改动，没有连接。请再试一次。"
         case let failure as RuleInputError: return failure.message
         case let failure as ManagedWireGuardInputError: return failure.consumerMessage
+        case let issues as ApplicationIssues: return issues.message
         case let failure as ApplicationSplitFailure: return failure.message
         case ManagedTransferError.publicationUnconfirmed:
             return "系统没有保存 VPN 配置。请再试一次，并在系统提示中选择「允许」。"
