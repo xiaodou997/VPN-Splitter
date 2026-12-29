@@ -7,6 +7,7 @@ from pathlib import Path
 import plistlib
 import licenses
 import regions
+from product_version import PRODUCT_VERSION
 
 def load_generator(root: Path):
     spec = importlib.util.spec_from_file_location("s1_generator", root / "tools/s1/generate-project.py")
@@ -88,14 +89,13 @@ def generate(root: Path, run: Path, generator=None, *, applications=False, signe
     }
     if applications:
         for info in (app_info, ext_info):
+            info["CFBundleShortVersionString"] = PRODUCT_VERSION
             info["VPNApplicationSplit"] = "Product1" if signed else "Unsigned"
             info["NSSystemExtensionUsageDescription"] = "识别所选应用的新连接，让它们通过本机网络直连。"
         objects[gen.ident("project")].update(developmentRegion="zh-Hans", knownRegions=["zh-Hans", "en", "Base"])
         app_info.update(CFBundleDevelopmentRegion="zh-Hans", CFBundleLocalizations=["zh-Hans", "en"])
         app_info["CFBundleDisplayName"] = "VPN Splitter"
         app_info["CFBundleName"] = "VPN Splitter"
-        app_info["CFBundleShortVersionString"] = "1.0.0"
-        ext_info["CFBundleShortVersionString"] = "1.0.0"
         ext_info["CFBundleDisplayName"] = "VPN Splitter · 应用代理"
     if wireguard:
         group = tunnel_group(team)

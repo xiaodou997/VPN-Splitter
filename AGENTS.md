@@ -4,6 +4,8 @@
 
 ## 当前工作流
 
+每次交付新版应用时按改动幅度递增 `tools/external/product_version.py` 中的版本号。修复和小调整升补丁位，新增功能或大幅界面更新升次版本，不兼容变更升主版本。同一版的验证重编沿用版本号。覆盖安装前核对新版本与构建号均高于已安装版，主程序与内嵌扩展两项一致。
+
 用户已明确授权直接修改并推送 main，且表示最近 UI、WireGuard、Keychain 三批更新包均未下载。交付统一为 main；不要要求用户下载或依次套历史包，也不要把包已生成当成用户已安装。每次从最新远端起点整合、执行可用回归、核对完整源码后再非强制更新 main；本地只需 git pull --ff-only 和原构建入口。最新证据见 docs/evidence/localdev-main-integration.md。
 
 用户已授权把 S0 与 PolicyCore 合入 main，并以 main 进行本地真机开发。只删除已确认合入且没有新增提交的远端工作分支；不改写历史、不删除用户本地分支、worktree 或 .local 数据。合并不关闭未满足的技术门槛。S0 实测证据见 docs/evidence/s0-single-target-user-result.md；S1 纯逻辑证据见 docs/evidence/s1-tp10-tests.md。

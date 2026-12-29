@@ -260,6 +260,10 @@ class ExternalFlowContracts(unittest.TestCase):
                 project = module.generate(ROOT, run, generator, applications=True, signed=True, wireguard=wireguard, openvpn=openvpn, team='ABCDE12345')
                 folder = project.parent
                 app, extension = [plistlib.loads((folder / (n + '-Info.plist')).read_bytes()) for n in ['app', 'extension']]
+                self.assertRegex(module.PRODUCT_VERSION, r'^[0-9]+\.[0-9]+\.[0-9]+$')
+                for info in (app, extension):
+                    self.assertEqual(info['CFBundleShortVersionString'], module.PRODUCT_VERSION)
+                self.assertEqual(app['CFBundleVersion'], extension['CFBundleVersion'])
                 app_rights, extension_rights = [plistlib.loads((folder / (n + '.entitlements')).read_bytes()) for n in ['app', 'extension']]
                 objects = json.loads((folder / 'project-objects.json').read_text())['objects']
                 get = lambda label: objects[generator.ident(label)]

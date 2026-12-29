@@ -23,6 +23,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools/external"))
 import licenses
 import regions
+from product_version import PRODUCT_VERSION
 from flow_project import generate, network_extensions, tunnel_group, APP_ID, EXTENSION_ID as EXT_ID, ROUTE_SERVICE, service_plist
 
 
@@ -236,6 +237,9 @@ def main(argv: list[str] | None = None) -> int:
         if any(p.get("VPNApplicationSplit") != marker for p in (app_info, info)):
             raise ValueError("application-mode")
         if args.applications:
+            if (any(p.get("CFBundleShortVersionString") != PRODUCT_VERSION for p in (app_info, info)) or
+                    not app_info.get("CFBundleVersion") or app_info["CFBundleVersion"] != info.get("CFBundleVersion")):
+                raise ValueError("application-version-mismatch")
             for language in ("zh-Hans", "en"):
                 resources = app / "Contents/Resources" / (language + ".lproj")
                 if not all((resources / name).is_file() for name in ("Localizable.strings", "InfoPlist.strings")):

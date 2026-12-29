@@ -4,6 +4,7 @@ import contextlib
 import importlib.util
 import io
 from pathlib import Path
+import plistlib
 import shutil
 import subprocess
 import sys
@@ -33,6 +34,8 @@ class ProfileBuildTests(unittest.TestCase):
                     is_sign = '--sign' in command
                     if is_sign:
                         self.assertIn('--force',command)
+                        info = plistlib.loads((Path(command[-1])/'Contents/Info.plist').read_bytes())
+                        self.assertEqual(info['CFBundleShortVersionString'], module.PRODUCT_VERSION + '-preview')
                         for locale in ('zh-Hans', 'en'):
                             resources = Path(command[-1])/'Contents/Resources'/(locale+'.lproj')
                             self.assertTrue((resources/'Localizable.strings').is_file())

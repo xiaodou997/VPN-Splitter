@@ -21,6 +21,7 @@ import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from brand_resources import install_brand
+from product_version import PRODUCT_VERSION
 import regions
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -84,7 +85,7 @@ def main() -> int:
             'CFBundleIdentifier': 'io.github.xiaodou997.VPNSplitter.ExternalPreview',
             'CFBundleName': 'VPN Splitter 预览', 'CFBundleExecutable': 'VPNExternalPreview',
             'CFBundlePackageType': 'APPL', 'CFBundleVersion': datetime.now(timezone.utc).strftime('%Y%m%d.%H%M'),
-            'CFBundleShortVersionString': '1.0.0-preview',
+            'CFBundleShortVersionString': PRODUCT_VERSION + '-preview',
             'CFBundleDevelopmentRegion': 'zh-Hans', 'CFBundleLocalizations': ['zh-Hans', 'en'],
             'LSMinimumSystemVersion': '26.0', 'NSPrincipalClass': 'NSApplication',
             'NSHighResolutionCapable': True
