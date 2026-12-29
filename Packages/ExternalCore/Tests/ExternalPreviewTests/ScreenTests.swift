@@ -92,6 +92,10 @@ final class ScreenTests: XCTestCase {
             try await draw("29-alt", RuleSimulation(product: product, input: input, result: first), width: 710)
             try await draw("29-add", OrderedRuleEditor(product: product, original: nil, kind: .site) {}, width: 523)
             try await off()
+            try product.editor.add("a-long-hostname.for-layout-testing.example.org")
+            try product.editor.move(product.rules[6].id, to: site.id)
+            try await house.saved()
+            try await draw("29-narrow", SplitHome(product: product), width: 780, height: 600)
             return
         }
         if only == "28-" {

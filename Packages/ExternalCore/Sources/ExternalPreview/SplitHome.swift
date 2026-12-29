@@ -67,32 +67,36 @@ struct SplitHome: View {
     var body: some View {
         VStack(spacing: 0) {
             titleBar
-            VStack(alignment: .leading, spacing: 0) {
-                SplitHero(product: product, highlight: highlight, open: handle)
+            GeometryReader { area in
+                let layout = ForkLayout.table(contentWidth: area.size.width)
                 VStack(alignment: .leading, spacing: 0) {
-                    if product.power.state == .asking || product.tunnel.phase == .authorizing {
-                        SplitPermissionCard(split: product.split, applications: product.power.state != .asking || product.needsProxy,
-                                            service: product.power.state == .asking).padding(.bottom, 12)
-                            .background(SplitStyle.paper)
-                    }
-                    messages.padding(.trailing, product.needsFile ? 0 : ForkLayout.main.width + ForkLayout.gap)
-                    if product.needsFile { chooser } else {
-                        header
-                        ScrollViewReader { proxy in
-                            list.onChange(of: scrollTo) {
-                                guard let scrollTo else { return }
-                                withAnimation { proxy.scrollTo(scrollTo, anchor: .center) }
-                                self.scrollTo = nil
+                    SplitHero(product: product, layout: layout, highlight: highlight, open: handle)
+                    VStack(alignment: .leading, spacing: 0) {
+                        if product.power.state == .asking || product.tunnel.phase == .authorizing {
+                            SplitPermissionCard(split: product.split, applications: product.power.state != .asking || product.needsProxy,
+                                                service: product.power.state == .asking).padding(.bottom, 12)
+                                .background(SplitStyle.paper)
+                        }
+                        messages.background(SplitStyle.paper)
+                        if product.needsFile { chooser } else {
+                            header(layout)
+                            ScrollViewReader { proxy in
+                                list(layout).onChange(of: scrollTo) {
+                                    guard let scrollTo else { return }
+                                    withAnimation { proxy.scrollTo(scrollTo, anchor: .center) }
+                                    self.scrollTo = nil
+                                }
                             }
                         }
-                    }
-                    footer
-                }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                    .background(alignment: .trailing) {
-                        if !product.needsFile {
-                            ForkLines(layout: .main, running: running, highlight: highlight).padding(.bottom, 32)
+                        footer(layout)
+                    }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                        .background(alignment: .trailing) {
+                            if !product.needsFile && !shown.isEmpty {
+                                ForkLines(layout: layout, running: running, highlight: highlight)
+                                    .padding(.trailing, layout.inset).padding(.bottom, 32)
+                            }
                         }
-                    }
+                }
             }.padding(.horizontal, ForkLayout.margin)
         }
         .ignoresSafeArea(.container, edges: .top)
@@ -195,7 +199,7 @@ struct SplitHome: View {
             .overlay(alignment: .bottom) { SplitLine() }
     }
 
-    private var header: some View {
+    private func header(_ layout: ForkLayout) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: ForkLayout.gap) {
                 HStack(spacing: 10) {
@@ -208,16 +212,7 @@ struct SplitHome: View {
                     if product.checkingApplications && product.appIssues.isEmpty {
                         ProgressView().controlSize(.small).help("正在核验启用的应用规则")
                     }
-                    Spacer(minLength: 0)
-                    if batchList != nil {
-                        Button("完成", action: endBatch).buttonStyle(SplitPrimaryStyle())
-                    } else if let pending {
-                        Button("取消") { self.pending = nil }.keyboardShortcut(.cancelAction)
-                        Button("确认调整") {
-                            attempt { try pending.apply(product) }
-                            self.pending = nil
-                        }.buttonStyle(SplitPrimaryStyle())
-                    } else {
+                    if batchList == nil && pending == nil {
                         Menu {
                             Button("查网站走哪条路…", systemImage: "magnifyingglass") { handle(.question) }
                             Button("连接与规则…", systemImage: "list.bullet") { handle(.overview) }
@@ -235,14 +230,27 @@ struct SplitHome: View {
                             Image(systemName: "ellipsis").frame(width: 16).contentShape(.rect)
                         }.menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
                             .fixedSize().help("更多规则操作").accessibilityLabel("更多规则操作")
+                    }
+                    Spacer(minLength: 0)
+                }.frame(maxWidth: .infinity)
+                ForkLabels(layout: layout, running: running)
+                HStack(spacing: 8) {
+                    if batchList != nil {
+                        Button("完成", action: endBatch).buttonStyle(SplitPrimaryStyle())
+                    } else if let pending {
+                        Button("取消") { self.pending = nil }.keyboardShortcut(.cancelAction)
+                        Button("确认调整") {
+                            attempt { try pending.apply(product) }
+                            self.pending = nil
+                        }.buttonStyle(SplitPrimaryStyle())
+                    } else {
                         Button("规则测试", systemImage: "flask") { handle(.simulate) }
                             .buttonStyle(RuleToolStyle()).fixedSize().help("规则测试 ⌘T")
                         Button("添加规则", systemImage: "plus") { handle(.add(.application)) }
                             .buttonStyle(SplitPrimaryStyle()).fixedSize().disabled(!editable)
                     }
-                }.frame(height: 56).overlay(alignment: .bottom) { SplitLine() }
-                ForkLabels(layout: .main, running: running)
-            }
+                }.frame(width: layout.trailing, alignment: .trailing)
+            }.frame(height: 56).overlay(alignment: .bottom) { SplitLine() }
             if batchList != nil { batchBar.background(SplitStyle.paper) }
             if let suggestion, batchList == nil {
                 HStack {
@@ -250,7 +258,7 @@ struct SplitHome: View {
                     Text(query).lineLimit(1).truncationMode(.middle)
                     Spacer()
                     Button(suggestion.title) { present(suggestion) }.buttonStyle(SplitQuietStyle())
-                }.padding(.vertical, 6).padding(.trailing, ForkLayout.main.width + ForkLayout.gap)
+                }.padding(.vertical, 6).background(SplitStyle.paper)
             }
             if let problem = error ?? product.auditFailure {
                 Text(problem).font(.callout).foregroundStyle(SplitStyle.amber).fixedSize(horizontal: false, vertical: true)
@@ -293,7 +301,7 @@ struct SplitHome: View {
     }
     private func endBatch() { batchList = nil; selection.removeAll(); confirmBatch = false }
 
-    private var list: some View {
+    private func list(_ layout: ForkLayout) -> some View {
         let rules = displayed
         let hits = showCounts && pending == nil && batchList == nil ? product.countsByRule : [:]
         let visible = shown
@@ -327,7 +335,7 @@ struct SplitHome: View {
                             OrderedRuleRow(rule: rule, index: i, way: product.way, status: pending == nil ? product.status(rule) : RuleRowStatus(),
                                 canMove: query.isEmpty && batchList == nil, count: rules.count, hits: hits[rule.id],
                                 selected: batchList == nil ? nil : selection.contains(rule.id),
-                                height: height, running: running, highlight: $highlight,
+                                layout: layout, height: height, running: running, highlight: $highlight,
                                 toggle: { enable(rule, $0) }, edit: {
                                     if batchList == nil { sheet = .compose(rule, SplitKind(rule.kind)) }
                                     else if !selection.insert(rule.id).inserted { selection.remove(rule.id) }
@@ -357,35 +365,17 @@ struct SplitHome: View {
         highlight = nil
     }
 
-    private var footer: some View {
+    private func footer(_ layout: ForkLayout) -> some View {
         HStack(spacing: ForkLayout.gap) {
-            VStack(alignment: .leading, spacing: 5) {
-                if !product.needsFile {
-                    HStack(spacing: 12) {
-                        Image(systemName: "arrow.turn.down.right").frame(width: 26).foregroundStyle(SplitStyle.muted)
-                        Text("其他所有连接").fontWeight(.semibold)
-                        Spacer()
-                        if product.source == .app || product.obstacle(.except) != nil {
-                            Label(product.fallbackLabel, systemImage: "lock")
-                                .help(product.obstacle(product.source == .app ? .only : .except) ?? "")
-                        } else {
-                            Button { sheet = .fallback } label: {
-                                HStack { Text(product.fallbackLabel); Image(systemName: "chevron.down").font(.caption) }
-                            }.buttonStyle(.plain).disabled(pending != nil).help("复制当前规则并调整未匹配走法")
-                        }
-                    }.font(.system(size: 13.5))
-                }
-                HStack {
-                    if !product.needsFile {
-                        Text(query.isEmpty ? product.ruleGuide : L("搜索保留原始序号。清空搜索后可移动规则。"))
-                            .lineLimit(2).help(product.ruleGuide)
-                    }
-                    Spacer(minLength: 6)
-                    VersionButton(version: version).fixedSize()
-                }.font(.system(size: 11.5)).foregroundStyle(SplitStyle.muted)
-            }.frame(maxWidth: .infinity).frame(height: 64).overlay(alignment: .top) { SplitLine() }
             if !product.needsFile {
-                ForkLayout.main.columns { path in
+                VStack(alignment: .leading, spacing: 4) {
+                    Label("其他所有连接", systemImage: "arrow.turn.down.right")
+                        .font(.system(size: 13.5, weight: .semibold))
+                    let note = query.isEmpty ? product.ruleGuide : L("搜索保留原始序号。清空搜索后可移动规则。")
+                    Text(note).font(.system(size: 11.5)).foregroundStyle(SplitStyle.muted)
+                        .lineLimit(2).help(note)
+                }.frame(maxWidth: .infinity, alignment: .leading)
+                layout.columns { path in
                     ZStack {
                         if path == product.way.fallback {
                             ForkMark(path: path, running: running, locked: product.source == .app || product.obstacle(.except) != nil)
@@ -393,8 +383,21 @@ struct SplitHome: View {
                         }
                     }
                 }
-            }
-        }
+            } else { Spacer() }
+            VStack(alignment: .trailing, spacing: 5) {
+                if !product.needsFile {
+                    if product.source == .app || product.obstacle(.except) != nil {
+                        Label(product.fallbackLabel, systemImage: "lock")
+                            .help(product.obstacle(product.source == .app ? .only : .except) ?? "")
+                    } else {
+                        Button { sheet = .fallback } label: {
+                            HStack { Text(product.fallbackLabel); Image(systemName: "chevron.down").font(.caption) }
+                        }.buttonStyle(.plain).disabled(pending != nil).help("复制当前规则并调整未匹配走法")
+                    }
+                }
+                VersionButton(version: version).font(.system(size: 11.5)).foregroundStyle(SplitStyle.muted)
+            }.frame(width: layout.trailing, alignment: .trailing)
+        }.frame(height: 64).overlay(alignment: .top) { SplitLine() }
     }
 
     private var chooser: some View {

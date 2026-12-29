@@ -56,6 +56,7 @@ struct OrderedRuleRow: View {
     let count: Int
     var hits: Int?
     var selected: Bool?
+    let layout: ForkLayout
     let height: CGFloat
     var running: Bool
     @Binding var highlight: RulePath?
@@ -67,12 +68,10 @@ struct OrderedRuleRow: View {
     let test: () -> Void
     @State private var hovering = false
     @GestureState private var offset: CGFloat = 0
-    private let layout = ForkLayout.main
 
     private var title: String { rule.displayTarget }
     private var path: RulePath { rule.path(way) }
     private var detail: String {
-        if !status.text.isEmpty { return status.text }
         if !rule.enabled { return L("已停用") }
         if rule.routing?.application != nil { return L("仅此应用") }
         if rule.isCommandLine { return L("命令行工具") }
@@ -84,7 +83,11 @@ struct OrderedRuleRow: View {
         HStack(spacing: ForkLayout.gap) {
             leading
             nodes
-        }.contentShape(.rect)
+            actions.frame(width: layout.trailing, alignment: .trailing)
+        }.frame(height: height).contentShape(.rect)
+            .background((hovering || selected == true) ? path.color.opacity(0.09) : .clear, in: .rect(cornerRadius: 10))
+            .overlay(alignment: .bottom) { if index + 1 < count { SplitLine().opacity(0.8) } }
+            .contextMenu { if selected == nil { commands } }
             .onHover { over in
                 hovering = over
                 if over { highlight = path } else if highlight == path { highlight = nil }
@@ -116,23 +119,30 @@ struct OrderedRuleRow: View {
                         VStack(alignment: .leading, spacing: 2) { name; subtitle }
                     }.frame(maxWidth: .infinity, alignment: .leading)
                 }.contentShape(.rect)
-            }.buttonStyle(.plain).opacity(rule.enabled ? 1 : 0.65).help(title + " · " + detail)
+            }.buttonStyle(.plain).opacity(rule.enabled ? 1 : 0.65).help(title + " · " + detail + (status.text.isEmpty ? "" : " · " + status.text))
+        }.frame(maxWidth: .infinity, alignment: .leading).frame(height: height)
+    }
+
+    private var actions: some View {
+        HStack(spacing: 12) {
             if selected == nil {
-                if let hits, !hovering && rule.enabled {
-                    Text(L("\(hits) 次")).font(.callout.monospacedDigit()).foregroundStyle(SplitStyle.muted)
-                        .help("本次有序代理中首个目标命中此行的新连接数，包含交回系统的连接。")
-                } else if hovering || !rule.enabled {
+                if hovering || !rule.enabled {
                     Toggle(isOn: Binding(get: { rule.enabled }, set: { toggle($0) })) { EmptyView() }
                         .toggleStyle(SplitSwitchStyle()).accessibilityLabel(title)
+                }
+                if !status.text.isEmpty && status.text != detail {
+                    Text(status.text).font(.callout).lineLimit(2).multilineTextAlignment(.trailing)
+                        .foregroundStyle(statusColor).help(status.text)
+                }
+                if let hits, rule.enabled {
+                    Text(L("\(hits) 次")).font(.callout.monospacedDigit()).foregroundStyle(SplitStyle.muted).fixedSize()
+                        .help("本次有序代理中首个目标命中此行的新连接数，包含交回系统的连接。")
                 }
                 Menu { commands } label: { Image(systemName: "ellipsis").frame(width: 26, height: 30) }
                     .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
                     .foregroundStyle(SplitStyle.muted).accessibilityLabel(L("管理 ") + title)
             }
-        }.padding(.trailing, 6).frame(height: height)
-            .background((hovering || selected == true) ? path.color.opacity(0.09) : .clear, in: .rect(cornerRadius: 10))
-            .overlay(alignment: .bottom) { if index + 1 < count { SplitLine() } }
-            .contextMenu { if selected == nil { commands } }
+        }.padding(.trailing, 6)
     }
 
     private var name: some View {
@@ -141,7 +151,15 @@ struct OrderedRuleRow: View {
     }
     private var subtitle: some View {
         Text(detail).font(.system(size: 12.5)).lineLimit(1)
-            .foregroundStyle(status.tone == .invalid ? Color.red : status.tone == .attention ? SplitStyle.amber : status.tone == .good ? SplitStyle.mint : SplitStyle.muted)
+            .foregroundStyle(SplitStyle.muted)
+    }
+    private var statusColor: Color {
+        switch status.tone {
+        case .invalid: .red
+        case .attention: SplitStyle.amber
+        case .good: SplitStyle.mint
+        case .quiet: SplitStyle.muted
+        }
     }
 
     @ViewBuilder private var commands: some View {

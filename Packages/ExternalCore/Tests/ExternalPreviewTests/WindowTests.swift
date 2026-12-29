@@ -31,10 +31,10 @@ final class WindowTests: XCTestCase {
         window.contentView = NSHostingView(rootView: SplitHome(product: product))
         window.orderBack(nil); defer { window.close() }
         try await Task.sleep(for: .milliseconds(350))
-        let lane = ForkLayout.main
+        let lane = ForkLayout.table(contentWidth: rect.width - 2 * ForkLayout.margin)
         for step in 0...6 {
             let type: NSEvent.EventType = step == 0 ? .leftMouseDown : step == 6 ? .leftMouseUp : .leftMouseDragged
-            let x = rect.width - ForkLayout.margin - lane.width + lane.x(.direct) - CGFloat(step) * lane.width / 12
+            let x = rect.width - ForkLayout.margin - lane.inset - lane.width + lane.x(.direct) - CGFloat(step) * lane.width / 12
             let event = try XCTUnwrap(NSEvent.mouseEvent(with: type, location: NSPoint(x: x, y: rect.height - 242),
                 modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
                 context: nil, eventNumber: 0, clickCount: 1, pressure: step == 6 ? 0 : 1))
@@ -49,7 +49,7 @@ final class WindowTests: XCTestCase {
 
         // An ordinary click opens the offline sheet without touching either rule.
         let reordered = product.rules
-        try await click(window, NSPoint(x: 532, y: rect.height - 186))
+        try await click(window, NSPoint(x: rect.width - ForkLayout.margin - 163, y: rect.height - 186))
         let sheet = try XCTUnwrap(window.attachedSheet)
         window.endSheet(sheet)
         XCTAssertEqual(product.rules, reordered)
@@ -74,7 +74,8 @@ final class WindowTests: XCTestCase {
         func at(_ x: CGFloat, _ y: CGFloat) -> NSPoint { .init(x: x, y: height - y) }
         try await click(window, at(337, 29)); XCTAssertEqual(product.source, .wireGuard)
         try await click(window, at(148, 29)); XCTAssertEqual(product.source, .app)
-        let control = at(size.width - ForkLayout.margin - ForkLayout.main.width / 2, 108)
+        let lanes = ForkLayout.table(contentWidth: size.width - 2 * ForkLayout.margin)
+        let control = at(size.width - ForkLayout.margin - lanes.inset - lanes.width / 2, 108)
         try await click(window, control); XCTAssertEqual(product.position, .except)
         try await house.until { product.power.state == .on }
         let owner = house.base.port.owner

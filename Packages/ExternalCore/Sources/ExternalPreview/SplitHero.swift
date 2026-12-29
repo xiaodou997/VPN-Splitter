@@ -8,13 +8,14 @@ import SwiftUI
 struct SplitHero: View {
     static let height: CGFloat = 100
     @ObservedObject var product: SplitProduct
+    let layout: ForkLayout
     let highlight: RulePath?
     let open: (SplitProduct.Request) -> Void
     @State private var details = false
 
     var body: some View {
         let summary = product.headline
-        HStack(spacing: 16) {
+        HStack(spacing: ForkLayout.gap) {
             PerchedOwl(awake: summary.tone == .on || summary.tone == .busy)
             VStack(alignment: .leading, spacing: 5) {
                 HStack(spacing: 8) {
@@ -24,25 +25,29 @@ struct SplitHero: View {
                     if summary.tone == .busy { ProgressView().controlSize(.small) }
                 }
                 Text(summary.detail).font(.system(size: 13.5)).foregroundStyle(SplitStyle.muted)
-                    .lineLimit(2).help(summary.detail)
+                    .lineLimit(3).minimumScaleFactor(0.9).help(summary.detail)
             }.frame(maxWidth: .infinity, alignment: .leading)
                 .accessibilityElement(children: .combine).accessibilityAddTraits(.updatesFrequently)
-            if let draft = product.connection {
-                Button { details.toggle() } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: "doc")
-                        Text(draft.name).lineLimit(1).truncationMode(.middle)
-                        Image(systemName: "chevron.up.chevron.down").font(.caption)
-                    }.frame(maxWidth: 112)
-                }.buttonStyle(.plain).help("服务器、流量和其他连接")
-                    .popover(isPresented: $details) {
-                        ConnectionCard(product: product, draft: draft) { details = false; if let request = $0 { open(request) } }
-                    }
-            }
             if !product.needsFile {
-                ForkSwitch(product: product, layout: .main, highlight: highlight)
+                ForkSwitch(product: product, layout: layout, highlight: highlight)
+                connection.frame(width: layout.trailing, alignment: .trailing)
             }
         }.frame(height: Self.height)
+    }
+
+    @ViewBuilder private var connection: some View {
+        if let draft = product.connection {
+            Button { details.toggle() } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "doc")
+                    Text(draft.name).lineLimit(1).truncationMode(.middle)
+                    Image(systemName: "chevron.up.chevron.down").font(.caption)
+                }.frame(maxWidth: 180, alignment: .trailing)
+            }.buttonStyle(.plain).help("服务器、流量和其他连接")
+                .popover(isPresented: $details) {
+                    ConnectionCard(product: product, draft: draft) { details = false; if let request = $0 { open(request) } }
+                }
+        } else { Color.clear.frame(height: 1) }
     }
 }
 

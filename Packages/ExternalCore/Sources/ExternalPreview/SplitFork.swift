@@ -12,11 +12,17 @@ extension RulePath {
 /// Shared coordinates keep the split, labels, scrolling nodes and fixed last row aligned.
 struct ForkLayout {
     static let margin: CGFloat = 30
-    static let gap: CGFloat = 25
-    static let main = Self(width: 194, diameter: 31)
+    static let gap: CGFloat = 12
+    static func table(contentWidth: CGFloat) -> Self {
+        // Preserve room for names in the smallest window. Wider tables give the
+        // trailing controls some space without pulling the routes to the edge.
+        Self(width: 176, diameter: 31, trailing: min(310, max(228, floor(contentWidth * 0.33))))
+    }
     static let menu = Self(width: 120, diameter: 25)
     let width: CGFloat
     let diameter: CGFloat
+    private(set) var trailing: CGFloat = 0
+    var inset: CGFloat { trailing + Self.gap }
 
     func x(_ path: RulePath) -> CGFloat { width * (path == .vpn ? 0.25 : 0.75) }
 
@@ -76,7 +82,7 @@ struct ForkLabels: View {
 
 struct ForkMark: View {
     let path: RulePath
-    var size = ForkLayout.main.diameter
+    var size: CGFloat = 31
     var enabled = true
     var running = true
     var locked = false
