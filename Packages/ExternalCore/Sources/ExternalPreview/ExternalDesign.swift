@@ -17,23 +17,23 @@ enum SplitStyle {
                            blue: CGFloat(v & 255) / 255, alpha: 1)
         })
     }
-    static let tint = adaptive(0x6251E7, 0xB1A5FF)
-    static let action = Color(splitHex: 0x6655EB)
-    static let background = adaptive(0xF8F8FC, 0x1D1D29)
-    static let paper = adaptive(0xFFFFFF, 0x282837)
-    static let ink = adaptive(0x202033, 0xF4F3FD)
-    static let muted = adaptive(0x67687E, 0xB8B7CF)
-    static let separator = adaptive(0xE9E9F1, 0x393948)
-    static let wash = adaptive(0xF2F2F8, 0x333344)
-    static let groove = adaptive(0xE8E8F1, 0x333344)
+    static let tint = adaptive(0x1E64B3, 0x89C3FF)
+    static let direct = adaptive(0xBE571C, 0xFFAD77)
+    static let action = adaptive(0x24334E, 0xE5EDFF)
+    static let contrast = adaptive(0xFFFFFF, 0x162036)
+    static let background = adaptive(0xF7F9FC, 0x161B23)
+    static let paper = adaptive(0xFFFFFF, 0x191D25)
+    static let ink = adaptive(0x1C2536, 0xEDF2F9)
+    static let muted = adaptive(0x606D80, 0xB1BECE)
+    static let separator = adaptive(0xE3E7EF, 0x363D49)
+    static let wash = adaptive(0xEDF2FA, 0x293344)
+    static let groove = adaptive(0xE9ECF2, 0x121821)
     static let amber = adaptive(0x995413, 0xFFCA84)
     static let mint = adaptive(0x0B8261, 0x69DFB6)
-    /// On the picture: the title, and what is said under it.
-    static let sky = adaptive(0x241E5A, 0xFFFFFF)
-    static let skyMuted = adaptive(0x4A4286, 0xE3DCFF)
-    static let glass = adaptive(0xFFFFFF, 0x2B2858)
-    static let gradient = LinearGradient(colors: [Color(splitHex: 0x8471FF), Color(splitHex: 0x5540DB)],
-                                         startPoint: .topLeading, endPoint: .bottomTrailing)
+    static let idle = adaptive(0xC3CBD5, 0x566174)
+    static let network = adaptive(0x7268B0, 0xB5A8FC)
+    static let vpnLine = adaptive(0x4392E9, 0x67B3FF)
+    static let directLine = adaptive(0xED8A47, 0xF59A5B)
 }
 
 struct SplitPanel<Content: View>: View {
@@ -90,7 +90,7 @@ struct SplitSwitchStyle: ToggleStyle {
                 Capsule().fill(configuration.isOn ? SplitStyle.action : SplitStyle.muted.opacity(0.30))
                     .frame(width: 40, height: 24)
                     .overlay(alignment: configuration.isOn ? .trailing : .leading) {
-                        Circle().fill(.white).frame(width: 20, height: 20)
+                        Circle().fill(SplitStyle.contrast).frame(width: 20, height: 20)
                             .shadow(color: .black.opacity(0.15), radius: 1, y: 1).padding(2)
                     }
                     .animation(reduceMotion ? nil : .easeInOut(duration: 0.15), value: configuration.isOn)
@@ -106,8 +106,8 @@ struct SplitPrimaryStyle: ButtonStyle {
     @Environment(\.isEnabled) private var enabled
     func makeBody(configuration: Configuration) -> some View {
         configuration.label.font(.system(size: 14, weight: .semibold))
-            .foregroundStyle(.white).padding(.horizontal, 16).frame(minHeight: 36)
-            .background(SplitStyle.gradient, in: .rect(cornerRadius: 10))
+            .foregroundStyle(SplitStyle.contrast).padding(.horizontal, 14).frame(minHeight: 36)
+            .background(SplitStyle.action, in: .rect(cornerRadius: 10))
             .shadow(color: SplitStyle.action.opacity(0.16), radius: 3, y: 2)
             .opacity(!enabled ? 0.5 : configuration.isPressed ? 0.82 : 1)
     }

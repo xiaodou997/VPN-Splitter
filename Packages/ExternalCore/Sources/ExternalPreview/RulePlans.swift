@@ -118,8 +118,9 @@ extension SplitProduct {
     }
 
     /// Positions always refer to the full table, never the compressed provider indices.
-    func trace(_ input: SimulationInput) throws -> RuleTrace {
-        let active = rules.enumerated().filter { $0.element.enabled }
+    func trace(_ input: SimulationInput, reordering: RuleReorder? = nil) throws -> RuleTrace {
+        if let reordering { try reordering.validate(self) }
+        let active = (reordering?.rows ?? rules).enumerated().filter { $0.element.enabled }
         var facts = OrderedPolicy.Input(application: input.application, names: effect.ordered ? nil : [])
         let name = input.host.trimmingCharacters(in: .whitespacesAndNewlines)
         if !name.isEmpty {
@@ -156,8 +157,18 @@ extension SplitProduct {
         let how = path == .direct ? L("直连") : source == .app ? L("跟随原 VPN") : L("走 VPN")
         let message: String
         if result.uncertain {
-            let first = missing.map { L("第 \(active[$0].offset + 1) 条缺少信息。") } ?? ""
-            message = L("条件不足，") + first + L("请补充域名、IP 或地区。")
+            // Identify the earliest unknown condition that could actually change the route.
+            let limit = flags.firstIndex(of: true) ?? flags.count
+            let known = matches.first?.rule.path(way) ?? way.fallback
+            if let i = flags.indices.prefix(limit).first(where: { flags[$0] == nil && rows[$0].path(way) != known }) {
+                let needed: String
+                switch rows[i].kind {
+                case .ipCIDR, .ipCIDR6: needed = L("请补充目标 IP。")
+                case .region: needed = L("请补充目标 IP 或目的地区。")
+                default: needed = L("请补充访问域名。")
+                }
+                message = L("第 \(active[i].offset + 1) 条缺少信息。") + needed
+            } else { message = L("请补充域名、IP 或地区。") }
         } else if missing != nil {
             message = L("部分条件未知，无法确认首条命中。预计") + how
         } else if let hit = matches.first {

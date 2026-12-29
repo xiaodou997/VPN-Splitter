@@ -131,7 +131,7 @@ private struct RuleCommands: View {
                 .disabled(!product.lists.canUndo(product.way, source: product.source))
             WindowCommand("管理方案…", .plan, product).keyboardShortcut("p", modifiers: [.command, .shift])
             Divider()
-            WindowCommand("规则试算…", .simulate, product).keyboardShortcut("t")
+            WindowCommand("规则测试…", .simulate, product).keyboardShortcut("t")
         }.disabled(!product.editable || product.needsFile)
         WindowCommand("查网站走哪条路…", .question, product).keyboardShortcut("k")
     }
@@ -162,17 +162,58 @@ struct SplitMenu: View {
     var body: some View {
         let summary = product.headline
         VStack(spacing: 0) {
-            ZStack(alignment: .top) {
-                SplitLandscape(on: summary.tone != .off, shore: 104, small: true).equatable()
-                VStack(spacing: 3) {
-                    HStack(spacing: 8) {
-                        Text(summary.title).font(.system(size: 20, weight: .bold))
-                        if summary.tone == .busy { ProgressView().controlSize(.mini) }
+            let layout = ForkLayout.menu
+            let running = summary.tone == .on
+            HStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(summary.title).font(.system(size: 18, weight: .bold)).lineLimit(2)
+                    Text(product.source.name + " · " + product.planName).font(.callout)
+                        .foregroundStyle(SplitStyle.muted).lineLimit(1).truncationMode(.middle)
+                    if summary.tone == .busy { ProgressView().controlSize(.mini) }
+                }.frame(maxWidth: .infinity, alignment: .leading)
+                ForkSwitch(product: product, layout: layout).frame(height: 60)
+            }
+            if !product.needsFile {
+                let enabled = product.rules.filter(\.enabled)
+                VStack(spacing: 0) {
+                    HStack {
+                        Text(L("已启用 \(enabled.count) 条规则")).font(.callout).foregroundStyle(SplitStyle.muted)
+                        Spacer(minLength: 0)
+                        ForkLabels(layout: layout, running: running)
                     }
-                    Text(summary.detail).font(.system(size: 13, weight: .medium)).foregroundStyle(SplitStyle.skyMuted).multilineTextAlignment(.center).lineLimit(2)
-                }.foregroundStyle(SplitStyle.sky).padding(.horizontal, 20).padding(.top, 19).accessibilityElement(children: .combine)
-            }.frame(height: 138)
-            SplitModeSwitch(product: product, small: true).padding(.top, -26)
+                    ForEach(enabled.prefix(5)) { row in
+                        HStack(spacing: 6) {
+                            RuleBadge(rule: row, size: 22)
+                            Text(row.displayTarget).lineLimit(1).truncationMode(.middle)
+                            Spacer(minLength: 0)
+                            layout.columns { path in
+                                ZStack {
+                                    if row.path(product.way) == path {
+                                        ForkMark(path: path, size: layout.diameter, running: running)
+                                    }
+                                }
+                            }
+                        }.frame(height: 37).accessibilityElement(children: .combine)
+                    }
+                    HStack {
+                        Text("其他所有连接").fontWeight(.semibold)
+                        Spacer(minLength: 0)
+                        layout.columns { path in
+                            ZStack {
+                                if product.way.fallback == path {
+                                    ForkMark(path: path, size: layout.diameter, running: running, locked: product.source == .app)
+                                        .accessibilityLabel(product.fallbackLabel)
+                                }
+                            }
+                        }
+                    }.frame(height: 39)
+                }.background(alignment: .trailing) {
+                    ForkLines(layout: layout, running: running).padding(.bottom, 19)
+                }
+            }
+            Text(summary.detail).font(.callout).foregroundStyle(SplitStyle.muted).fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 8)
+            Divider()
             VStack(spacing: 2) {
                 if let notice = product.notice { SplitNotice(text: notice.text, warning: notice.warning).padding(.bottom, 6) }
                 if summary.recovers { SplitRow(title: L("检查并清理"), symbol: "wrench.and.screwdriver") { product.power.recover() } }
@@ -181,12 +222,12 @@ struct SplitMenu: View {
                 }
                 if product.sources.count > 1 { sources }
                 SplitRow(title: L("查网站走哪条路"), symbol: "magnifyingglass") { product.request = .question; show() }
-                if !product.needsFile { SplitRow(title: L("规则试算"), symbol: "arrow.triangle.branch") { product.request = .simulate; show() } }
+                if !product.needsFile { SplitRow(title: L("规则测试"), symbol: "flask") { product.request = .simulate; show() } }
                 SplitRow(title: L("打开 VPN Splitter"), symbol: "macwindow") { show() }
                 SplitRow(title: L("设置…"), symbol: "gearshape") { NSApp.activate(); openSettings() }
                 SplitRow(title: L("退出"), symbol: "xmark.circle") { NSApp.terminate(nil) }
-            }.padding(10).padding(.top, 4)
-        }.frame(width: 352).background(SplitStyle.background).tint(SplitStyle.tint)
+            }.padding(.top, 4)
+        }.padding(16).frame(width: 352).background(SplitStyle.paper).tint(SplitStyle.tint)
     }
     private var sources: some View {
         HStack(spacing: 11) {

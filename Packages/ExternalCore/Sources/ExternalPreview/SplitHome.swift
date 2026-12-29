@@ -9,12 +9,13 @@ import ExternalCore
 struct SplitHome: View {
     private enum Sheet: Identifiable {
         case applications(ApplicationAudit)
-        case compose(ExternalSavedRule?, SplitKind), simulate, plan, fallback, overview, importing(ExternalRuleTransfer.Incoming)
+        case compose(ExternalSavedRule?, SplitKind), suggested(RuleDraft, String), simulate(SimulationInput), plan, fallback, overview, importing(ExternalRuleTransfer.Incoming)
         case connect(URL?), account(ProfileDraft, connects: Bool), connections, question, help, removal
         var id: String {
             switch self {
             case .applications: "applicationIssues"
             case .compose(let rule, _): "compose" + (rule?.id.uuidString ?? "")
+            case .suggested: "suggested"
             case .simulate: "simulate"
             case .plan: "plan"
             case .fallback: "fallback"
@@ -46,13 +47,18 @@ struct SplitHome: View {
     @State private var removing: ExternalSavedRule?
     @State private var transferring = false
     @State private var targeted = false
+    @State private var highlight: RulePath?
+    @State private var pending: RuleReorder?
+    private var displayed: [ExternalSavedRule] { pending?.rows ?? product.rules }
+    private var suggestion: RuleSuggestion? { RuleSuggestion.parse(query, for: product) }
+    private var running: Bool { product.headline.tone == .on }
 
 
     private var editor: RuleListEditor { product.editor }
-    private var editable: Bool { product.editable && !transferring }
+    private var editable: Bool { product.editable && !transferring && pending == nil }
     private var shown: [ExternalSavedRule] {
         let key = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        return product.rules.filter {
+        return displayed.filter {
             key.isEmpty || $0.sourceApp?.label.localizedCaseInsensitiveContains(key) == true || $0.text.localizedCaseInsensitiveContains(key) || $0.target.localizedCaseInsensitiveContains(key)
                 || $0.sourceApp?.name.localizedCaseInsensitiveContains(key) == true
         }
@@ -60,30 +66,37 @@ struct SplitHome: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            SplitHero(product: product, help: { sheet = .help }, settings: { settings(.general) }, open: handle)
+            titleBar
             VStack(alignment: .leading, spacing: 0) {
-                VStack(spacing: 0) {
+                SplitHero(product: product, highlight: highlight, open: handle)
+                VStack(alignment: .leading, spacing: 0) {
                     if product.power.state == .asking || product.tunnel.phase == .authorizing {
                         SplitPermissionCard(split: product.split, applications: product.power.state != .asking || product.needsProxy,
                                             service: product.power.state == .asking).padding(.bottom, 12)
+                            .background(SplitStyle.paper)
                     }
-                    messages
-                }.padding(.top, 14)
-                if product.needsFile { chooser } else {
-                    header.padding(.top, 2)
-                    ScrollViewReader { proxy in
-                        list.onChange(of: scrollTo) {
-                            guard let scrollTo else { return }
-                            withAnimation { proxy.scrollTo(scrollTo, anchor: .center) }
-                            self.scrollTo = nil
+                    messages.padding(.trailing, product.needsFile ? 0 : ForkLayout.main.width + ForkLayout.gap)
+                    if product.needsFile { chooser } else {
+                        header
+                        ScrollViewReader { proxy in
+                            list.onChange(of: scrollTo) {
+                                guard let scrollTo else { return }
+                                withAnimation { proxy.scrollTo(scrollTo, anchor: .center) }
+                                self.scrollTo = nil
+                            }
                         }
                     }
-                }
-                footer
-            }.padding(.horizontal, 24).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    footer
+                }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    .background(alignment: .trailing) {
+                        if !product.needsFile {
+                            ForkLines(layout: .main, running: running, highlight: highlight).padding(.bottom, 32)
+                        }
+                    }
+            }.padding(.horizontal, ForkLayout.margin)
         }
         .ignoresSafeArea(.container, edges: .top)
-        .frame(minWidth: 780, minHeight: 600).background(SplitStyle.background).tint(SplitStyle.tint)
+        .frame(minWidth: 780, minHeight: 600).background(SplitStyle.paper).tint(SplitStyle.tint)
         .dropDestination(for: URL.self) { urls, _ in _ = dropped(urls) }
         .task { await product.split.refreshExtensionStatus() }
         .task(id: product.appCheckKey) { await product.checkApplications() }
@@ -100,7 +113,7 @@ struct SplitHome: View {
         .onChange(of: product.source) { clear() }
         .onChange(of: product.way) { clear() }
         .onChange(of: product.plan?.id) { clear() }
-        .onChange(of: product.rules) { endBatch() }
+        .onChange(of: product.rules) { endBatch(); pending = nil; highlight = nil }
         .alert(L("移除所选的 \(selection.count) 条规则？"), isPresented: $confirmBatch) {
             Button("取消", role: .cancel) {}
             Button("移除", role: .destructive) { apply(.remove) }
@@ -156,68 +169,102 @@ struct SplitHome: View {
 
     // MARK: What is selected
 
+    private var titleBar: some View {
+        HStack(spacing: 14) {
+            SplitSources(product: product)
+            Spacer(minLength: 4)
+            HStack(spacing: 7) {
+                Image(systemName: "magnifyingglass")
+                TextField("搜索规则，或输入一句话", text: $query).textFieldStyle(.plain).focused($searchFocused)
+                    .foregroundStyle(SplitStyle.ink)
+                    .onExitCommand { clear() }
+                    .onSubmit { if let suggestion { present(suggestion) } }
+                if query.isEmpty { Text("⌘F").font(.caption) }
+                else { Button { clear() } label: { Image(systemName: "xmark.circle.fill") }
+                    .buttonStyle(.plain).accessibilityLabel("清空搜索") }
+            }.foregroundStyle(SplitStyle.muted).padding(.horizontal, 10)
+                .frame(minWidth: 205, maxWidth: 297).frame(height: 34)
+                .background(SplitStyle.paper, in: .rect(cornerRadius: 10))
+                .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(searchFocused ? SplitStyle.tint : SplitStyle.separator))
+                .disabled(product.needsFile || pending != nil || batchList != nil)
+                .help("例如「让 Safari 直连」或「Chrome 访问 api.github.com」")
+            Button { settings(.general) } label: {
+                Image(systemName: "gearshape").font(.system(size: 17)).frame(width: 30, height: 34).contentShape(.rect)
+            }.buttonStyle(.plain).foregroundStyle(SplitStyle.muted).help("设置").accessibilityLabel("设置")
+        }.padding(.leading, 97).padding(.trailing, 18).frame(height: 58).background(SplitStyle.background)
+            .overlay(alignment: .bottom) { SplitLine() }
+    }
+
     private var header: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 9) {
-                Text("分流规则").font(.system(size: 18, weight: .bold)).fixedSize()
-                Button { handle(.plan) } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: "square.stack.3d.up")
-                        Text(product.planName).lineLimit(1).truncationMode(.middle)
-                        Image(systemName: "chevron.down").font(.caption2)
-                    }
-                }.buttonStyle(RuleToolStyle()).help(L("管理方案 · ") + product.planName)
-                if product.checkingApplications && product.appIssues.isEmpty {
-                    ProgressView().controlSize(.small).help("正在核验启用的应用规则")
-                }
-                Spacer(minLength: 0)
-                if batchList != nil {
-                    Button("完成", action: endBatch).buttonStyle(SplitPrimaryStyle())
-                } else {
-                    HStack(spacing: 6) {
-                        Image(systemName: "magnifyingglass")
-                        TextField("搜索规则", text: $query).textFieldStyle(.plain).focused($searchFocused)
-                            .onExitCommand { clear() }
-                        if !query.isEmpty {
-                            Button { clear() } label: { Image(systemName: "xmark.circle.fill") }
-                                .buttonStyle(.plain).accessibilityLabel("清空搜索")
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: ForkLayout.gap) {
+                HStack(spacing: 10) {
+                    Button { handle(.plan) } label: {
+                        HStack(spacing: 5) {
+                            Text(product.planName).font(.system(size: 17, weight: .semibold)).lineLimit(1).truncationMode(.middle)
+                            Image(systemName: "chevron.down").font(.caption2)
                         }
-                    }.foregroundStyle(SplitStyle.muted).padding(.horizontal, 10)
-                        .frame(minWidth: 118, idealWidth: 170, maxWidth: 214).frame(height: 34)
-                        .background(SplitStyle.paper, in: .rect(cornerRadius: 9))
-                        .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(searchFocused ? SplitStyle.tint : SplitStyle.separator))
-                    Button("试算", systemImage: "arrow.triangle.branch") { handle(.simulate) }
-                        .buttonStyle(RuleToolStyle()).fixedSize().help("规则试算 ⌘T")
-                    Menu {
-                        Button("查网站走哪条路…", systemImage: "magnifyingglass") { handle(.question) }
-                        Divider()
-                        Button("批量管理", systemImage: "checklist") { handle(.batch) }
-                            .disabled(!editable || product.rules.isEmpty)
-                        Button("撤销规则修改", systemImage: "arrow.uturn.backward") { handle(.undoRule) }
-                            .disabled(!editable || !product.lists.canUndo(product.way, source: product.source))
-                        Divider()
-                        Button("导入规则…", systemImage: "square.and.arrow.down") { handle(.importRules) }.disabled(!editable)
-                        Button("导出当前规则…", systemImage: "square.and.arrow.up") { handle(.exportRules) }
-                            .disabled(!editable || product.rules.isEmpty)
-                    } label: {
-                        Image(systemName: "ellipsis").frame(width: 16).contentShape(.rect)
-                    }.menuStyle(.button).buttonStyle(RuleToolStyle()).menuIndicator(.hidden)
-                        .fixedSize().help("更多规则操作").accessibilityLabel("更多规则操作")
-                    Button("添加规则", systemImage: "plus") { handle(.add(.application)) }
-                        .buttonStyle(SplitPrimaryStyle()).fixedSize().disabled(!editable)
-                }
-            }.frame(height: 36)
-            if batchList != nil { batchBar }
-            HStack {
-                Text(error ?? product.auditFailure ?? (batchList != nil ? L("批量修改不会改变规则顺序。") : query.isEmpty ? product.ruleGuide : L("搜索保留原始序号。清空搜索后可移动规则。")))
-                    .font(.system(size: 13)).foregroundStyle(error == nil && product.auditFailure == nil ? SplitStyle.muted : SplitStyle.amber)
-                    .fixedSize(horizontal: false, vertical: true)
-                Spacer()
-                if batchList == nil && showCounts && !product.countsByRule.isEmpty {
-                    Text("本次匹配").font(.caption).foregroundStyle(SplitStyle.muted).fixedSize()
-                }
+                    }.buttonStyle(.plain).help(L("管理方案 · ") + product.planName).disabled(pending != nil)
+                    if product.checkingApplications && product.appIssues.isEmpty {
+                        ProgressView().controlSize(.small).help("正在核验启用的应用规则")
+                    }
+                    Spacer(minLength: 0)
+                    if batchList != nil {
+                        Button("完成", action: endBatch).buttonStyle(SplitPrimaryStyle())
+                    } else if let pending {
+                        Button("取消") { self.pending = nil }.keyboardShortcut(.cancelAction)
+                        Button("确认调整") {
+                            attempt { try pending.apply(product) }
+                            self.pending = nil
+                        }.buttonStyle(SplitPrimaryStyle())
+                    } else {
+                        Menu {
+                            Button("查网站走哪条路…", systemImage: "magnifyingglass") { handle(.question) }
+                            Button("连接与规则…", systemImage: "list.bullet") { handle(.overview) }
+                            Button("帮助", systemImage: "questionmark.circle") { sheet = .help }
+                            Divider()
+                            Button("批量管理", systemImage: "checklist") { handle(.batch) }
+                                .disabled(!editable || product.rules.isEmpty)
+                            Button("撤销规则修改", systemImage: "arrow.uturn.backward") { handle(.undoRule) }
+                                .disabled(!editable || !product.lists.canUndo(product.way, source: product.source))
+                            Divider()
+                            Button("导入规则…", systemImage: "square.and.arrow.down") { handle(.importRules) }.disabled(!editable)
+                            Button("导出当前规则…", systemImage: "square.and.arrow.up") { handle(.exportRules) }
+                                .disabled(!editable || product.rules.isEmpty)
+                        } label: {
+                            Image(systemName: "ellipsis").frame(width: 16).contentShape(.rect)
+                        }.menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
+                            .fixedSize().help("更多规则操作").accessibilityLabel("更多规则操作")
+                        Button("规则测试", systemImage: "flask") { handle(.simulate) }
+                            .buttonStyle(RuleToolStyle()).fixedSize().help("规则测试 ⌘T")
+                        Button("添加规则", systemImage: "plus") { handle(.add(.application)) }
+                            .buttonStyle(SplitPrimaryStyle()).fixedSize().disabled(!editable)
+                    }
+                }.frame(height: 56).overlay(alignment: .bottom) { SplitLine() }
+                ForkLabels(layout: .main, running: running)
             }
-        }.padding(.bottom, 10)
+            if batchList != nil { batchBar.background(SplitStyle.paper) }
+            if let suggestion, batchList == nil {
+                HStack {
+                    Image(systemName: "wand.and.stars")
+                    Text(query).lineLimit(1).truncationMode(.middle)
+                    Spacer()
+                    Button(suggestion.title) { present(suggestion) }.buttonStyle(SplitQuietStyle())
+                }.padding(.vertical, 6).padding(.trailing, ForkLayout.main.width + ForkLayout.gap)
+            }
+            if let problem = error ?? product.auditFailure {
+                Text(problem).font(.callout).foregroundStyle(SplitStyle.amber).fixedSize(horizontal: false, vertical: true)
+                    .padding(.vertical, 6).background(SplitStyle.paper)
+            }
+        }
+    }
+
+    private func present(_ suggestion: RuleSuggestion) {
+        guard editable, sheet == nil, batchList == nil else { return }
+        switch suggestion {
+        case .test(let input): sheet = .simulate(input)
+        case .edit(let draft, let search): sheet = .suggested(draft, search)
+        }
     }
 
     private var batchBar: some View {
@@ -247,76 +294,107 @@ struct SplitHome: View {
     private func endBatch() { batchList = nil; selection.removeAll(); confirmBatch = false }
 
     private var list: some View {
-        let rules = product.rules
-        let hits = showCounts && batchList == nil ? product.countsByRule : [:]
+        let rules = displayed
+        let hits = showCounts && pending == nil && batchList == nil ? product.countsByRule : [:]
         let visible = shown
-        return ScrollView {
-            SplitPanel {
-                if visible.isEmpty {
-                    if product.lists.lists == nil { ProgressView().padding(30) }
-                    else if !query.isEmpty {
-                        HStack {
-                            Text("没有找到匹配的规则").foregroundStyle(SplitStyle.muted)
-                            Button("清空搜索") { clear() }
-                        }.padding(24)
-                    } else {
-                        VStack(spacing: 10) {
-                            Text("先添加一条规则").font(.system(size: 15, weight: .semibold))
-                            Text(product.way == .except ? L("例如，让微信直连，其他应用继续走 VPN。") : L("例如，只让浏览器通过 VPN 连接。"))
-                                .foregroundStyle(SplitStyle.muted)
+        let ranks = Dictionary(uniqueKeysWithValues: rules.enumerated().map { ($0.element.id, $0.offset) })
+        return GeometryReader { area in
+            let height = max(52, min(60, floor(area.size.height / 6)))
+            ScrollView {
+                LazyVStack(spacing: 0) {
+                    if visible.isEmpty {
+                        if product.lists.lists == nil { ProgressView().padding(30) }
+                        else if !query.isEmpty {
                             HStack {
-                                Button("应用", systemImage: "square.grid.2x2") { sheet = .compose(nil, .application) }
-                                Button("域名或 IP", systemImage: "globe") { sheet = .compose(nil, .site) }
-                                Button("国家和地区", systemImage: "map") { sheet = .compose(nil, .region) }
-                            }.buttonStyle(SplitQuietStyle()).disabled(!editable)
-                        }.frame(maxWidth: .infinity).padding(.vertical, 17)
+                                Text("没有找到匹配的规则").foregroundStyle(SplitStyle.muted)
+                                Button("清空搜索") { clear() }
+                            }.padding(24)
+                        } else {
+                            VStack(spacing: 10) {
+                                Text("先添加一条规则").font(.system(size: 15, weight: .semibold))
+                                Text(product.way == .except ? L("例如，让微信直连，其他应用继续走 VPN。") : L("例如，只让浏览器通过 VPN 连接。"))
+                                    .foregroundStyle(SplitStyle.muted)
+                                HStack {
+                                    Button("应用", systemImage: "square.grid.2x2") { sheet = .compose(nil, .application) }
+                                    Button("域名或 IP", systemImage: "globe") { sheet = .compose(nil, .site) }
+                                    Button("国家和地区", systemImage: "map") { sheet = .compose(nil, .region) }
+                                }.buttonStyle(SplitQuietStyle()).disabled(!editable)
+                            }.frame(maxWidth: .infinity).padding(.vertical, 17)
+                        }
+                    }
+                    ForEach(visible) { rule in
+                        if let i = ranks[rule.id] {
+                            OrderedRuleRow(rule: rule, index: i, way: product.way, status: pending == nil ? product.status(rule) : RuleRowStatus(),
+                                canMove: query.isEmpty && batchList == nil, count: rules.count, hits: hits[rule.id],
+                                selected: batchList == nil ? nil : selection.contains(rule.id),
+                                height: height, running: running, highlight: $highlight,
+                                toggle: { enable(rule, $0) }, edit: {
+                                    if batchList == nil { sheet = .compose(rule, SplitKind(rule.kind)) }
+                                    else if !selection.insert(rule.id).inserted { selection.remove(rule.id) }
+                                },
+                                remove: { removing = rule }, change: { path in attempt { try editor.set(path, for: rule) } },
+                                move: { offset in
+                                    if rules.indices.contains(i + offset) { stage(rule.id, to: rules[i + offset].id) }
+                                }, test: { sheet = .simulate(.init(rule: rule)) })
+                                .disabled(!editable)
+                                .dropDestination(for: String.self) { items, _ in
+                                    guard editable, batchList == nil, query.isEmpty, items.count == 1,
+                                          let id = UUID(uuidString: items[0]), id != rule.id,
+                                          rules.contains(where: { $0.id == id }) else { return false }
+                                    stage(id, to: rule.id)
+                                    return true
+                                }
+                        }
                     }
                 }
-                ForEach(visible) { rule in
-                    if let i = rules.firstIndex(where: { $0.id == rule.id }) {
-                        if rule.id != visible.first?.id { SplitLine().padding(.leading, 72) }
-                        let row = OrderedRuleRow(rule: rule, index: i, way: product.way, status: product.status(rule),
-                            canMove: query.isEmpty && batchList == nil, count: rules.count, hits: hits[rule.id],
-                            selected: batchList == nil ? nil : selection.contains(rule.id),
-                            toggle: { enable(rule, $0) }, edit: {
-                                if batchList == nil { sheet = .compose(rule, SplitKind(rule.kind)) }
-                                else if !selection.insert(rule.id).inserted { selection.remove(rule.id) }
-                            },
-                            remove: { removing = rule }, change: { path in attempt { try editor.set(path, for: rule) } },
-                            move: { offset in
-                                if rules.indices.contains(i + offset) { attempt { try editor.move(rule.id, to: rules[i + offset].id) } }
-                            })
-                        if batchList == nil && editable && query.isEmpty {
-                            row.draggable(rule.id.uuidString) { Text(rule.text).padding(10).background(SplitStyle.paper) }
-                            .dropDestination(for: String.self) { items, _ in
-                                guard editable, query.isEmpty, items.count == 1, let id = UUID(uuidString: items[0]),
-                                      rules.contains(where: { $0.id == id }) else { return false }
-                                attempt { try editor.move(id, to: rule.id) }
-                                return true
-                            }
-                        } else { row.disabled(!editable) }
-                    }
-                }
-            }.padding(1)
-        }.scrollBounceBehavior(.basedOnSize)
+            }.scrollIndicators(.never).scrollBounceBehavior(.basedOnSize)
+        }
+    }
+
+    private func stage(_ id: UUID, to target: UUID) {
+        guard editable else { return }
+        attempt { pending = try RuleReorder(product, moving: id, to: target) }
+        highlight = nil
     }
 
     private var footer: some View {
-        HStack(spacing: 9) {
+        HStack(spacing: ForkLayout.gap) {
+            VStack(alignment: .leading, spacing: 5) {
+                if !product.needsFile {
+                    HStack(spacing: 12) {
+                        Image(systemName: "arrow.turn.down.right").frame(width: 26).foregroundStyle(SplitStyle.muted)
+                        Text("其他所有连接").fontWeight(.semibold)
+                        Spacer()
+                        if product.source == .app || product.obstacle(.except) != nil {
+                            Label(product.fallbackLabel, systemImage: "lock")
+                                .help(product.obstacle(product.source == .app ? .only : .except) ?? "")
+                        } else {
+                            Button { sheet = .fallback } label: {
+                                HStack { Text(product.fallbackLabel); Image(systemName: "chevron.down").font(.caption) }
+                            }.buttonStyle(.plain).disabled(pending != nil).help("复制当前规则并调整未匹配走法")
+                        }
+                    }.font(.system(size: 13.5))
+                }
+                HStack {
+                    if !product.needsFile {
+                        Text(query.isEmpty ? product.ruleGuide : L("搜索保留原始序号。清空搜索后可移动规则。"))
+                            .lineLimit(2).help(product.ruleGuide)
+                    }
+                    Spacer(minLength: 6)
+                    VersionButton(version: version).fixedSize()
+                }.font(.system(size: 11.5)).foregroundStyle(SplitStyle.muted)
+            }.frame(maxWidth: .infinity).frame(height: 64).overlay(alignment: .top) { SplitLine() }
             if !product.needsFile {
-                Image(systemName: "arrow.turn.down.right")
-                Text("未匹配的连接")
-                if product.source == .app || product.obstacle(.except) != nil {
-                    Label(product.fallbackLabel, systemImage: "lock").help(product.obstacle(product.source == .app ? .only : .except) ?? "")
-                } else {
-                    Button { sheet = .fallback } label: {
-                        HStack { Text(product.fallbackLabel); Image(systemName: "chevron.down").font(.caption) }
-                    }.buttonStyle(.plain).help("复制当前规则并调整未匹配走法")
+                ForkLayout.main.columns { path in
+                    ZStack {
+                        if path == product.way.fallback {
+                            ForkMark(path: path, running: running, locked: product.source == .app || product.obstacle(.except) != nil)
+                                .accessibilityLabel(product.fallbackLabel)
+                        }
+                    }
                 }
             }
-            Spacer()
-            VersionButton(version: version)
-        }.font(.system(size: 12.5)).foregroundStyle(SplitStyle.muted).padding(.horizontal, 6).frame(height: 42)
+        }
     }
 
     private var chooser: some View {
@@ -335,14 +413,14 @@ struct SplitHome: View {
     // MARK: Actions
 
     private func locate(_ id: UUID) { clear(); scrollTo = id }
-    private func clear() { error = nil; query = ""; searchFocused = false; endBatch() }
+    private func clear() { pending = nil; highlight = nil; error = nil; query = ""; searchFocused = false; endBatch() }
     private func attempt(_ work: () throws -> Void) {
         error = nil
         do { try work() } catch { self.error = RuleListEditor.message(error) }
     }
     private func enable(_ rule: ExternalSavedRule, _ on: Bool) { attempt { try editor.enable(rule, on) } }
     private func handle(_ request: SplitProduct.Request) {
-        guard sheet == nil, !transferring else { return }
+        guard sheet == nil, !transferring, pending == nil else { return }
         switch request {
         case .plan: if !product.needsFile { sheet = .plan }
         case .find: endBatch(); searchFocused = true
@@ -359,7 +437,7 @@ struct SplitHome: View {
             guard editable, !product.needsFile else { return }
             sheet = .compose(nil, wanted)
         case .question: sheet = .question
-        case .simulate: if !product.needsFile { sheet = .simulate }
+        case .simulate: if !product.needsFile { sheet = .simulate(.init()) }
         case .overview: sheet = .overview
         case .help: sheet = .help
         case .removal: sheet = .removal
@@ -431,7 +509,10 @@ struct SplitHome: View {
             ApplicationIssuesPanel(product: product, audit: audit, locate: locate)
         case .compose(let rule, let choice):
             OrderedRuleEditor(product: product, original: rule, kind: choice) { query = ""; error = nil }
-        case .simulate: RuleSimulation(product: product)
+        case .suggested(let draft, let search):
+            OrderedRuleEditor(product: product, original: draft.original, kind: .application,
+                              suggestion: draft, applicationQuery: search) { clear() }
+        case .simulate(let input): RuleSimulation(product: product, input: input)
         case .plan: RulePlanManager(product: product)
         case .fallback: RulePlanManager(product: product, changingFallback: true)
         case .overview: RuleOverview(product: product)

@@ -51,7 +51,12 @@ final class ScreenTests: XCTestCase {
         let owl = NSImage(contentsOf: repository.appendingPathComponent("assets/branding/mascot-owl.webp"))
         owl?.setName("mascot-owl")
 
-        let house = try House(); defer { house.cleanup() }
+        let forkApps = ["Google Chrome", "ssh", "音乐"].enumerated().map { i, name in
+            ExternalInstalledApplication(displayName: name, signingIdentifier: "org.example.demo\(i)",
+                bundleIdentifier: nil, location: URL(fileURLWithPath: "/synthetic/app\(i).app"),
+                verifiedCode: Data(repeating: UInt8(i+1), count: 20))
+        }
+        let house = try House(externalApps: only == "29-" ? forkApps : [ApplicationFixture.app]); defer { house.cleanup() }
         let product = house.product, port = house.vpn, power = product.power
         let preferences = SplitPreferences(store: house.base.defaults)
         try await house.saved()
@@ -64,6 +69,31 @@ final class ScreenTests: XCTestCase {
             try await house.until { product.current == nil && !product.tunnel.locked && power.state == .off }
         }
 
+        if only == "29-" {
+            let site = ExternalSavedRule(kind: .domainSuffix, target: "github.com", routing: .init(.vpn))
+            try product.editor.add([site])
+            try product.editor.add(forkApps)
+            try product.editor.set(.vpn, for: product.rules[2])
+            try product.editor.enable(product.rules[3], false)
+            try product.editor.add("203.0.113.0/24")
+            try product.editor.add(regions: ["CN"])
+            try product.editor.move(product.rules[3].id, to: product.rules[5].id)
+            try await house.saved()
+            try await draw("29-off", SplitHome(product: product), width: 780, height: 600)
+            house.base.port.orderedHits = [128, 342, 6, 41, 905]
+            product.turn(.except)
+            try await house.until { power.state == .on }
+            try await draw("29-home", SplitHome(product: product), width: 960, height: 650)
+            try await menu("29-menu")
+            let input = SimulationInput(application: forkApps[0].id, host: "api.github.com")
+            let trace = try RuleTest(product, input: input)
+            let first = try RuleTest(product, input: input, prefer: product.rules[1].id)
+            try await draw("29-run", RuleSimulation(product: product, input: input, result: trace), width: 710)
+            try await draw("29-alt", RuleSimulation(product: product, input: input, result: first), width: 710)
+            try await draw("29-add", OrderedRuleEditor(product: product, original: nil, kind: .site) {}, width: 523)
+            try await off()
+            return
+        }
         if only == "28-" {
             let fixture = ProductVersion(info: ["CFBundleShortVersionString": "1.0.0", "CFBundleVersion": "20261229.0000"])
             let view = SplitHome(product: product, version: fixture)
@@ -111,7 +141,7 @@ final class ScreenTests: XCTestCase {
         try await draw("26-order-editor", OrderedRuleEditor(product: product, original: shared, kind: .site) {}, width: 490)
         try await draw("26-order-add", OrderedRuleEditor(product: product, original: nil, kind: .site) {}, width: 490)
         try await draw("26-order-legacy", OrderedRuleEditor(product: product, original: scoped, kind: .site) {}, width: 490)
-        try await draw("26-order-simulation", RuleSimulation(product: product, input: .init(application: ApplicationFixture.id, host: "api.github.com", address: "1.2.3.4")), width: 538)
+        try await draw("26-order-simulation", RuleSimulation(product: product, input: .init(application: ApplicationFixture.id, host: "api.github.com", address: "1.2.3.4")), width: 710)
         try await draw("26-order-plans", RulePlanManager(product: product), width: 534)
         try await draw("26-order-regions", OrderedRuleEditor(product: product, original: nil, kind: .region) {}, width: 490)
         try await draw("26-order-overview", RuleOverview(product: product), width: 468)

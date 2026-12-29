@@ -1,6 +1,6 @@
 # 第三方 VPN：External 开发入口
 
-使用新版可从[原生交互检查](evidence/rule-order-03-interactions.md)进入。同步构建主程序和扩展后，有序代理才可提供逐行计数。老扩展没有这一字段时不显示模拟值。
+使用新版可从[双线岔路与规则测试](evidence/ex-ui-09-fork-window.md)进入。同步构建主程序和扩展后，有序代理才可提供逐行计数。老扩展没有这一字段时不显示模拟值。
 
 当前首页已经改为[有序规则与两态开关](evidence/rule-order-01-unified-rules.md)。使用 VPN 应用时末行固定跟随原 VPN。有序代理没有真机出口证据。下文原「默认 VPN」表示日常分流方案。
 

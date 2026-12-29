@@ -94,7 +94,7 @@ class ExternalContracts(unittest.TestCase):
             self.assertNotIn(token, status)
         home = (ui / 'SplitHome.swift').read_text()
         self.assertEqual(re.findall(r'\.task \{([^}]*)\}', home), [' await product.split.refreshExtensionStatus() '])
-        for name in ['SplitHome.swift', 'SplitHero.swift', 'SplitProductApp.swift', 'SplitLandscape.swift', 'SplitSummary.swift',
+        for name in ['SplitHome.swift', 'SplitHero.swift', 'SplitProductApp.swift', 'SplitFork.swift', 'RuleInteraction.swift', 'SplitSummary.swift',
                      'RulePlanManager.swift', 'RuleSimulation.swift', 'OrderedRuleViews.swift']:
             text = (ui / name).read_text()
             for token in ['turnOn(', '.connect(run', 'startVPNTunnel', 'saveToPreferences', 'SecItem', 'URLSession', 'Process()', 'register()']:

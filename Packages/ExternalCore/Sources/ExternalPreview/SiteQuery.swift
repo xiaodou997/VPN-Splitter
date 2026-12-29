@@ -438,13 +438,13 @@ struct SiteQuerySheet: View {
                 let addresses = answer.sections.flatMap { $0.rows.map(\.address) }
                 let host = (try? SiteTarget(answer.name))?.rule?.kind == .domain ? answer.name : ""
                 if addresses.count > 1 {
-                    Menu("带入试算") {
+                    Menu("带入规则测试") {
                         ForEach(addresses, id: \.self) { ip in
                             Button(ip) { simulation = SimulationInput(host: host, address: ip) }
                         }
                     }.fixedSize()
                 } else {
-                    Button("带入试算") { simulation = SimulationInput(host: host, address: addresses.first ?? (host.isEmpty ? answer.name : "")) }
+                    Button("带入规则测试") { simulation = SimulationInput(host: host, address: addresses.first ?? (host.isEmpty ? answer.name : "")) }
                 }
             }
             Spacer()

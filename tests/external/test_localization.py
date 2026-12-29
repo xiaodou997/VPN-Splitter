@@ -28,7 +28,8 @@ class LanguageTests(unittest.TestCase):
         self.assertEqual(set(zh), set(en))
         self.assertTrue(all(k == v for k, v in zh.items()))
         self.assertFalse(any(re.search('[一-龥]', text) for text in en.values()))
-        for key in ['复制版本信息', '规则', '未匹配的连接', '试算', '处理规则…', '网络有变化',
+        for key in ['复制版本信息', '规则', '未匹配的连接', '试算', '规则测试', '开始测试', '试试优先',
+                    '确认更改方案顺序？', '应用此顺序…', '搜索规则，或输入一句话', '处理规则…', '网络有变化',
                     '已下发 %lld 条规则 · %@ 试用', '第 %lld 条「%@」', '导入规则…', '查网站走哪条路…']:
             self.assertIn(key, en)
 

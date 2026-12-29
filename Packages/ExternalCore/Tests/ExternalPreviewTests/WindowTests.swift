@@ -18,6 +18,44 @@ final class WindowTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(150))
     }
 
+    func testDraggingNodeChangesOnlyItsPath() async throws {
+        let house = try House(); defer { house.cleanup() }
+        try await house.saved()
+        let product = house.product
+        try product.editor.add("1.2.3.4\n9.9.9.9")
+        try await house.saved()
+        let original = product.rules
+        let rect = NSRect(x: -9000, y: -9000, width: 960, height: 650)
+        let window = NSWindow(contentRect: rect, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: SplitHome(product: product))
+        window.orderBack(nil); defer { window.close() }
+        try await Task.sleep(for: .milliseconds(350))
+        let lane = ForkLayout.main
+        for step in 0...6 {
+            let type: NSEvent.EventType = step == 0 ? .leftMouseDown : step == 6 ? .leftMouseUp : .leftMouseDragged
+            let x = rect.width - ForkLayout.margin - lane.width + lane.x(.direct) - CGFloat(step) * lane.width / 12
+            let event = try XCTUnwrap(NSEvent.mouseEvent(with: type, location: NSPoint(x: x, y: rect.height - 242),
+                modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                context: nil, eventNumber: 0, clickCount: 1, pressure: step == 6 ? 0 : 1))
+            window.sendEvent(event)
+            try await Task.sleep(for: .milliseconds(35))
+        }
+        try await house.saved()
+        XCTAssertEqual(product.rules.map(\.id), original.map(\.id))
+        XCTAssertEqual(product.rules.map { $0.path(.except) }, [.vpn,.direct])
+        XCTAssertNil(window.attachedSheet)
+        XCTAssertNil(product.current)
+
+        // An ordinary click opens the offline sheet without touching either rule.
+        let reordered = product.rules
+        try await click(window, NSPoint(x: 532, y: rect.height - 186))
+        let sheet = try XCTUnwrap(window.attachedSheet)
+        window.endSheet(sheet)
+        XCTAssertEqual(product.rules, reordered)
+        XCTAssertNil(product.current)
+    }
+
     func testTheTabsAndTheSwitchTakeClicks() async throws {
         let house = try House(); defer { house.cleanup() }
         let product = house.product
@@ -34,27 +72,26 @@ final class WindowTests: XCTestCase {
         let height = window.contentLayoutRect.height < size.height ? window.frame.height : size.height
         // From the top left, like the drawings of ScreenTests.
         func at(_ x: CGFloat, _ y: CGFloat) -> NSPoint { .init(x: x, y: height - y) }
-        try await click(window, at(533, 34)); XCTAssertEqual(product.source, .wireGuard)
-        try await click(window, at(329, 34)); XCTAssertEqual(product.source, .app)
-        // The compact switch sits between the route cards, 40 pt above the header edge.
-        let on = at(size.width / 2 + 56, SplitHero.height - 40)
-        let off = at(size.width / 2 - 56, SplitHero.height - 40)
-        try await click(window, on); XCTAssertEqual(product.position, .except)
+        try await click(window, at(337, 29)); XCTAssertEqual(product.source, .wireGuard)
+        try await click(window, at(148, 29)); XCTAssertEqual(product.source, .app)
+        let control = at(size.width - ForkLayout.margin - ForkLayout.main.width / 2, 108)
+        try await click(window, control); XCTAssertEqual(product.position, .except)
         try await house.until { product.power.state == .on }
         let owner = house.base.port.owner
-        try await click(window, on)
+        // Clicking the active tab is still a no-op, not a second connection.
+        try await click(window, at(148, 29))
         XCTAssertEqual(product.position, .except)
         XCTAssertEqual(house.base.port.owner, owner)
         XCTAssertNil(product.notice)
-        try await click(window, off); XCTAssertEqual(product.position, .off)
+        try await click(window, control); XCTAssertEqual(product.position, .off)
         try await house.until { product.power.state == .off }
         XCTAssertFalse(house.base.network.marker)
-        try await click(window, at(533, 34))
+        try await click(window, at(337, 29))
         product.show(.only)
         try product.editor.add("8.8.8.8"); try await house.saved()
-        try await click(window, on); XCTAssertEqual(product.position, .only)
+        try await click(window, control); XCTAssertEqual(product.position, .only)
         try await house.answer()
-        try await click(window, off); house.vpn.become(.idle)
+        try await click(window, control); house.vpn.become(.idle)
         try await house.until { product.position == .off && !product.tunnel.locked }
     }
 }

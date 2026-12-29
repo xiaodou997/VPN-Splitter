@@ -5,194 +5,106 @@ import AppKit
 import ExternalCore
 import SwiftUI
 
-/// The upper part of the window: which VPN, what the state is, and where the traffic goes.
 struct SplitHero: View {
-    static let height: CGFloat = 184
+    static let height: CGFloat = 100
     @ObservedObject var product: SplitProduct
-    let help: () -> Void
-    let settings: () -> Void
+    let highlight: RulePath?
     let open: (SplitProduct.Request) -> Void
     @State private var details = false
 
     var body: some View {
-        let summary = product.headline, on = summary.tone != .off
-        ZStack(alignment: .top) {
-            SplitLandscape(on: on || product.needsFile, shore: 149).equatable()
-            HStack(spacing: 2) {
-                Spacer()
-                tool(L("帮助"), "questionmark.circle", help)
-                tool(L("设置"), "gearshape", settings)
-            }.padding(.horizontal, 20).padding(.top, 9)
-            SplitSources(product: product).padding(.top, 9)
-            VStack(spacing: 3) {
-                HStack(spacing: 9) {
-                    SplitMascot(size: 33)
-                    Text(summary.title).font(.system(size: 24, weight: .bold)).lineLimit(1).minimumScaleFactor(0.75)
+        let summary = product.headline
+        HStack(spacing: 16) {
+            PerchedOwl(awake: summary.tone == .on || summary.tone == .busy)
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(spacing: 8) {
+                    Text(summary.title).font(.system(size: 29, weight: .bold))
+                        .foregroundStyle(summary.tone == .attention ? SplitStyle.amber : SplitStyle.ink)
+                        .lineLimit(1).minimumScaleFactor(0.67)
                     if summary.tone == .busy { ProgressView().controlSize(.small) }
                 }
-                Text(summary.detail).font(.system(size: 13.5, weight: .medium)).foregroundStyle(SplitStyle.skyMuted)
-                    .multilineTextAlignment(.center).lineLimit(2).fixedSize(horizontal: false, vertical: true)
-            }.foregroundStyle(SplitStyle.sky).padding(.horizontal, 68).padding(.top, 51)
+                Text(summary.detail).font(.system(size: 13.5)).foregroundStyle(SplitStyle.muted)
+                    .lineLimit(2).help(summary.detail)
+            }.frame(maxWidth: .infinity, alignment: .leading)
                 .accessibilityElement(children: .combine).accessibilityAddTraits(.updatesFrequently)
-            ZStack {
-                if summary.vpn != nil || summary.direct != nil {
-                    SplitRoutes(vpn: carries(summary.vpn), direct: carries(summary.direct), moving: summary.tone == .on)
-                        .padding(.horizontal, 190).frame(height: 10)
-                }
-                HStack {
-                    if let text = summary.vpn { vpn(text) }
-                    Spacer()
-                    if let text = summary.direct {
-                        Button { open(.overview) } label: {
-                            SplitNode(symbol: "arrow.right", color: SplitStyle.mint, title: L("直接连接"), detail: text, idle: !carries(text)) {
-                                if !product.effect.ordered, product.shownIsOn, product.way == .except { pile }
-                                Image(systemName: "chevron.right").font(.caption2).foregroundStyle(SplitStyle.muted)
-                            }
-                        }.buttonStyle(.plain).frame(width: 219).accessibilityHint("连接与规则")
+            if let draft = product.connection {
+                Button { details.toggle() } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "doc")
+                        Text(draft.name).lineLimit(1).truncationMode(.middle)
+                        Image(systemName: "chevron.up.chevron.down").font(.caption)
+                    }.frame(maxWidth: 112)
+                }.buttonStyle(.plain).help("服务器、流量和其他连接")
+                    .popover(isPresented: $details) {
+                        ConnectionCard(product: product, draft: draft) { details = false; if let request = $0 { open(request) } }
                     }
-                }
-                SplitModeSwitch(product: product)
-            }.padding(.horizontal, 24).padding(.top, 119)
+            }
+            if !product.needsFile {
+                ForkSwitch(product: product, layout: .main, highlight: highlight)
+            }
         }.frame(height: Self.height)
     }
-
-    private func carries(_ text: String?) -> Bool { text.map { ![L("没有流量"), L("没有使用"), L("没有连接")].contains($0) } ?? false }
-    private func tool(_ name: String, _ symbol: String, _ action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: symbol).font(.system(size: 16, weight: .medium)).frame(width: 34, height: 34).contentShape(.rect)
-        }.buttonStyle(.plain).foregroundStyle(SplitStyle.sky).help(name).accessibilityLabel(name)
-    }
-    /// The VPN of another application is only shown; one from a file opens what there is to it.
-    @ViewBuilder private func vpn(_ text: String) -> some View {
-        if let draft = product.connection {
-            Button { details.toggle() } label: {
-                SplitNode(symbol: "shield", color: SplitStyle.tint, title: draft.name, detail: text, idle: false) {
-                    if !product.effect.ordered, product.shownIsOn, product.way == .only { pile }
-                    Image(systemName: "chevron.up.chevron.down").font(.system(size: 11, weight: .semibold)).foregroundStyle(SplitStyle.muted)
-                }
-            }.buttonStyle(.plain).frame(width: 226).accessibilityHint("服务器、流量和其他连接")
-                .popover(isPresented: $details, arrowEdge: .bottom) {
-                    ConnectionCard(product: product, draft: draft) { details = false; if let request = $0 { open(request) } }
-                }
-        } else {
-            Button { open(.overview) } label: {
-                SplitNode(symbol: "shield", color: SplitStyle.tint, title: product.source == .app ? L("原来的 VPN") : product.source.name,
-                          detail: text, idle: !carries(text)) {
-                    Image(systemName: "chevron.right").font(.caption2).foregroundStyle(SplitStyle.muted)
-                }
-            }.buttonStyle(.plain).frame(width: 219).accessibilityHint("连接与规则")
-        }
-    }
-    private var pile: some View { SplitPile(rules: product.effect.rules) }
 }
 
-/// Three choices next to each other. Looking at one switches nothing.
-private struct SplitSources: View {
+struct SplitSources: View {
     @ObservedObject var product: SplitProduct
     var body: some View {
-        if product.sources.count > 1 {
-            HStack(spacing: 3) {
-                ForEach(product.sources, id: \.self) { source in
-                    let shown = source == product.source, on = product.current?.source == source
-                    Button { product.look(at: source) } label: {
-                        HStack(spacing: 7) {
-                            if on { Circle().fill(Color(splitHex: 0x1FAE7F)).frame(width: 7, height: 7) }
-                            Text(source.name).font(.system(size: 13.5, weight: shown ? .semibold : .medium))
-                        }.padding(.horizontal, 16).frame(height: 27)
-                            .foregroundStyle(shown ? SplitStyle.ink : SplitStyle.skyMuted)
-                            .background { if shown { RoundedRectangle(cornerRadius: 9).fill(SplitStyle.paper).shadow(color: .black.opacity(0.13), radius: 2, y: 1) } }
-                            .contentShape(.rect)
-                    }.buttonStyle(.plain).accessibilityAddTraits(shown ? .isSelected : []).accessibilityValue(on ? L("正在使用") : "")
-                }
-            }.padding(4).background(SplitStyle.glass.opacity(0.36), in: .rect(cornerRadius: 13))
-                .overlay(RoundedRectangle(cornerRadius: 13).strokeBorder(.white.opacity(0.28)))
-                .accessibilityElement(children: .contain).accessibilityLabel("使用哪个 VPN")
-        }
-    }
-}
-
-/// One end of a way: what is there, and what goes there.
-private struct SplitNode<Trailing: View>: View {
-    let symbol: String
-    let color: Color
-    let title: String
-    let detail: String
-    let idle: Bool
-    @ViewBuilder let trailing: () -> Trailing
-    var body: some View {
-        HStack(spacing: 11) {
-            SplitIcon(symbol: symbol, color: idle ? SplitStyle.muted : color, size: 30)
-            VStack(alignment: .leading, spacing: 1) {
-                Text(title).font(.system(size: 14, weight: .semibold)).lineLimit(1).truncationMode(.middle)
-                Text(detail).font(.system(size: 12.5)).foregroundStyle(SplitStyle.muted).lineLimit(1)
+        HStack(spacing: 1) {
+            ForEach(product.sources, id: \.self) { source in
+                let selected = product.source == source, on = product.current?.source == source
+                Button { product.look(at: source) } label: {
+                    HStack(spacing: 6) {
+                        if on { Circle().fill(Color(splitHex: 0x1AAB80)).frame(width: 7, height: 7) }
+                        Text(source.name).font(.system(size: 13, weight: selected ? .semibold : .medium)).lineLimit(1)
+                    }.frame(width: 94, height: 28)
+                        .foregroundStyle(selected ? SplitStyle.ink : SplitStyle.muted)
+                        .background {
+                            if selected {
+                                RoundedRectangle(cornerRadius: 8).fill(SplitStyle.paper)
+                                    .shadow(color: .black.opacity(0.13), radius: 1.5, y: 1)
+                            }
+                        }.contentShape(.rect)
+                }.buttonStyle(.plain).accessibilityAddTraits(selected ? .isSelected : [])
+                 .accessibilityValue(on ? L("正在使用") : "")
             }
-            Spacer(minLength: 0)
-            trailing()
-        }.foregroundStyle(SplitStyle.ink).padding(.horizontal, 13).frame(height: 49)
-            .background(SplitStyle.glass.opacity(0.95), in: .rect(cornerRadius: 13))
-            .overlay(RoundedRectangle(cornerRadius: 13).strokeBorder(.white.opacity(0.15)))
-            .shadow(color: Color(splitHex: 0x2A2063).opacity(0.18), radius: 9, y: 5).contentShape(.rect)
-            .accessibilityElement(children: .combine)
+        }.padding(3).background(SplitStyle.groove, in: .rect(cornerRadius: 11))
+            .accessibilityElement(children: .contain).accessibilityLabel("使用哪个 VPN")
     }
 }
 
-/// The first of the selected ones, half over each other.
-private struct SplitPile: View {
-    let rules: [ExternalSavedRule]
-    var body: some View {
-        HStack(spacing: -7) {
-            ForEach(rules.sorted { $0.kind == .application && $1.kind != .application }.prefix(3)) { rule in
-                if rule.kind == .application { ExternalAppIcon(identifier: rule.applicationIdentifier, size: 24) }
-                else if rule.kind == .region {
-                    Text(rule.target).font(.system(size: 9.5, weight: .bold, design: .rounded)).foregroundStyle(SplitStyle.tint)
-                        .frame(width: 24, height: 24).background(SplitStyle.wash, in: .rect(cornerRadius: 7))
-                        .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(SplitStyle.paper, lineWidth: 1.5))
-                } else {
-                    Image(systemName: SplitKind(rule.kind).symbol).font(.system(size: 12, weight: .medium)).foregroundStyle(SplitStyle.tint)
-                        .frame(width: 24, height: 24).background(SplitStyle.wash, in: .rect(cornerRadius: 7))
-                        .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(SplitStyle.paper, lineWidth: 1.5))
-                }
-            }
-        }.accessibilityHidden(true)
-    }
-}
-
-/// Power and default path are independent choices (ADR-RULE-ORDER-01).
-struct SplitModeSwitch: View {
+struct ForkSwitch: View {
     @ObservedObject var product: SplitProduct
-    var small = false
-    @Namespace private var space
+    let layout: ForkLayout
+    var highlight: RulePath?
     @Environment(\.accessibilityReduceMotion) private var reduced
 
     var body: some View {
         let on = product.position != .off
-        HStack(spacing: 4) {
-            ForEach([false, true], id: \.self) { value in
-                let selected = on == value
-                Button {
-                    if !selected { withAnimation(reduced ? nil : .easeInOut(duration: 0.2)) {
-                        if value { product.startFromControl() } else { product.turn(.off) }
-                    } }
-                } label: {
-                    Label(value ? L("开启") : L("关闭"), systemImage: value ? "power" : "pause.circle")
-                        .font(.system(size: small ? 14 : 14.5, weight: .semibold))
-                        .foregroundStyle(selected && value ? Color.white : selected ? SplitStyle.ink : SplitStyle.muted)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .background {
-                            if selected {
-                                RoundedRectangle(cornerRadius: small ? 12 : 10)
-                                    .fill(value ? AnyShapeStyle(SplitStyle.gradient) : AnyShapeStyle(SplitStyle.wash))
-                                    .matchedGeometryEffect(id: "power", in: space)
-                            }
-                        }.contentShape(.rect)
-                }.buttonStyle(.plain).accessibilityAddTraits(selected ? .isSelected : [])
-            }
-        }.padding(small ? 6 : 4).frame(width: small ? 290 : 226, height: small ? 52 : 50)
-            .background(SplitStyle.paper, in: .rect(cornerRadius: small ? 17 : 14))
-            .overlay(RoundedRectangle(cornerRadius: small ? 17 : 14).strokeBorder(SplitStyle.tint.opacity(0.14)))
-            .shadow(color: Color(splitHex: 0x35247A).opacity(0.16), radius: 6, y: 3)
-            .disabled(!product.switchable || product.needsFile)
-            .accessibilityElement(children: .contain).accessibilityLabel(product.source == .app ? L("分流") : L("VPN 连接"))
+        let small = layout.width == ForkLayout.menu.width
+        let size: CGFloat = small ? 34 : 43
+        let label = product.source == .app ? L("分流") : L("VPN 连接")
+        VStack(spacing: 0) {
+            Spacer().frame(height: small ? 0 : 29)
+            Button {
+                let value = !on
+                if value { product.startFromControl() } else { product.turn(.off) }
+            } label: {
+                ZStack {
+                    Capsule().fill(on ? SplitStyle.action : SplitStyle.idle)
+                    HStack(spacing: 0) {
+                        if on { Spacer() }
+                        Circle().fill(SplitStyle.contrast).frame(width: size-8, height: size-8).padding(4)
+                        if !on { Spacer() }
+                    }
+                    Image(systemName: "power").font(.system(size: size * 0.4, weight: .semibold))
+                        .foregroundStyle(SplitStyle.contrast).offset(x: (on ? -1 : 1) * size * 0.42)
+                }.frame(width: 1.84 * size, height: size).contentShape(.capsule)
+                    .animation(reduced ? nil : .easeInOut(duration: 0.16), value: on)
+            }.buttonStyle(.plain).disabled(!product.switchable || product.needsFile)
+                .help(on ? L("关闭") : L("开启")).accessibilityLabel(label)
+                .accessibilityValue(on ? L("开启") : L("关闭"))
+            ForkLines(layout: layout, branch: true, running: product.headline.tone == .on, highlight: highlight)
+        }.frame(width: layout.width)
     }
 }
 

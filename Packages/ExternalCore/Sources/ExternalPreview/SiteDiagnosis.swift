@@ -124,7 +124,7 @@ struct SiteDiagnosis: Equatable {
                 if let later = answer.later { section.detail += later }
                 if v4.truncated { section.detail = L("其余地址的走法尚未确认。") }
                 if ordered {
-                    section = .init(family: "IPv4", title: v4.systemTitle, detail: L("这里显示代理处理前的选路。请用「试算」核对应用和规则顺序。"),
+                    section = .init(family: "IPv4", title: v4.systemTitle, detail: L("这里显示代理处理前的选路。请用「规则测试」核对应用和规则顺序。"),
                                     rows: answer.rows, warning: v4.truncated, places: answer.places)
                     addable = false
                 }
@@ -148,7 +148,7 @@ struct SiteDiagnosis: Equatable {
                 var section = Section(family: "IPv6", title: v6.systemTitle, detail: detail, rows: rows,
                                       warning: path == .unclear || v6.truncated, places: places)
                 if ordered, now.ipv6Active || !external {
-                    section.list = L("按应用和规则顺序处理，请用「试算」核对")
+                    section.list = L("按应用和规则顺序处理，请用「规则测试」核对")
                 } else if external, now.on, now.ipv6Active, !v6.truncated {
                     let regions = Set(now.rules.filter { $0.enabled && $0.kind == .region }.map(\.target))
                     let hits = v6.addresses.count { ip in

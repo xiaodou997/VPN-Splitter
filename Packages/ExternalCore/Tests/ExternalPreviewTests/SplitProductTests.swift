@@ -24,7 +24,7 @@ import ExternalCore
     var asks = false
 
     /// `before` is the app as it was before a new start, with everything it saved.
-    init(after before: House? = nil, leaving: Duration = .seconds(10)) throws {
+    init(after before: House? = nil, leaving: Duration = .seconds(10), externalApps: [ExternalInstalledApplication] = [ApplicationFixture.app]) throws {
         items = before?.items ?? LoginItems(); secrets = before?.secrets ?? SavedItems()
         // The drafts are only opened below a private folder without links in its path.
         root = before?.root ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".vpn-splitter-test-" + UUID().uuidString, isDirectory: true)
@@ -34,7 +34,8 @@ import ExternalCore
         let drafts = root.appendingPathComponent("drafts")
         let model = SplitListModel(store: SplitListStore(directory: root, earlier: .init(external: root, connections: drafts, current: SplitMemory(defaults: base.defaults).earlier)))
         lists = model
-        let split = base.make()
+        installed = externalApps
+        let split = base.make(installed: externalApps)
         let sites = SiteSplit(routes: base.routes, changes: nil, pace: .milliseconds(5), clock: { 0 }, resolve: { _ in [] })
         let pace = SplitSwitch.Pace(retries: [.milliseconds(20)], settle: .milliseconds(1), look: .milliseconds(50),
                                     approval: .milliseconds(5), approvalLimit: .milliseconds(200), leaving: leaving)

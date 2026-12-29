@@ -14,6 +14,39 @@ struct RuleToolStyle: ButtonStyle {
     }
 }
 
+extension ExternalSavedRule {
+    var isCommandLine: Bool {
+        kind == .application && (target.hasSuffix("（命令行）") || ["ssh", "git", "rsync", "curl", "scp"].contains(target))
+    }
+
+    var displayTarget: String {
+        let value: String
+        switch kind {
+        case .ipCIDR where target.hasSuffix("/32"): value = String(target.dropLast(3))
+        case .ipCIDR6 where target.hasSuffix("/128"): value = String(target.dropLast(4))
+        case .application: value = sourceApp?.label ?? text
+        default: value = text
+        }
+        return (routing?.application.map { $0.name + " → " } ?? "") + value
+    }
+}
+
+struct RuleBadge: View {
+    let rule: ExternalSavedRule
+    var size: CGFloat = 33
+    var body: some View {
+        switch SplitKind(rule.kind) {
+        case .application:
+            if rule.isCommandLine {
+                SplitIcon(symbol: "terminal", color: SplitStyle.ink, size: size)
+            } else { ExternalAppIcon(identifier: rule.applicationIdentifier, size: size) }
+        case .region: SplitIcon(symbol: "mappin.and.ellipse", color: SplitStyle.mint, size: size)
+        case .site: SplitIcon(symbol: "globe", size: size)
+        case .address: SplitIcon(symbol: "point.3.connected.trianglepath.dotted", color: SplitStyle.network, size: size)
+        }
+    }
+}
+
 struct OrderedRuleRow: View {
     let rule: ExternalSavedRule
     let index: Int
@@ -21,91 +54,140 @@ struct OrderedRuleRow: View {
     let status: RuleRowStatus
     let canMove: Bool
     let count: Int
-    var hits: Int? = nil
-    var selected: Bool? = nil
+    var hits: Int?
+    var selected: Bool?
+    let height: CGFloat
+    var running: Bool
+    @Binding var highlight: RulePath?
     let toggle: (Bool) -> Void
     let edit: () -> Void
     let remove: () -> Void
     let change: (RulePath) -> Void
     let move: (Int) -> Void
+    let test: () -> Void
+    @State private var hovering = false
+    @GestureState private var offset: CGFloat = 0
+    private let layout = ForkLayout.main
 
-    private var title: String {
-        let target: String
-        switch rule.kind {
-        case .ipCIDR where rule.target.hasSuffix("/32"): target = String(rule.target.dropLast(3))
-        case .ipCIDR6 where rule.target.hasSuffix("/128"): target = String(rule.target.dropLast(4))
-        case .application: target = rule.sourceApp?.label ?? rule.text
-        default: target = rule.text
-        }
-        return (rule.routing?.application.map { $0.name + "  →  " } ?? "") + target
+    private var title: String { rule.displayTarget }
+    private var path: RulePath { rule.path(way) }
+    private var detail: String {
+        if !status.text.isEmpty { return status.text }
+        if !rule.enabled { return L("已停用") }
+        if rule.routing?.application != nil { return L("仅此应用") }
+        if rule.isCommandLine { return L("命令行工具") }
+        if rule.kind == .region { return L("国家和地区") }
+        if rule.kind == .domain || rule.kind == .domainSuffix { return L("域名") }
+        return SplitKind(rule.kind) == .address ? L("IP 或网段") : SplitKind(rule.kind).name
     }
     var body: some View {
-        let path = rule.path(way), color = path == .direct ? SplitStyle.mint : SplitStyle.tint
-        let type = RuleCategory(SplitKind(rule.kind))
-        let categoryName = type == .target ? (SplitKind(rule.kind) == .site ? L("域名") : L("IP 或网段")) : NSLocalizedString(type.rawValue, comment: "")
-        let subtitle = type == .app ? L("应用 · 所有目标") :
-            categoryName + (rule.routing?.application == nil ? L(" · 所有应用") : L(" · 仅此应用"))
+        HStack(spacing: ForkLayout.gap) {
+            leading
+            nodes
+        }.contentShape(.rect)
+            .onHover { over in
+                hovering = over
+                if over { highlight = path } else if highlight == path { highlight = nil }
+            }
+    }
+
+    @ViewBuilder private var leading: some View {
+        if canMove { info.draggable(rule.id.uuidString) { Text(title).padding(10).background(SplitStyle.paper) } }
+        else { info }
+    }
+
+    private var info: some View {
         HStack(spacing: 12) {
             if let selected {
                 Toggle(L("选择 ") + title, isOn: Binding(get: { selected }, set: { _ in edit() }))
                     .toggleStyle(.checkbox).labelsHidden()
             }
-            HStack(spacing: 6) {
-                if selected == nil { Image(systemName: "line.3.horizontal").font(.caption2) }
-                Text("\(index + 1)").monospacedDigit()
-            }.frame(width: 44).foregroundStyle(SplitStyle.muted)
-                .help(selected != nil ? L("原始序号") : canMove ? L("拖到其他规则上可调整优先级") : L("清空搜索后可调整优先级"))
+            Group {
+                if hovering && canMove { Image(systemName: "line.3.horizontal") }
+                else { Text(String(format: "%02d", index + 1)).monospacedDigit() }
+            }.font(.system(size: 12.5)).frame(width: 26).foregroundStyle(SplitStyle.muted)
+                .help(canMove ? L("拖到其他规则上可调整优先级") : L("原始序号"))
                 .accessibilityLabel(L("优先级 \(index + 1)"))
-            if let app = rule.sourceApp { ExternalAppIcon(identifier: app.identifier) }
-            else if rule.kind == .region { SplitCode(code: rule.target) }
-            else { SplitIcon(symbol: SplitKind(rule.kind).symbol, size: 38) }
             Button(action: edit) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(title).font(.system(size: 14.5, weight: .semibold)).foregroundStyle(status.tone == .invalid ? Color.red : Color.primary).lineLimit(1).truncationMode(.middle)
-                    Text(status.text.isEmpty ? (rule.enabled ? subtitle : L("已停用")) : status.text)
-                        .font(.system(size: 12.5)).lineLimit(1)
-                        .foregroundStyle(status.tone == .invalid ? Color.red : status.tone == .attention ? SplitStyle.amber : status.tone == .good ? SplitStyle.mint : SplitStyle.muted)
-                }.frame(maxWidth: .infinity, alignment: .leading).contentShape(.rect)
-            }.buttonStyle(.plain).opacity(rule.enabled ? 1 : 0.65).help(title + L(" · 编辑规则"))
-            if let hits {
-                Text(L("\(hits) 次")).font(.callout.monospacedDigit()).foregroundStyle(SplitStyle.muted)
-                    .help("本次有序代理中首个目标命中此行的新连接数，包含交回系统的连接。")
+                HStack(spacing: 12) {
+                    RuleBadge(rule: rule)
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 11) { name; subtitle }.fixedSize()
+                        VStack(alignment: .leading, spacing: 2) { name; subtitle }
+                    }.frame(maxWidth: .infinity, alignment: .leading)
+                }.contentShape(.rect)
+            }.buttonStyle(.plain).opacity(rule.enabled ? 1 : 0.65).help(title + " · " + detail)
+            if selected == nil {
+                if let hits, !hovering && rule.enabled {
+                    Text(L("\(hits) 次")).font(.callout.monospacedDigit()).foregroundStyle(SplitStyle.muted)
+                        .help("本次有序代理中首个目标命中此行的新连接数，包含交回系统的连接。")
+                } else if hovering || !rule.enabled {
+                    Toggle(isOn: Binding(get: { rule.enabled }, set: { toggle($0) })) { EmptyView() }
+                        .toggleStyle(SplitSwitchStyle()).accessibilityLabel(title)
+                }
+                Menu { commands } label: { Image(systemName: "ellipsis").frame(width: 26, height: 30) }
+                    .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
+                    .foregroundStyle(SplitStyle.muted).accessibilityLabel(L("管理 ") + title)
             }
-            if selected != nil {
-                Label(path.name, systemImage: path == .direct ? "arrow.up.right" : "shield").foregroundStyle(color)
-            } else {
-                actions(path, color)
-            }
-        }.padding(.horizontal, 14).frame(height: 53).contentShape(.rect)
+        }.padding(.trailing, 6).frame(height: height)
+            .background((hovering || selected == true) ? path.color.opacity(0.09) : .clear, in: .rect(cornerRadius: 10))
+            .overlay(alignment: .bottom) { if index + 1 < count { SplitLine() } }
+            .contextMenu { if selected == nil { commands } }
     }
 
-    @ViewBuilder private func actions(_ path: RulePath, _ color: Color) -> some View {
-        Menu {
-            ForEach(RulePath.allCases, id: \.self) { item in
-                Button { change(item) } label: {
-                    if item == path { Label(item.name, systemImage: "checkmark") } else { Text(item.name) }
-                }
+    private var name: some View {
+        Text(title).font(.system(size: 15, weight: .semibold)).lineLimit(1).truncationMode(.middle)
+            .foregroundStyle(status.tone == .invalid ? Color.red : SplitStyle.ink)
+    }
+    private var subtitle: some View {
+        Text(detail).font(.system(size: 12.5)).lineLimit(1)
+            .foregroundStyle(status.tone == .invalid ? Color.red : status.tone == .attention ? SplitStyle.amber : status.tone == .good ? SplitStyle.mint : SplitStyle.muted)
+    }
+
+    @ViewBuilder private var commands: some View {
+        Button("编辑规则…", action: edit)
+        Button("用这条规则测试…", action: test).disabled(!rule.enabled)
+        Button(rule.enabled ? L("停用") : L("启用")) { toggle(!rule.enabled) }
+        Divider()
+        ForEach([RulePath.vpn, .direct], id: \.self) { candidate in
+            Button { change(candidate) } label: {
+                if candidate == path { Label(candidate.name, systemImage: "checkmark") } else { Text(candidate.name) }
+            }.disabled(candidate == path)
+        }
+        Divider()
+        Button("移到最前") { move(-index) }.disabled(!canMove || index == 0)
+        Button("上移") { move(-1) }.disabled(!canMove || index == 0)
+        Button("下移") { move(1) }.disabled(!canMove || index + 1 == count)
+        Button("移到最后") { move(count - 1 - index) }.disabled(!canMove || index + 1 == count)
+        Divider()
+        Button("移除", role: .destructive, action: remove)
+    }
+
+    private var nodes: some View {
+        let other: RulePath = path == .vpn ? .direct : .vpn
+        let distance = layout.x(other) - layout.x(path)
+        return ZStack {
+            if hovering && selected == nil {
+                Button { change(other) } label: {
+                    Image(systemName: "plus").font(.caption.bold()).frame(width: 21, height: 21)
+                        .foregroundStyle(other.color).background(SplitStyle.paper, in: .circle)
+                        .overlay(Circle().strokeBorder(other.color))
+                }.buttonStyle(.plain).offset(x: distance / 2).accessibilityLabel(other.name)
             }
-        } label: {
-            HStack(spacing: 6) {
-                Image(systemName: path == .direct ? "arrow.up.right" : "shield")
-                Text(path.name)
-                Image(systemName: "chevron.down").font(.caption2)
-            }.font(.system(size: 13, weight: .semibold)).foregroundStyle(color)
-                .frame(width: 104, height: 30).background(color.opacity(0.1), in: .rect(cornerRadius: 9))
-        }.menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize().accessibilityLabel("更改走法")
-        Toggle(isOn: Binding(get: { rule.enabled }, set: { toggle($0) })) { EmptyView() }
-            .toggleStyle(SplitSwitchStyle()).fixedSize().accessibilityLabel(title)
-        Menu {
-            Button("编辑规则…", action: edit)
-            Button("移到最前") { move(-index) }.disabled(!canMove || index == 0)
-            Button("上移") { move(-1) }.disabled(!canMove || index == 0)
-            Button("下移") { move(1) }.disabled(!canMove || index + 1 == count)
-            Button("移到最后") { move(count - 1 - index) }.disabled(!canMove || index + 1 == count)
-            Divider()
-            Button("移除", role: .destructive, action: remove)
-        } label: { Image(systemName: "ellipsis").frame(width: 28, height: 28) }
-            .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().accessibilityLabel(L("管理 ") + title)
+            let travel = distance * min(1, max(0, offset / distance))
+            ForkMark(path: path, enabled: rule.enabled, running: running)
+                .contentShape(.circle)
+                .gesture(DragGesture(minimumDistance: 4, coordinateSpace: .global)
+                    .updating($offset) { value, state, _ in state = value.translation.width }
+                    .onEnded { value in
+                        if value.translation.width / distance > 0.5 { change(other) }
+                    })
+                .simultaneousGesture(TapGesture().onEnded { edit() })
+                .accessibilityAddTraits(.isButton).accessibilityAction { edit() }
+                .accessibilityAction(named: Text(other.name)) { change(other) }
+                .help(L("横向拖动可改走法，点按可编辑"))
+                .offset(x: -distance / 2 + travel)
+        }.frame(width: layout.width, height: height).allowsHitTesting(selected == nil)
     }
 }
 
@@ -118,6 +200,7 @@ struct OrderedRuleEditor: View {
     @State private var saving = false
     @State private var commitJob: Task<Void, Never>?
     @State private var confirmVersions = false
+    private let applicationQuery: String
     private var includesVersions: Bool {
         draft.category == .app && draft.apps.contains { search.checked[$0.identifier]?.multiple == true }
     }
@@ -130,9 +213,10 @@ struct OrderedRuleEditor: View {
     @State private var error: String?
     @Environment(\.dismiss) private var dismiss
 
-    init(product: SplitProduct, original: ExternalSavedRule?, kind: SplitKind, saved: @escaping () -> Void) {
+    init(product: SplitProduct, original: ExternalSavedRule?, kind: SplitKind, suggestion: RuleDraft? = nil, applicationQuery: String = "", saved: @escaping () -> Void) {
         self.product = product; self.saved = saved
-        _draft = State(initialValue: RuleDraft(original: original, kind: kind, way: product.way))
+        self.applicationQuery = applicationQuery
+        _draft = State(initialValue: suggestion ?? RuleDraft(original: original, kind: kind, way: product.way))
     }
 
     private var editing: Bool { draft.original != nil }
@@ -183,12 +267,24 @@ struct OrderedRuleEditor: View {
                 }
                 Text(guidance).foregroundStyle(SplitStyle.muted).font(.callout).fixedSize(horizontal: false, vertical: true)
             }
-            HStack {
+            VStack(spacing: 0) {
                 Text("连接方式").font(.headline)
-                Spacer()
-                Picker("连接方式", selection: $draft.path) {
-                    ForEach(RulePath.allCases, id: \.self) { item in Text(item.name).tag(item) }
-                }.pickerStyle(.segmented).labelsHidden().frame(width: 230).controlSize(.large)
+                ForkLines(layout: .init(width: 475, diameter: 30), branch: true, running: true, highlight: draft.path)
+                    .frame(height: 20)
+                HStack(spacing: 10) {
+                    ForEach([RulePath.vpn, .direct], id: \.self) { path in
+                        let selected = draft.path == path
+                        Button { draft.path = path } label: {
+                            Label(path.name, systemImage: path.symbol)
+                                .font(.system(size: 14, weight: .semibold))
+                                .frame(maxWidth: .infinity, minHeight: 38)
+                                .foregroundStyle(selected ? path.color : SplitStyle.muted)
+                                .background(selected ? path.color.opacity(0.1) : SplitStyle.paper, in: .rect(cornerRadius: 10))
+                                .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(selected ? path.color : SplitStyle.separator))
+                                .contentShape(.rect)
+                        }.buttonStyle(.plain).accessibilityAddTraits(selected ? .isSelected : [])
+                    }
+                }
             }
             if let error { SplitNotice(text: error, warning: true) }
             HStack {
@@ -249,7 +345,19 @@ struct OrderedRuleEditor: View {
             }
             selectedSummary(draft.apps.count, appNames)
         }.task(id: search.attempt) {
+            if search.query.isEmpty { search.query = applicationQuery }
             await search.load()
+            if !editing, !applicationQuery.isEmpty, draft.apps.isEmpty {
+                let matches = search.results.filter { $0.displayName.caseInsensitiveCompare(applicationQuery) == .orderedSame }
+                if matches.count == 1, let match = matches.first {
+                    await search.check(match)
+                    if !Task.isCancelled, search.query == applicationQuery, draft.apps.isEmpty,
+                       let family = search.checked[match.id], family.problem == nil,
+                       !product.rules.contains(where: { $0.kind == .application && $0.applicationIdentifier == match.id }) {
+                        draft.apps = [.init(name: match.displayName, identifier: match.id)]
+                    }
+                }
+            }
             if let owner = draft.original?.sourceApp, let app = search.applications.first(where: { $0.id == owner.identifier }) {
                 await search.check(app)
             }

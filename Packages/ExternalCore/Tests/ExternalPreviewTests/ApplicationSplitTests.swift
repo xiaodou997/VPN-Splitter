@@ -151,9 +151,9 @@ final class ApplicationFixture {
     var captures: Int { network.captures }
     let changes = FakeChanges()
     lazy var routes = RouteSession(network.environment)
-    func make() -> ApplicationSplit {
+    func make(installed: [ExternalInstalledApplication] = [ApplicationFixture.app]) -> ApplicationSplit {
         .init(port: port, defaults: defaults, changes: changes, routes: routes, regions: Self.regions,
-              resolve: { try ApplicationReview(selection: $0, installed: [Self.app]) })
+              resolve: { try ApplicationReview(selection: $0, installed: installed) })
     }
     func authorize(_ session: ApplicationSplit) async throws {
         session.activate(document, consent: true)
