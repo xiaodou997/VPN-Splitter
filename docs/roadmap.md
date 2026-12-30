@@ -2,7 +2,7 @@
 
 ## 当前交付与下一步
 
-2026-12-30 · [EX-UI-11 规则策略三段切换](evidence/ex-ui-11-rule-policy.md)。1.4.0 源码在每行提供直连、代理和关闭。停用后保留原有位置和条件，菜单栏显示启用项的标签。[界面决定](adr/ADR-EX-UI-11-rule-policy.md)保留按顺序首次命中、规则测试和撤销。未发布或覆盖安装。
+2026-12-30 · [1.4.0 已发布](https://github.com/xiaodou997/VPN-Splitter/releases/tag/v1.4.0)。[EX-UI-11](evidence/ex-ui-11-rule-policy.md) 在「策略」列提供直连、代理、关闭，保留首条匹配和原顺序。主程序与内嵌扩展均为 1.4.0（20261230.0942）。[签名、公证、本机升级与公开附件](evidence/dist-01-v1.4.0.md)均已核对。原有规则保留，分流关闭。系统仍启用 1.3.0 扩展，实际接替和真实出口待验。
 
 2026-12-30 · [v1.3.0 首个公开预览版](https://github.com/xiaodou997/VPN-Splitter/releases/tag/v1.3.0)已发布。标签指向构建提交 `c6ead4c`，安装包与本机公证版本一致。已[核对公开下载和校验文件](evidence/dist-01-v1.3.0-prerelease.md)。本次发布不改变 S0–S5 验收状态。
 

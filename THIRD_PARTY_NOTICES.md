@@ -21,7 +21,7 @@ VPN Splitter 自有代码和文档采用 [MIT](LICENSE)。第三方代码、补�
 
 ## OpenVPN 3 Core 源码
 
-1.3.0 使用未经修改的 OpenVPN 3 Core 3.11.9。可免费下载 [对应版本源码归档](https://codeload.github.com/OpenVPN/openvpn3/tar.gz/268396ca6762d0fbc29f3a5fa619765c3a664fa1)，或浏览[该提交](https://github.com/OpenVPN/openvpn3/tree/268396ca6762d0fbc29f3a5fa619765c3a664fa1)。核对 [构建锁](third-party/openvpn/build-lock.json) 中的 `sources.openvpn3.sha256`。Asio 补丁位于该归档的 `deps/asio/patches`。分发可执行文件时请保留对应源码的获取说明，详见 [MPL 2.0 第 3 节](https://www.mozilla.org/en-US/MPL/2.0/)。
+1.3.0 和 1.4.0 使用未经修改的 OpenVPN 3 Core 3.11.9。可免费下载 [对应版本源码归档](https://codeload.github.com/OpenVPN/openvpn3/tar.gz/268396ca6762d0fbc29f3a5fa619765c3a664fa1)，或浏览[该提交](https://github.com/OpenVPN/openvpn3/tree/268396ca6762d0fbc29f3a5fa619765c3a664fa1)。核对 [构建锁](third-party/openvpn/build-lock.json) 中的 `sources.openvpn3.sha256`。Asio 补丁位于该归档的 `deps/asio/patches`。分发可执行文件时请保留对应源码的获取说明，详见 [MPL 2.0 第 3 节](https://www.mozilla.org/en-US/MPL/2.0/)。
 
 ## 开发和再分发
 

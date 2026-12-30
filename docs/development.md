@@ -26,7 +26,7 @@
 
 `--fetch` 允许下载固定的公开依赖。首次构建需要准备对应缓存，之后可省略这个参数。OpenVPN 还可用 `/bin/bash dev.sh openvpn-engine-build --fetch` 单独准备引擎和本机测试端。版本、来源、许可证和补丁见[第三方声明](../THIRD_PARTY_NOTICES.md)。
 
-以上应用构建默认 **unsigned**，仅验证编译和链接，不安装、不启动、不激活扩展。签名构建需自己的 Developer ID、团队标识和匹配主程序及扩展能力的描述文件。签名参数和 DMG 入口见 [External 开发入口](external-development.md)。签名、公证、安装、扩展接替和实际出口分别核对，见 [1.3.0 构建记录](evidence/ex-flow-22-app-language.md#130-签名版与本机升级)。
+以上应用构建默认 **unsigned**，仅验证编译和链接，不安装、不启动、不激活扩展。签名构建需自己的 Developer ID、团队标识和匹配主程序及扩展能力的描述文件。签名参数和 DMG 入口见 [External 开发入口](external-development.md)。签名、公证、安装、扩展接替和实际出口分别核对，见 [1.4.0 构建记录](evidence/dist-01-v1.4.0.md)。
 
 ## 选择回归范围
 
