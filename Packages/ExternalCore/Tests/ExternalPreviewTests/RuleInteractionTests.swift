@@ -5,6 +5,73 @@ import XCTest
 @testable import ExternalPreview
 
 @MainActor final class RuleInteractionTests: XCTestCase {
+    func testPolicySkipsDisabledMatchAndPreservesScopeRankAndUndo() async throws {
+        let house = try House(); defer { house.cleanup() }
+        try await house.saved()
+        let p = house.product
+        let site = ExternalSavedRule(kind: .domain, target: "example.org", routing: .init(.vpn,
+            application: .init(name: "Chat", identifier: ApplicationFixture.id)))
+        try p.editor.add([site, ApplicationFixture.rule])
+        try await house.saved()
+        let input = SimulationInput(application: ApplicationFixture.id, host: site.text)
+        XCTAssertEqual(try p.trace(input).winner, site.id)
+        try p.editor.set(.off, for: site)
+        try await house.saved()
+        let skipped = p.rules
+        XCTAssertEqual(skipped[0].routing, site.routing)
+        XCTAssertEqual(skipped[0].policy(.except), .off)
+        XCTAssertEqual(try p.trace(input).winner, skipped[1].id)
+        XCTAssertThrowsError(try p.editor.set(.direct, for: site)) // Stale menu.
+        try p.editor.set(.direct, for: skipped[0])
+        try await house.saved()
+        XCTAssertEqual(p.rules[0].policy(.except), .direct)
+        XCTAssertEqual(p.rules[0].sourceApp, site.sourceApp)
+        XCTAssertEqual(p.rules.map(\.id), skipped.map(\.id))
+        XCTAssertEqual(try p.trace(input).winner, site.id)
+        XCTAssertNil(try p.trace(.init(application: "org.example.other", host: site.text)).winner)
+        try p.lists.undo(.except, source: .app)
+        try await house.saved()
+        XCTAssertEqual(p.rules, skipped)
+        try p.editor.set(.vpn, for: skipped[0])
+        try await house.saved()
+        XCTAssertEqual(p.rules[0], site)
+        XCTAssertNil(p.current)
+    }
+
+    func testOffToUnsupportedPolicyFailsWithoutEnablingOrLosingUndo() async throws {
+        let house = try House(); defer { house.cleanup() }
+        _ = try await house.connect("Office", "10.0.0.0/8")
+        let p = house.product
+        p.look(at: .wireGuard)
+        try p.editor.add("10.0.0.1")
+        try await house.saved()
+        let original = try XCTUnwrap(p.rules.first)
+        XCTAssertEqual(original.policy(.only), .vpn)
+        try p.editor.set(.off, for: original)
+        try await house.saved()
+        let off = try XCTUnwrap(p.rules.first)
+        XCTAssertThrowsError(try p.editor.set(.direct, for: off))
+        XCTAssertEqual(p.rules, [off])
+        XCTAssertFalse(p.lists.busy)
+        try p.lists.undo(.only, source: .wireGuard)
+        try await house.saved()
+        XCTAssertEqual(p.rules, [original])
+    }
+
+    func testDraftPreservesDisabledPathUntilExplicitPolicySelection() throws {
+        let old = ExternalSavedRule(kind: .domain, target: "example.org", enabled: false, routing: .init(.vpn))
+        var draft = RuleDraft(original: old, kind: .site, way: .except)
+        XCTAssertEqual(draft.policy, .off)
+        XCTAssertEqual(try draft.rows(for: .except), [old])
+        draft.policy = .direct
+        let direct = try XCTUnwrap(draft.rows(for: .except).first)
+        XCTAssertTrue(direct.enabled)
+        XCTAssertNil(direct.routing)
+        draft.policy = .off
+        XCTAssertFalse(try XCTUnwrap(draft.rows(for: .except).first).enabled)
+        XCTAssertEqual(draft.path, .direct)
+    }
+
     func testHostnameWarningDependsOnWhetherTheRemainingFactsSettleThePath() async throws {
         let house = try House(); defer { house.cleanup() }
         try await house.saved()
@@ -109,6 +176,7 @@ import XCTest
         XCTAssertNil(site.original)
         XCTAssertEqual(site.targets, "example.org")
         XCTAssertEqual(try edit("*.github.com via VPN").path, .vpn)
+        XCTAssertEqual(try edit("*.github.com 代理").policy, .vpn)
         XCTAssertEqual(try edit("CN direct").countries, ["CN"])
         XCTAssertNil(RuleSuggestion.parse("*.com 走 VPN", for: p))
         XCTAssertNil(RuleSuggestion.parse("Unlisted 访问 example.org", for: p))

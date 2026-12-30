@@ -6,20 +6,18 @@ import ExternalCore
 import SwiftUI
 
 struct SplitHero: View {
-    static let height: CGFloat = 100
+    static let height: CGFloat = 92
     @ObservedObject var product: SplitProduct
-    let layout: ForkLayout
-    let highlight: RulePath?
     let open: (SplitProduct.Request) -> Void
     @State private var details = false
 
     var body: some View {
         let summary = product.headline
-        HStack(spacing: ForkLayout.gap) {
+        HStack(spacing: 12) {
             PerchedOwl(awake: summary.tone == .on || summary.tone == .busy)
             VStack(alignment: .leading, spacing: 5) {
                 HStack(spacing: 8) {
-                    Text(summary.title).font(.system(size: 29, weight: .bold))
+                    Text(summary.title).font(.system(size: 25, weight: .bold))
                         .foregroundStyle(summary.tone == .attention ? SplitStyle.amber : SplitStyle.ink)
                         .lineLimit(1).minimumScaleFactor(0.67)
                     if summary.tone == .busy { ProgressView().controlSize(.small) }
@@ -29,10 +27,10 @@ struct SplitHero: View {
             }.frame(maxWidth: .infinity, alignment: .leading)
                 .accessibilityElement(children: .combine).accessibilityAddTraits(.updatesFrequently)
             if !product.needsFile {
-                ForkSwitch(product: product, layout: layout, highlight: highlight)
-                connection.frame(width: layout.trailing, alignment: .trailing)
+                connection
+                SessionSwitch(product: product)
             }
-        }.frame(height: Self.height)
+        }.frame(height: Self.height).overlay(alignment: .bottom) { SplitLine() }
     }
 
     @ViewBuilder private var connection: some View {
@@ -47,7 +45,7 @@ struct SplitHero: View {
                 .popover(isPresented: $details) {
                     ConnectionCard(product: product, draft: draft) { details = false; if let request = $0 { open(request) } }
                 }
-        } else { Color.clear.frame(height: 1) }
+        }
     }
 }
 
@@ -77,39 +75,32 @@ struct SplitSources: View {
     }
 }
 
-struct ForkSwitch: View {
+struct SessionSwitch: View {
     @ObservedObject var product: SplitProduct
-    let layout: ForkLayout
-    var highlight: RulePath?
+    var size: CGFloat = 34
     @Environment(\.accessibilityReduceMotion) private var reduced
 
     var body: some View {
         let on = product.position != .off
-        let small = layout.width == ForkLayout.menu.width
-        let size: CGFloat = small ? 34 : 43
         let label = product.source == .app ? L("分流") : L("VPN 连接")
-        VStack(spacing: 0) {
-            Spacer().frame(height: small ? 0 : 29)
-            Button {
-                let value = !on
-                if value { product.startFromControl() } else { product.turn(.off) }
-            } label: {
-                ZStack {
-                    Capsule().fill(on ? SplitStyle.action : SplitStyle.idle)
-                    HStack(spacing: 0) {
-                        if on { Spacer() }
-                        Circle().fill(SplitStyle.contrast).frame(width: size-8, height: size-8).padding(4)
-                        if !on { Spacer() }
-                    }
-                    Image(systemName: "power").font(.system(size: size * 0.4, weight: .semibold))
-                        .foregroundStyle(SplitStyle.contrast).offset(x: (on ? -1 : 1) * size * 0.42)
-                }.frame(width: 1.84 * size, height: size).contentShape(.capsule)
-                    .animation(reduced ? nil : .easeInOut(duration: 0.16), value: on)
-            }.buttonStyle(.plain).disabled(!product.switchable || product.needsFile)
-                .help(on ? L("关闭") : L("开启")).accessibilityLabel(label)
-                .accessibilityValue(on ? L("开启") : L("关闭"))
-            ForkLines(layout: layout, branch: true, running: product.headline.tone == .on, highlight: highlight)
-        }.frame(width: layout.width)
+        Button {
+            let value = !on
+            if value { product.startFromControl() } else { product.turn(.off) }
+        } label: {
+            ZStack {
+                Capsule().fill(on ? SplitStyle.action : SplitStyle.idle)
+                HStack(spacing: 0) {
+                    if on { Spacer() }
+                    Circle().fill(SplitStyle.contrast).frame(width: size-8, height: size-8).padding(4)
+                    if !on { Spacer() }
+                }
+                Image(systemName: "power").font(.system(size: size * 0.4, weight: .semibold))
+                    .foregroundStyle(SplitStyle.contrast).offset(x: (on ? -1 : 1) * size * 0.42)
+            }.frame(width: 1.84 * size, height: size).contentShape(.capsule)
+                .animation(reduced ? nil : .easeInOut(duration: 0.16), value: on)
+        }.buttonStyle(.plain).disabled(!product.switchable || product.needsFile)
+            .help(on ? L("关闭") : L("开启")).accessibilityLabel(label)
+            .accessibilityValue(on ? L("开启") : L("关闭"))
     }
 }
 

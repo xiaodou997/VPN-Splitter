@@ -78,7 +78,7 @@ struct SplitSummary: Equatable {
         let way = SplitWay.except, count = effect.rules.count
         switch state {
         case .off, .recovery:
-            return .init(title: L("已关闭"), detail: L("没有分流，网络保持原来的走法"), vpn: L("由原应用决定"), direct: L("没有流量"))
+            return .init(title: L("分流已关闭"), detail: L("没有分流，网络保持原来的走法"), vpn: L("由原应用决定"), direct: L("没有流量"))
         case .asking: return on(way, count, L("等你允许系统权限"), L("只需要一次。允许后会自动继续，不用再点"), .busy)
         case .opening:
             return on(way, count, L("正在打开"), effect.applications || effect.regions ? L("通常几秒钟。macOS 询问代理配置时，请点「允许」，只需要一次") : L("正在核对网络，通常几秒钟"), .busy)

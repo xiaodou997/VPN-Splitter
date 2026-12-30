@@ -29,7 +29,7 @@ class LanguageTests(unittest.TestCase):
         self.assertTrue(all(k == v for k, v in zh.items()))
         self.assertFalse(any(re.search('[一-龥]', text) for text in en.values()))
         self.assertFalse(any('语言跟随 Mac' in key or '跟随 macOS。' in key for key in en))
-        for key in ['语言', '仅更改 VPN Splitter 的显示语言。', '本地构建 · 需确认', '资源异常 · 需确认',
+        for key in ['策略', '直连', '代理', '关闭', '查看全部 %lld 条规则', '分流已关闭', '语言', '仅更改 VPN Splitter 的显示语言。', '本地构建 · 需确认', '资源异常 · 需确认',
                     '无签名 · 规则将停用', '确认这些应用的使用范围？', '确认并保存', '复制版本信息', '规则', '未匹配的连接', '试算', '规则测试', '开始测试', '试试优先',
                     '确认更改方案顺序？', '应用此顺序…', '搜索规则，或输入一句话', '处理规则…', '网络有变化',
                     '已下发 %lld 条规则 · %@ 试用', '第 %lld 条「%@」', '导入规则…', '查网站走哪条路…']:

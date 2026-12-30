@@ -2,7 +2,7 @@
 
 「设置 → 通用」直接选择简体中文或 English。添加应用时可确认本地构建的主程序，完全无签名时仅可保存停用规则。见[应用与语言设置](evidence/ex-flow-22-app-language.md)。
 
-使用新版可从[双线岔路与规则测试](evidence/ex-ui-09-fork-window.md)进入。同步构建主程序和扩展后，有序代理才可提供逐行计数。老扩展没有这一字段时不显示模拟值。
+主窗口使用[三段策略选择器](adr/ADR-EX-UI-11-rule-policy.md)，菜单栏显示只读标签。岔路图保留在[规则测试](evidence/ex-ui-09-fork-window.md)里。同步构建主程序和扩展后，有序代理才可提供逐行计数。老扩展没有这一字段时不显示模拟值。
 
 当前首页已经改为[有序规则与两态开关](evidence/rule-order-01-unified-rules.md)。使用 VPN 应用时末行固定跟随原 VPN。有序代理没有真机出口证据。下文原「默认 VPN」表示日常分流方案。
 

@@ -9,14 +9,20 @@ import XCTest
 /// The upper part of the window lies where a title bar is. What is there has to take clicks.
 @MainActor
 final class WindowTests: XCTestCase {
-    private func click(_ window: NSWindow, _ point: NSPoint) async throws {
+    private func click(_ window: NSWindow, _ point: NSPoint, clicks: Int = 1) async throws {
+        for number in 1...clicks {
+            try await press(window, point, number: number)
+        }
+        try await Task.sleep(for: .milliseconds(150))
+    }
+
+    private func press(_ window: NSWindow, _ point: NSPoint, number: Int) async throws {
         for (type, pressure) in [(NSEvent.EventType.leftMouseDown, Float(1)), (.leftMouseUp, 0)] {
             let event = try XCTUnwrap(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
-                windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: pressure))
+                windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: number, pressure: pressure))
             window.sendEvent(event)
             try await Task.sleep(for: .milliseconds(30))
         }
-        try await Task.sleep(for: .milliseconds(150))
     }
 
     func testMoreMenuTakesClicksAwayFromTheDots() async throws {
@@ -26,8 +32,7 @@ final class WindowTests: XCTestCase {
         window.isReleasedWhenClosed = false
         let row = OrderedRuleRow(rule: .init(kind: .domainSuffix, target: "example.org"), index: 0,
             way: .except, status: .init(), canMove: true, count: 2, hits: 1234,
-            layout: .table(contentWidth: size.width), height: size.height, running: true,
-            highlight: .constant(nil), toggle: { _ in XCTFail() }, edit: { XCTFail() }, remove: { XCTFail() },
+            edit: { XCTFail() }, remove: { XCTFail() },
             change: { _ in XCTFail() }, move: { _ in XCTFail() }, test: { XCTFail() })
         window.contentView = NSHostingView(rootView: row)
         window.orderBack(nil); defer { window.close() }
@@ -54,7 +59,7 @@ final class WindowTests: XCTestCase {
         }
     }
 
-    func testDraggingNodeChangesOnlyItsPath() async throws {
+    func testThreePolicySegmentsChangeOnlyTheirOwnRow() async throws {
         let house = try House(); defer { house.cleanup() }
         try await house.saved()
         let product = house.product
@@ -67,28 +72,50 @@ final class WindowTests: XCTestCase {
         window.contentView = NSHostingView(rootView: SplitHome(product: product))
         window.orderBack(nil); defer { window.close() }
         try await Task.sleep(for: .milliseconds(350))
-        let lane = ForkLayout.table(contentWidth: rect.width - 2 * ForkLayout.margin)
-        for step in 0...6 {
-            let type: NSEvent.EventType = step == 0 ? .leftMouseDown : step == 6 ? .leftMouseUp : .leftMouseDragged
-            let x = rect.width - ForkLayout.margin - lane.inset - lane.width + lane.x(.direct) - CGFloat(step) * lane.width / 12
-            let event = try XCTUnwrap(NSEvent.mouseEvent(with: type, location: NSPoint(x: x, y: rect.height - 242),
-                modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
-                context: nil, eventNumber: 0, clickCount: 1, pressure: step == 6 ? 0 : 1))
-            window.sendEvent(event)
-            try await Task.sleep(for: .milliseconds(35))
+        let right = rect.width - RuleColumns.margin - RuleColumns.actions - RuleColumns.gap
+        let top = 58 + SplitHero.height + 56 + 30
+        func select(_ segment: Int) async throws {
+            let x = right - RuleColumns.policy + (CGFloat(segment) + 0.5) * RuleColumns.policy / 3
+            try await click(window, NSPoint(x: x, y: rect.height - top - RuleColumns.row / 2))
+            try await house.saved()
+            XCTAssertEqual(product.rules.map(\.id), original.map(\.id))
+            XCTAssertEqual(product.rules[1], original[1])
         }
-        try await house.saved()
-        XCTAssertEqual(product.rules.map(\.id), original.map(\.id))
-        XCTAssertEqual(product.rules.map { $0.path(.except) }, [.vpn,.direct])
+        try await select(1)
+        XCTAssertEqual(product.rules[0].policy(.except), .vpn)
+        try await select(2)
+        XCTAssertEqual(product.rules[0].policy(.except), .off)
+        XCTAssertEqual(product.rules[0].path(.except), .vpn)
+        try await select(0)
+        XCTAssertEqual(product.rules, original)
         XCTAssertNil(window.attachedSheet)
         XCTAssertNil(product.current)
 
         // An ordinary click opens the offline sheet without touching either rule.
         let reordered = product.rules
-        try await click(window, NSPoint(x: rect.width - ForkLayout.margin - 163, y: rect.height - 186))
+        try await click(window, NSPoint(x: rect.width - RuleColumns.margin - 163, y: rect.height - 178))
         let sheet = try XCTUnwrap(window.attachedSheet)
         window.endSheet(sheet)
         XCTAssertEqual(product.rules, reordered)
+        XCTAssertNil(product.current)
+    }
+
+    func testDoubleClickingNameOpensEditorWithoutChangingPolicy() async throws {
+        let house = try House(); defer { house.cleanup() }
+        try await house.saved()
+        let product = house.product
+        try product.editor.add("example.org")
+        try await house.saved()
+        let before = product.rules
+        let rect = NSRect(x: -9000, y: -9000, width: 780, height: 600)
+        let window = NSWindow(contentRect: rect, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: SplitHome(product: product))
+        window.orderBack(nil); defer { window.close() }
+        try await Task.sleep(for: .milliseconds(350))
+        try await click(window, NSPoint(x: 155, y: rect.height - 260), clicks: 2)
+        window.endSheet(try XCTUnwrap(window.attachedSheet))
+        XCTAssertEqual(product.rules, before)
         XCTAssertNil(product.current)
     }
 
@@ -110,8 +137,7 @@ final class WindowTests: XCTestCase {
         func at(_ x: CGFloat, _ y: CGFloat) -> NSPoint { .init(x: x, y: height - y) }
         try await click(window, at(337, 29)); XCTAssertEqual(product.source, .wireGuard)
         try await click(window, at(148, 29)); XCTAssertEqual(product.source, .app)
-        let lanes = ForkLayout.table(contentWidth: size.width - 2 * ForkLayout.margin)
-        let control = at(size.width - ForkLayout.margin - lanes.inset - lanes.width / 2, 108)
+        let control = at(size.width - RuleColumns.margin - 30, 58 + SplitHero.height / 2)
         try await click(window, control); XCTAssertEqual(product.position, .except)
         try await house.until { product.power.state == .on }
         let owner = house.base.port.owner

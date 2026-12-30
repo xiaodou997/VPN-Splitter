@@ -165,8 +165,6 @@ struct SplitMenu: View {
     var body: some View {
         let summary = product.headline
         VStack(spacing: 0) {
-            let layout = ForkLayout.menu
-            let running = summary.tone == .on
             HStack(spacing: 8) {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(summary.title).font(.system(size: 18, weight: .bold)).lineLimit(2)
@@ -174,45 +172,37 @@ struct SplitMenu: View {
                         .foregroundStyle(SplitStyle.muted).lineLimit(1).truncationMode(.middle)
                     if summary.tone == .busy { ProgressView().controlSize(.mini) }
                 }.frame(maxWidth: .infinity, alignment: .leading)
-                ForkSwitch(product: product, layout: layout).frame(height: 60)
+                SessionSwitch(product: product, size: 28)
             }
             if !product.needsFile {
                 let enabled = product.rules.filter(\.enabled)
-                VStack(spacing: 0) {
-                    HStack {
-                        Text(L("已启用 \(enabled.count) 条规则")).font(.callout).foregroundStyle(SplitStyle.muted)
+                Divider().padding(.vertical, 10)
+                Text(L("已启用 \(enabled.count) 条规则")).font(.callout).foregroundStyle(SplitStyle.muted)
+                    .frame(maxWidth: .infinity, alignment: .leading).padding(.bottom, 4)
+                ForEach(enabled.prefix(5)) { row in
+                    HStack(spacing: 8) {
+                        RuleBadge(rule: row, size: 23)
+                        Text(row.displayTarget).lineLimit(1).truncationMode(.middle)
                         Spacer(minLength: 0)
-                        ForkLabels(layout: layout, running: running)
-                    }
-                    ForEach(enabled.prefix(5)) { row in
-                        HStack(spacing: 6) {
-                            RuleBadge(rule: row, size: 22)
-                            Text(row.displayTarget).lineLimit(1).truncationMode(.middle)
-                            Spacer(minLength: 0)
-                            layout.columns { path in
-                                ZStack {
-                                    if row.path(product.way) == path {
-                                        ForkMark(path: path, size: layout.diameter, running: running)
-                                    }
-                                }
-                            }
-                        }.frame(height: 37).accessibilityElement(children: .combine)
-                    }
-                    HStack {
-                        Text("其他所有连接").fontWeight(.semibold)
-                        Spacer(minLength: 0)
-                        layout.columns { path in
-                            ZStack {
-                                if product.way.fallback == path {
-                                    ForkMark(path: path, size: layout.diameter, running: running, locked: product.source == .app)
-                                        .accessibilityLabel(product.fallbackLabel)
-                                }
-                            }
-                        }
-                    }.frame(height: 39)
-                }.background(alignment: .trailing) {
-                    ForkLines(layout: layout, running: running).padding(.bottom, 19)
+                        PolicyTag(policy: row.policy(product.way))
+                    }.frame(height: 37).accessibilityElement(children: .combine)
                 }
+                if product.rules.count > min(5, enabled.count) {
+                    Button { product.request = .allRules; show() } label: {
+                        HStack {
+                            Text(L("查看全部 \(product.rules.count) 条规则"))
+                            Spacer()
+                            Image(systemName: "chevron.right")
+                        }.frame(height: 32).contentShape(.rect)
+                    }.buttonStyle(.plain).foregroundStyle(SplitStyle.tint)
+                }
+                HStack {
+                    Text("其他所有连接").fontWeight(.semibold)
+                    Spacer(minLength: 4)
+                    Label(product.fallbackLabel, systemImage: product.source == .app || product.obstacle(.except) != nil
+                          ? "lock" : product.way.fallback.symbol)
+                        .font(.callout).foregroundStyle(SplitStyle.muted)
+                }.frame(height: 35)
             }
             Text(summary.detail).font(.callout).foregroundStyle(SplitStyle.muted).fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 8)

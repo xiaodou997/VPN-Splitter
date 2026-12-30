@@ -1,6 +1,6 @@
 # 当前能力与验收状态
 
-截至 2026-12-30，版本源为 [1.3.0](../tools/external/product_version.py)，最近一次签名构建号为 `20261230.0630`。本页按版本和验证环境解释结果。原始目标见[需求规范](requirements-v0.1.md)，阶段退出条件见[路线图](roadmap.md)。
+截至 2026-12-30，版本源为 [1.4.0](../tools/external/product_version.py)，[三段策略选择器](evidence/ex-ui-11-rule-policy.md)已做离线交互验证。最近一次公开签名构建为 1.3.0（`20261230.0630`）。本页按版本和验证环境解释结果。原始目标见[需求规范](requirements-v0.1.md)，阶段退出条件见[路线图](roadmap.md)。
 
 ## 1.3.0 已确认的范围
 

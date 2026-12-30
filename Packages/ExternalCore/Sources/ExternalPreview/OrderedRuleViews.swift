@@ -47,6 +47,87 @@ struct RuleBadge: View {
     }
 }
 
+/// Widths shared by the headings, scrolling rows and fixed fallback.
+enum RuleColumns {
+    static let margin: CGFloat = 24
+    static let gap: CGFloat = 10
+    static let order: CGFloat = 48
+    static let type: CGFloat = 106
+    static let policy: CGFloat = 224
+    static let actions: CGFloat = 56
+    static let row: CGFloat = 48
+}
+
+struct RuleHeadings: View {
+    var body: some View {
+        HStack(spacing: RuleColumns.gap) {
+            Text("顺序").frame(width: RuleColumns.order)
+            Text("规则").frame(maxWidth: .infinity, alignment: .leading)
+            Text("类型").frame(width: RuleColumns.type, alignment: .leading)
+            Text("策略").frame(width: RuleColumns.policy)
+            Text("操作").frame(width: RuleColumns.actions)
+        }.font(.system(size: 12, weight: .medium)).foregroundStyle(SplitStyle.muted)
+            .frame(height: 30).background(SplitStyle.background, in: .rect(cornerRadius: 7))
+            .overlay(alignment: .bottom) { SplitLine() }
+    }
+}
+
+extension RulePolicy {
+    var color: Color {
+        switch self { case .direct: SplitStyle.amber; case .vpn: SplitStyle.tint; case .off: SplitStyle.ink }
+    }
+    var fill: Color {
+        switch self { case .direct: SplitStyle.directFill; case .vpn: SplitStyle.vpnFill; case .off: SplitStyle.offFill }
+    }
+    var symbol: String { path?.symbol ?? "power" }
+}
+
+/// This always shows the saved policy, even when the whole session is off.
+struct PolicyTag: View {
+    let policy: RulePolicy
+    var body: some View {
+        HStack(spacing: 4) {
+            Image(systemName: policy.symbol).accessibilityHidden(true)
+            Text(policy.name)
+        }.font(.system(size: 12, weight: .semibold)).foregroundStyle(policy.color)
+            .padding(.horizontal, 10).frame(minWidth: 68, minHeight: 24)
+            .background(policy.fill, in: .capsule).fixedSize().help(policy.hint)
+    }
+}
+
+struct PolicySelector: View {
+    let selection: RulePolicy
+    let select: (RulePolicy) -> Void
+    @State private var hover: RulePolicy?
+    @Environment(\.isEnabled) private var enabled
+
+    var body: some View {
+        HStack(spacing: 0) {
+            ForEach(RulePolicy.allCases, id: \.self) { policy in
+                let active = policy == selection
+                Button { if !active { select(policy) } } label: {
+                    HStack(spacing: 4) {
+                        if active { Image(systemName: policy.symbol).font(.system(size: 12, weight: .semibold)) }
+                        Text(policy.name).lineLimit(1)
+                    }
+                    .font(.system(size: 12.5, weight: active ? .semibold : .regular))
+                    .foregroundStyle(active ? policy.color : SplitStyle.muted)
+                    .frame(maxWidth: .infinity, minHeight: 28)
+                    .background(active ? policy.fill : hover == policy && enabled ? SplitStyle.paper : .clear,
+                                in: .rect(cornerRadius: 7))
+                    .overlay {
+                        if active { RoundedRectangle(cornerRadius: 7).strokeBorder(policy.color.opacity(0.22)) }
+                    }.contentShape(.rect)
+                }.buttonStyle(.plain).onHover { hover = $0 ? policy : nil }
+                    .accessibilityLabel(policy.name).accessibilityAddTraits(active ? .isSelected : [])
+                    .accessibilityHint(policy.hint).help(policy.hint)
+            }
+        }.padding(2).background(SplitStyle.policyTrack, in: .rect(cornerRadius: 9))
+            .opacity(enabled ? 1 : 0.65)
+            .accessibilityElement(children: .contain).accessibilityLabel("策略")
+    }
+}
+
 struct OrderedRuleRow: View {
     let rule: ExternalSavedRule
     let index: Int
@@ -56,43 +137,36 @@ struct OrderedRuleRow: View {
     let count: Int
     var hits: Int?
     var selected: Bool?
-    let layout: ForkLayout
-    let height: CGFloat
-    var running: Bool
-    @Binding var highlight: RulePath?
-    let toggle: (Bool) -> Void
     let edit: () -> Void
     let remove: () -> Void
-    let change: (RulePath) -> Void
+    let change: (RulePolicy) -> Void
     let move: (Int) -> Void
     let test: () -> Void
     @State private var hovering = false
     @State private var hoveringMenu = false
-    @GestureState private var offset: CGFloat = 0
 
     private var title: String { rule.displayTarget }
-    private var path: RulePath { rule.path(way) }
+    private var policy: RulePolicy { rule.policy(way) }
     private var detail: String {
-        if !rule.enabled { return L("已停用") }
         if rule.routing?.application != nil { return L("仅此应用") }
         if rule.isCommandLine { return L("命令行工具") }
         if rule.kind == .region { return L("国家和地区") }
         if rule.kind == .domain || rule.kind == .domainSuffix { return L("域名") }
         return SplitKind(rule.kind) == .address ? L("IP 或网段") : SplitKind(rule.kind).name
     }
+
     var body: some View {
-        HStack(spacing: ForkLayout.gap) {
+        HStack(spacing: RuleColumns.gap) {
             leading
-            nodes
-            actions.frame(width: layout.trailing, alignment: .trailing)
-        }.frame(height: height).contentShape(.rect)
-            .background((hovering || selected == true) ? path.color.opacity(0.09) : .clear, in: .rect(cornerRadius: 10))
+            PolicySelector(selection: policy, select: change)
+                .frame(width: RuleColumns.policy).disabled(selected != nil)
+            actions.frame(width: RuleColumns.actions)
+        }.frame(minHeight: RuleColumns.row).contentShape(.rect)
+            .background(hovering || selected == true ? SplitStyle.wash : .clear, in: .rect(cornerRadius: 8))
             .overlay(alignment: .bottom) { if index + 1 < count { SplitLine().opacity(0.8) } }
             .contextMenu { if selected == nil { commands } }
-            .onHover { over in
-                hovering = over
-                if over { highlight = path } else if highlight == path { highlight = nil }
-            }
+            .onHover { hovering = $0 }
+            .accessibilityElement(children: .contain)
     }
 
     @ViewBuilder private var leading: some View {
@@ -101,65 +175,56 @@ struct OrderedRuleRow: View {
     }
 
     private var info: some View {
-        HStack(spacing: 12) {
-            if let selected {
-                Toggle(L("选择 ") + title, isOn: Binding(get: { selected }, set: { _ in edit() }))
-                    .toggleStyle(.checkbox).labelsHidden()
-            }
-            Group {
-                if hovering && canMove { Image(systemName: "line.3.horizontal") }
-                else { Text(String(format: "%02d", index + 1)).monospacedDigit() }
-            }.font(.system(size: 12.5)).frame(width: 26).foregroundStyle(SplitStyle.muted)
-                .help(canMove ? L("拖到其他规则上可调整优先级") : L("原始序号"))
-                .accessibilityLabel(L("优先级 \(index + 1)"))
-            Button(action: edit) {
-                HStack(spacing: 12) {
-                    RuleBadge(rule: rule)
-                    ViewThatFits(in: .horizontal) {
-                        HStack(spacing: 11) { name; subtitle }.fixedSize()
-                        VStack(alignment: .leading, spacing: 2) { name; subtitle }
-                    }.frame(maxWidth: .infinity, alignment: .leading)
-                }.contentShape(.rect)
-            }.buttonStyle(.plain).opacity(rule.enabled ? 1 : 0.65).help(title + " · " + detail + (status.text.isEmpty ? "" : " · " + status.text))
-        }.frame(maxWidth: .infinity, alignment: .leading).frame(height: height)
+        HStack(spacing: RuleColumns.gap) {
+            HStack(spacing: 3) {
+                if let selected {
+                    Toggle(L("选择 ") + title, isOn: Binding(get: { selected }, set: { _ in edit() }))
+                        .toggleStyle(.checkbox).labelsHidden()
+                }
+                Group {
+                    if hovering && canMove { Image(systemName: "line.3.horizontal") }
+                    else { Text(String(format: "%02d", index + 1)).monospacedDigit() }
+                }.font(.system(size: 12.5)).foregroundStyle(SplitStyle.muted)
+                    .help(canMove ? L("拖到其他规则上可调整优先级") : L("原始序号"))
+                    .accessibilityLabel(L("优先级 \(index + 1)"))
+            }.frame(width: RuleColumns.order)
+            HStack(spacing: 10) {
+                RuleBadge(rule: rule, size: 29).opacity(rule.enabled ? 1 : 0.55)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title).font(.system(size: 14, weight: .semibold)).lineLimit(1).truncationMode(.middle)
+                        .foregroundStyle(status.tone == .invalid ? Color.red : rule.enabled ? SplitStyle.ink : SplitStyle.muted)
+                    if !status.text.isEmpty {
+                        Text(status.text).font(.system(size: 11.5)).foregroundStyle(statusColor)
+                            .lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                    }
+                }.frame(maxWidth: .infinity, alignment: .leading)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(detail).font(.system(size: 12.5)).lineLimit(1).minimumScaleFactor(0.85)
+                    if let hits, rule.enabled {
+                        Text(L("\(hits) 次")).font(.caption.monospacedDigit()).lineLimit(1)
+                            .help("本次有序代理中首个目标命中此行的新连接数，包含交回系统的连接。")
+                    }
+                }.foregroundStyle(SplitStyle.muted).frame(width: RuleColumns.type, alignment: .leading)
+            }.padding(.vertical, 5).contentShape(.rect)
+                .onTapGesture(count: selected == nil ? 2 : 1, perform: edit)
+                .accessibilityElement(children: .combine).accessibilityAddTraits(.isButton)
+                .accessibilityAction { edit() }
+                .help(title + " · " + detail + (status.text.isEmpty ? "" : " · " + status.text))
+        }.frame(maxWidth: .infinity)
     }
 
     private var actions: some View {
-        HStack(spacing: 8) {
-            if selected == nil {
-                if hovering || !rule.enabled {
-                    Toggle(isOn: Binding(get: { rule.enabled }, set: { toggle($0) })) { EmptyView() }
-                        .toggleStyle(SplitSwitchStyle()).accessibilityLabel(title)
-                }
-                if !status.text.isEmpty && status.text != detail {
-                    Text(status.text).font(.callout).lineLimit(2).multilineTextAlignment(.trailing)
-                        .foregroundStyle(statusColor).help(status.text)
-                }
-                if let hits, rule.enabled {
-                    Text(L("\(hits) 次")).font(.callout.monospacedDigit()).foregroundStyle(SplitStyle.muted).fixedSize()
-                        .help("本次有序代理中首个目标命中此行的新连接数，包含交回系统的连接。")
-                }
-                Menu { commands } label: {
-                    Image(systemName: "ellipsis").font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(hoveringMenu ? SplitStyle.tint : SplitStyle.muted)
-                        .frame(width: 44, height: 44)
-                        .background(hoveringMenu ? SplitStyle.tint.opacity(0.12) : .clear, in: .rect(cornerRadius: 10))
-                        .contentShape(.rect)
-                }.menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
-                    .onHover { hoveringMenu = $0 }
-                    .accessibilityLabel(L("管理 ") + title)
-            }
-        }.padding(.trailing, 6)
+        Menu { commands } label: {
+            Image(systemName: "ellipsis").font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(hoveringMenu ? SplitStyle.tint : SplitStyle.muted)
+                .frame(width: 44, height: 44)
+                .background(hoveringMenu ? SplitStyle.tint.opacity(0.12) : .clear, in: .rect(cornerRadius: 10))
+                .contentShape(.rect)
+        }.menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
+            .onHover { hoveringMenu = $0 }.accessibilityLabel(L("管理 ") + title)
+            .disabled(selected != nil).opacity(selected == nil ? 1 : 0)
     }
 
-    private var name: some View {
-        Text(title).font(.system(size: 15, weight: .semibold)).lineLimit(1).truncationMode(.middle)
-            .foregroundStyle(status.tone == .invalid ? Color.red : SplitStyle.ink)
-    }
-    private var subtitle: some View {
-        Text(detail).font(.system(size: 12.5)).lineLimit(1)
-            .foregroundStyle(SplitStyle.muted)
-    }
     private var statusColor: Color {
         switch status.tone {
         case .invalid: .red
@@ -172,12 +237,11 @@ struct OrderedRuleRow: View {
     @ViewBuilder private var commands: some View {
         Button("编辑规则…", action: edit)
         Button("用这条规则测试…", action: test).disabled(!rule.enabled)
-        Button(rule.enabled ? L("停用") : L("启用")) { toggle(!rule.enabled) }
         Divider()
-        ForEach([RulePath.vpn, .direct], id: \.self) { candidate in
+        ForEach(RulePolicy.allCases, id: \.self) { candidate in
             Button { change(candidate) } label: {
-                if candidate == path { Label(candidate.name, systemImage: "checkmark") } else { Text(candidate.name) }
-            }.disabled(candidate == path)
+                if candidate == policy { Label(candidate.name, systemImage: "checkmark") } else { Text(candidate.name) }
+            }.disabled(candidate == policy)
         }
         Divider()
         Button("移到最前") { move(-index) }.disabled(!canMove || index == 0)
@@ -186,33 +250,6 @@ struct OrderedRuleRow: View {
         Button("移到最后") { move(count - 1 - index) }.disabled(!canMove || index + 1 == count)
         Divider()
         Button("移除", role: .destructive, action: remove)
-    }
-
-    private var nodes: some View {
-        let other: RulePath = path == .vpn ? .direct : .vpn
-        let distance = layout.x(other) - layout.x(path)
-        return ZStack {
-            if hovering && selected == nil {
-                Button { change(other) } label: {
-                    Image(systemName: "plus").font(.caption.bold()).frame(width: 21, height: 21)
-                        .foregroundStyle(other.color).background(SplitStyle.paper, in: .circle)
-                        .overlay(Circle().strokeBorder(other.color))
-                }.buttonStyle(.plain).offset(x: distance / 2).accessibilityLabel(other.name)
-            }
-            let travel = distance * min(1, max(0, offset / distance))
-            ForkMark(path: path, enabled: rule.enabled, running: running)
-                .contentShape(.circle)
-                .gesture(DragGesture(minimumDistance: 4, coordinateSpace: .global)
-                    .updating($offset) { value, state, _ in state = value.translation.width }
-                    .onEnded { value in
-                        if value.translation.width / distance > 0.5 { change(other) }
-                    })
-                .simultaneousGesture(TapGesture().onEnded { edit() })
-                .accessibilityAddTraits(.isButton).accessibilityAction { edit() }
-                .accessibilityAction(named: Text(other.name)) { change(other) }
-                .help(L("横向拖动可改走法，点按可编辑"))
-                .offset(x: -distance / 2 + travel)
-        }.frame(width: layout.width, height: height).allowsHitTesting(selected == nil)
     }
 }
 
@@ -322,24 +359,9 @@ struct OrderedRuleEditor: View {
                 }
                 Text(guidance).foregroundStyle(SplitStyle.muted).font(.callout).fixedSize(horizontal: false, vertical: true)
             }
-            VStack(spacing: 0) {
-                Text("连接方式").font(.headline)
-                ForkLines(layout: .init(width: 475, diameter: 30), branch: true, running: true, highlight: draft.path)
-                    .frame(height: 20)
-                HStack(spacing: 10) {
-                    ForEach([RulePath.vpn, .direct], id: \.self) { path in
-                        let selected = draft.path == path
-                        Button { draft.path = path } label: {
-                            Label(path.name, systemImage: path.symbol)
-                                .font(.system(size: 14, weight: .semibold))
-                                .frame(maxWidth: .infinity, minHeight: 38)
-                                .foregroundStyle(selected ? path.color : SplitStyle.muted)
-                                .background(selected ? path.color.opacity(0.1) : SplitStyle.paper, in: .rect(cornerRadius: 10))
-                                .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(selected ? path.color : SplitStyle.separator))
-                                .contentShape(.rect)
-                        }.buttonStyle(.plain).accessibilityAddTraits(selected ? .isSelected : [])
-                    }
-                }
+            HStack(spacing: 16) {
+                Text("策略").font(.headline)
+                PolicySelector(selection: draft.policy) { draft.policy = $0 }
             }
             if let error { SplitNotice(text: error, warning: true) }
             HStack {

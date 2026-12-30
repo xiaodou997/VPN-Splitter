@@ -47,12 +47,9 @@ struct SplitHome: View {
     @State private var removing: ExternalSavedRule?
     @State private var transferring = false
     @State private var targeted = false
-    @State private var highlight: RulePath?
     @State private var pending: RuleReorder?
     private var displayed: [ExternalSavedRule] { pending?.rows ?? product.rules }
     private var suggestion: RuleSuggestion? { RuleSuggestion.parse(query, for: product) }
-    private var running: Bool { product.headline.tone == .on }
-
 
     private var editor: RuleListEditor { product.editor }
     private var editable: Bool { product.editable && !transferring && pending == nil }
@@ -67,37 +64,27 @@ struct SplitHome: View {
     var body: some View {
         VStack(spacing: 0) {
             titleBar
-            GeometryReader { area in
-                let layout = ForkLayout.table(contentWidth: area.size.width)
-                VStack(alignment: .leading, spacing: 0) {
-                    SplitHero(product: product, layout: layout, highlight: highlight, open: handle)
-                    VStack(alignment: .leading, spacing: 0) {
-                        if product.power.state == .asking || product.tunnel.phase == .authorizing {
-                            SplitPermissionCard(split: product.split, applications: product.power.state != .asking || product.needsProxy,
-                                                service: product.power.state == .asking).padding(.bottom, 12)
-                                .background(SplitStyle.paper)
-                        }
-                        messages.background(SplitStyle.paper)
-                        if product.needsFile { chooser } else {
-                            header(layout)
-                            ScrollViewReader { proxy in
-                                list(layout).onChange(of: scrollTo) {
-                                    guard let scrollTo else { return }
-                                    withAnimation { proxy.scrollTo(scrollTo, anchor: .center) }
-                                    self.scrollTo = nil
-                                }
-                            }
-                        }
-                        footer(layout)
-                    }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                        .background(alignment: .trailing) {
-                            if !product.needsFile && !shown.isEmpty {
-                                ForkLines(layout: layout, running: running, highlight: highlight)
-                                    .padding(.trailing, layout.inset).padding(.bottom, 32)
-                            }
-                        }
+            VStack(alignment: .leading, spacing: 0) {
+                SplitHero(product: product, open: handle)
+                if product.power.state == .asking || product.tunnel.phase == .authorizing {
+                    SplitPermissionCard(split: product.split, applications: product.power.state != .asking || product.needsProxy,
+                                        service: product.power.state == .asking).padding(.bottom, 12)
+                        .background(SplitStyle.paper)
                 }
-            }.padding(.horizontal, ForkLayout.margin)
+                messages.background(SplitStyle.paper)
+                if product.needsFile { chooser } else {
+                    header
+                    ScrollViewReader { proxy in
+                        list.onChange(of: scrollTo) {
+                            guard let scrollTo else { return }
+                            withAnimation { proxy.scrollTo(scrollTo, anchor: .center) }
+                            self.scrollTo = nil
+                        }
+                    }
+                }
+                footer
+            }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .padding(.horizontal, RuleColumns.margin)
         }
         .ignoresSafeArea(.container, edges: .top)
         .frame(minWidth: 780, minHeight: 600).background(SplitStyle.paper).tint(SplitStyle.tint)
@@ -117,7 +104,7 @@ struct SplitHome: View {
         .onChange(of: product.source) { clear() }
         .onChange(of: product.way) { clear() }
         .onChange(of: product.plan?.id) { clear() }
-        .onChange(of: product.rules) { endBatch(); pending = nil; highlight = nil }
+        .onChange(of: product.rules) { endBatch(); pending = nil }
         .alert(L("移除所选的 \(selection.count) 条规则？"), isPresented: $confirmBatch) {
             Button("取消", role: .cancel) {}
             Button("移除", role: .destructive) { apply(.remove) }
@@ -199,9 +186,9 @@ struct SplitHome: View {
             .overlay(alignment: .bottom) { SplitLine() }
     }
 
-    private func header(_ layout: ForkLayout) -> some View {
+    private var header: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: ForkLayout.gap) {
+            HStack(spacing: RuleColumns.gap) {
                 HStack(spacing: 10) {
                     Button { handle(.plan) } label: {
                         HStack(spacing: 5) {
@@ -233,7 +220,6 @@ struct SplitHome: View {
                     }
                     Spacer(minLength: 0)
                 }.frame(maxWidth: .infinity)
-                ForkLabels(layout: layout, running: running)
                 HStack(spacing: 8) {
                     if batchList != nil {
                         Button("完成", action: endBatch).buttonStyle(SplitPrimaryStyle())
@@ -249,8 +235,8 @@ struct SplitHome: View {
                         Button("添加规则", systemImage: "plus") { handle(.add(.application)) }
                             .buttonStyle(SplitPrimaryStyle()).fixedSize().disabled(!editable)
                     }
-                }.frame(width: layout.trailing, alignment: .trailing)
-            }.frame(height: 56).overlay(alignment: .bottom) { SplitLine() }
+                }
+            }.frame(height: 56)
             if batchList != nil { batchBar.background(SplitStyle.paper) }
             if let suggestion, batchList == nil {
                 HStack {
@@ -264,6 +250,7 @@ struct SplitHome: View {
                 Text(problem).font(.callout).foregroundStyle(SplitStyle.amber).fixedSize(horizontal: false, vertical: true)
                     .padding(.vertical, 6).background(SplitStyle.paper)
             }
+            if !displayed.isEmpty { RuleHeadings() }
         }
     }
 
@@ -284,7 +271,7 @@ struct SplitHome: View {
             Spacer()
             Group {
                 Button("直连") { apply(.set(.direct)) }
-                Button("走 VPN") { apply(.set(.vpn)) }
+                Button("代理") { apply(.set(.vpn)) }
                 Button("启用") { apply(.enable(true)) }
                 Button("停用") { apply(.enable(false)) }
                 Button("移除", role: .destructive) { confirmBatch = true }
@@ -301,103 +288,100 @@ struct SplitHome: View {
     }
     private func endBatch() { batchList = nil; selection.removeAll(); confirmBatch = false }
 
-    private func list(_ layout: ForkLayout) -> some View {
+    private var list: some View {
         let rules = displayed
         let hits = showCounts && pending == nil && batchList == nil ? product.countsByRule : [:]
         let visible = shown
         let ranks = Dictionary(uniqueKeysWithValues: rules.enumerated().map { ($0.element.id, $0.offset) })
-        return GeometryReader { area in
-            let height = max(52, min(60, floor(area.size.height / 6)))
-            ScrollView {
-                LazyVStack(spacing: 0) {
-                    if visible.isEmpty {
-                        if product.lists.lists == nil { ProgressView().padding(30) }
-                        else if !query.isEmpty {
+        return ScrollView {
+            LazyVStack(spacing: 0) {
+                if visible.isEmpty {
+                    if product.lists.lists == nil { ProgressView().padding(30) }
+                    else if !query.isEmpty {
+                        HStack {
+                            Text("没有找到匹配的规则").foregroundStyle(SplitStyle.muted)
+                            Button("清空搜索") { clear() }
+                        }.padding(24)
+                    } else {
+                        VStack(spacing: 10) {
+                            Text("先添加一条规则").font(.system(size: 15, weight: .semibold))
+                            Text(product.way == .except ? L("例如，让微信直连，其他应用继续走 VPN。") : L("例如，只让浏览器通过 VPN 连接。"))
+                                .foregroundStyle(SplitStyle.muted)
                             HStack {
-                                Text("没有找到匹配的规则").foregroundStyle(SplitStyle.muted)
-                                Button("清空搜索") { clear() }
-                            }.padding(24)
-                        } else {
-                            VStack(spacing: 10) {
-                                Text("先添加一条规则").font(.system(size: 15, weight: .semibold))
-                                Text(product.way == .except ? L("例如，让微信直连，其他应用继续走 VPN。") : L("例如，只让浏览器通过 VPN 连接。"))
-                                    .foregroundStyle(SplitStyle.muted)
-                                HStack {
-                                    Button("应用", systemImage: "square.grid.2x2") { sheet = .compose(nil, .application) }
-                                    Button("域名或 IP", systemImage: "globe") { sheet = .compose(nil, .site) }
-                                    Button("国家和地区", systemImage: "map") { sheet = .compose(nil, .region) }
-                                }.buttonStyle(SplitQuietStyle()).disabled(!editable)
-                            }.frame(maxWidth: .infinity).padding(.vertical, 17)
-                        }
-                    }
-                    ForEach(visible) { rule in
-                        if let i = ranks[rule.id] {
-                            OrderedRuleRow(rule: rule, index: i, way: product.way, status: pending == nil ? product.status(rule) : RuleRowStatus(),
-                                canMove: query.isEmpty && batchList == nil, count: rules.count, hits: hits[rule.id],
-                                selected: batchList == nil ? nil : selection.contains(rule.id),
-                                layout: layout, height: height, running: running, highlight: $highlight,
-                                toggle: { enable(rule, $0) }, edit: {
-                                    if batchList == nil { sheet = .compose(rule, SplitKind(rule.kind)) }
-                                    else if !selection.insert(rule.id).inserted { selection.remove(rule.id) }
-                                },
-                                remove: { removing = rule }, change: { path in attempt { try editor.set(path, for: rule) } },
-                                move: { offset in
-                                    if rules.indices.contains(i + offset) { stage(rule.id, to: rules[i + offset].id) }
-                                }, test: { sheet = .simulate(.init(rule: rule)) })
-                                .disabled(!editable)
-                                .dropDestination(for: String.self) { items, _ in
-                                    guard editable, batchList == nil, query.isEmpty, items.count == 1,
-                                          let id = UUID(uuidString: items[0]), id != rule.id,
-                                          rules.contains(where: { $0.id == id }) else { return false }
-                                    stage(id, to: rule.id)
-                                    return true
-                                }
-                        }
+                                Button("应用", systemImage: "square.grid.2x2") { sheet = .compose(nil, .application) }
+                                Button("域名或 IP", systemImage: "globe") { sheet = .compose(nil, .site) }
+                                Button("国家和地区", systemImage: "map") { sheet = .compose(nil, .region) }
+                            }.buttonStyle(SplitQuietStyle()).disabled(!editable)
+                        }.frame(maxWidth: .infinity).padding(.vertical, 17)
                     }
                 }
-            }.scrollIndicators(.never).scrollBounceBehavior(.basedOnSize)
-        }
+                ForEach(visible) { rule in
+                    if let i = ranks[rule.id] {
+                        OrderedRuleRow(rule: rule, index: i, way: product.way, status: pending == nil ? product.status(rule) : RuleRowStatus(),
+                            canMove: query.isEmpty && batchList == nil, count: rules.count, hits: hits[rule.id],
+                            selected: batchList == nil ? nil : selection.contains(rule.id),
+                            edit: {
+                                if batchList == nil { sheet = .compose(rule, SplitKind(rule.kind)) }
+                                else if !selection.insert(rule.id).inserted { selection.remove(rule.id) }
+                            },
+                            remove: { removing = rule }, change: { policy in attempt { try editor.set(policy, for: rule) } },
+                            move: { offset in
+                                if rules.indices.contains(i + offset) { stage(rule.id, to: rules[i + offset].id) }
+                            }, test: { sheet = .simulate(.init(rule: rule)) })
+                            .disabled(!editable)
+                            .dropDestination(for: String.self) { items, _ in
+                                guard editable, batchList == nil, query.isEmpty, items.count == 1,
+                                      let id = UUID(uuidString: items[0]), id != rule.id,
+                                      rules.contains(where: { $0.id == id }) else { return false }
+                                stage(id, to: rule.id)
+                                return true
+                            }
+                    }
+                }
+            }
+        }.scrollIndicators(.never).scrollBounceBehavior(.basedOnSize)
     }
 
     private func stage(_ id: UUID, to target: UUID) {
         guard editable else { return }
         attempt { pending = try RuleReorder(product, moving: id, to: target) }
-        highlight = nil
     }
 
-    private func footer(_ layout: ForkLayout) -> some View {
-        HStack(spacing: ForkLayout.gap) {
+    private var footer: some View {
+        VStack(spacing: 0) {
             if !product.needsFile {
-                VStack(alignment: .leading, spacing: 4) {
-                    Label("其他所有连接", systemImage: "arrow.turn.down.right")
-                        .font(.system(size: 13.5, weight: .semibold))
-                    let note = query.isEmpty ? product.ruleGuide : L("搜索保留原始序号。清空搜索后可移动规则。")
-                    Text(note).font(.system(size: 11.5)).foregroundStyle(SplitStyle.muted)
-                        .lineLimit(2).help(note)
-                }.frame(maxWidth: .infinity, alignment: .leading)
-                layout.columns { path in
-                    ZStack {
-                        if path == product.way.fallback {
-                            ForkMark(path: path, running: running, locked: product.source == .app || product.obstacle(.except) != nil)
-                                .accessibilityLabel(product.fallbackLabel)
+                HStack(spacing: RuleColumns.gap) {
+                    Image(systemName: "arrow.turn.down.right").frame(width: RuleColumns.order)
+                    Text("其他所有连接").frame(maxWidth: .infinity, alignment: .leading)
+                    Group {
+                        if product.source == .app || product.obstacle(.except) != nil {
+                            Label(product.fallbackLabel, systemImage: "lock")
+                                .help(product.obstacle(product.source == .app ? .only : .except) ?? "")
+                        } else {
+                            Button { sheet = .fallback } label: {
+                                HStack { Text(product.fallbackLabel); Image(systemName: "chevron.down").font(.caption) }
+                            }.buttonStyle(.plain).disabled(pending != nil).help("复制当前规则并调整未匹配走法")
                         }
-                    }
-                }
-            } else { Spacer() }
-            VStack(alignment: .trailing, spacing: 5) {
+                    }.foregroundStyle(SplitStyle.muted).frame(width: RuleColumns.policy)
+                    Color.clear.frame(width: RuleColumns.actions, height: 1)
+                }.font(.system(size: 13, weight: .semibold)).frame(height: 43)
+            }
+            HStack(spacing: 10) {
                 if !product.needsFile {
-                    if product.source == .app || product.obstacle(.except) != nil {
-                        Label(product.fallbackLabel, systemImage: "lock")
-                            .help(product.obstacle(product.source == .app ? .only : .except) ?? "")
-                    } else {
-                        Button { sheet = .fallback } label: {
-                            HStack { Text(product.fallbackLabel); Image(systemName: "chevron.down").font(.caption) }
-                        }.buttonStyle(.plain).disabled(pending != nil).help("复制当前规则并调整未匹配走法")
-                    }
+                    let note = query.isEmpty ? product.ruleGuide : L("搜索保留原始序号。清空搜索后可移动规则。")
+                    Text(note).lineLimit(2).help(note)
                 }
-                VersionButton(version: version).font(.system(size: 11.5)).foregroundStyle(SplitStyle.muted)
-            }.frame(width: layout.trailing, alignment: .trailing)
-        }.frame(height: 64).overlay(alignment: .top) { SplitLine() }
+                Spacer(minLength: 0)
+                if !product.needsFile, editable, batchList == nil, product.lists.canUndo(product.way, source: product.source) {
+                    Button("撤销规则修改", systemImage: "arrow.uturn.backward") { handle(.undoRule) }
+                        .buttonStyle(.plain).foregroundStyle(SplitStyle.tint).fixedSize()
+                }
+                VersionButton(version: version).fixedSize()
+            }.font(.system(size: 11.5)).foregroundStyle(SplitStyle.muted)
+                .padding(.horizontal, RuleColumns.margin).frame(minHeight: 38)
+                .background(SplitStyle.background).overlay(alignment: .top) { SplitLine() }
+                .padding(.horizontal, -RuleColumns.margin)
+        }.overlay(alignment: .top) { SplitLine() }
     }
 
     private var chooser: some View {
@@ -416,16 +400,16 @@ struct SplitHome: View {
     // MARK: Actions
 
     private func locate(_ id: UUID) { clear(); scrollTo = id }
-    private func clear() { pending = nil; highlight = nil; error = nil; query = ""; searchFocused = false; endBatch() }
+    private func clear() { pending = nil; error = nil; query = ""; searchFocused = false; endBatch() }
     private func attempt(_ work: () throws -> Void) {
         error = nil
         do { try work() } catch { self.error = RuleListEditor.message(error) }
     }
-    private func enable(_ rule: ExternalSavedRule, _ on: Bool) { attempt { try editor.enable(rule, on) } }
     private func handle(_ request: SplitProduct.Request) {
         guard sheet == nil, !transferring, pending == nil else { return }
         switch request {
         case .plan: if !product.needsFile { sheet = .plan }
+        case .allRules: query = ""; searchFocused = false
         case .find: endBatch(); searchFocused = true
         case .batch:
             guard editable, !product.needsFile, !product.rules.isEmpty else { return }

@@ -6,6 +6,35 @@ import ExternalCore
 import PolicyCore
 import ProviderConfiguration
 
+/// UI only. Off skips a row and retains its stored route for a later enable.
+enum RulePolicy: CaseIterable {
+    case direct, vpn, off
+
+    init(path: RulePath, enabled: Bool) {
+        self = enabled ? (path == .direct ? .direct : .vpn) : .off
+    }
+
+    var path: RulePath? {
+        switch self { case .direct: .direct; case .vpn: .vpn; case .off: nil }
+    }
+
+    var name: String {
+        switch self { case .direct: L("直连"); case .vpn: L("代理"); case .off: L("关闭") }
+    }
+
+    var hint: String {
+        switch self {
+        case .direct: L("匹配时直接连接")
+        case .vpn: L("匹配时走 VPN。使用 VPN 应用时跟随原 VPN。")
+        case .off: L("跳过这条规则，继续匹配后面的规则")
+        }
+    }
+}
+
+extension ExternalSavedRule {
+    func policy(_ way: SplitWay) -> RulePolicy { RulePolicy(path: path(way), enabled: enabled) }
+}
+
 /// Three independent conditions share one ordered table. Switching the input
 /// tab cannot carry an app selection over to a destination.
 enum RuleCategory: String, CaseIterable {
@@ -31,10 +60,19 @@ struct RuleDraft {
     var targets = ""
     var countries: [String] = []
     var path: RulePath
+    private var enabled: Bool
+    var policy: RulePolicy {
+        get { RulePolicy(path: path, enabled: enabled) }
+        set {
+            enabled = newValue != .off
+            if let route = newValue.path { path = route }
+        }
+    }
 
     init(original: ExternalSavedRule?, kind: SplitKind, way: SplitWay) {
         self.original = original
         category = RuleCategory(original.map { SplitKind($0.kind) } ?? kind)
+        enabled = original?.enabled ?? true
         path = original?.path(way) ?? way.exception
         guard let original else { return }
         switch category {
@@ -67,7 +105,7 @@ struct RuleDraft {
         let routing = scope == nil && path == way.exception ? nil : RuleRouting(path, application: scope)
         return items.map {
             ExternalSavedRule(id: original?.id ?? $0.id, kind: $0.kind, target: $0.target,
-                              applicationIdentifier: $0.applicationIdentifier, enabled: original?.enabled ?? true, routing: routing)
+                              applicationIdentifier: $0.applicationIdentifier, enabled: enabled, routing: routing)
         }
     }
 }
@@ -223,8 +261,19 @@ struct RuleListEditor {
         }
     }
 
-    func set(_ path: RulePath, for row: ExternalSavedRule) throws {
+    /// One click is one revision and one undo, including off -> a different route.
+    func set(_ policy: RulePolicy, for row: ExternalSavedRule) throws {
+        guard row.policy(way) != policy else { return }
+        guard let path = policy.path else {
+            // Turning off must remain possible even if the active plan is incompatible.
+            try lists.edit(way, source: source) { items in
+                guard let index = items.firstIndex(of: row) else { throw ExternalProfileError.staleRevision }
+                items[index].enabled = false
+            }
+            return
+        }
         var next = row
+        next.enabled = true
         next.routing = .init(path, application: row.routing?.application)
         try save(next, replacing: row)
     }

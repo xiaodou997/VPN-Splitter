@@ -32,8 +32,10 @@ enum SplitStyle {
     static let mint = adaptive(0x0B8261, 0x69DFB6)
     static let idle = adaptive(0xC3CBD5, 0x566174)
     static let network = adaptive(0x7268B0, 0xB5A8FC)
-    static let vpnLine = adaptive(0x4392E9, 0x67B3FF)
-    static let directLine = adaptive(0xED8A47, 0xF59A5B)
+    static let policyTrack = adaptive(0xF0F3F7, 0x30343B)
+    static let directFill = adaptive(0xFFEBD5, 0x53391E)
+    static let vpnFill = adaptive(0xDEEDFF, 0x203D62)
+    static let offFill = adaptive(0xDFE4EB, 0x515964)
 }
 
 struct SplitPanel<Content: View>: View {

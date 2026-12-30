@@ -15,7 +15,7 @@ import ProviderConfiguration
 final class SplitProduct: ObservableObject {
     /// Something another screen asks the main window to open.
     enum Request: Equatable {
-        case plan, find, batch, undoRule, importRules, exportRules
+        case plan, find, allRules, batch, undoRule, importRules, exportRules
         case add(SplitKind), question, simulate, overview, help, removal, connect(URL?), account(ProfileDraft), connections
     }
     struct Use: Equatable { var source: SplitSource, way: SplitWay }

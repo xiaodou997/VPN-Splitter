@@ -122,7 +122,7 @@ enum RuleSuggestion {
     @MainActor static func parse(_ raw: String, for product: SplitProduct) -> Self? {
         let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, text.utf8.count <= 1024, !text.contains(where: \.isNewline) else { return nil }
-        let actions: [(String, RulePath)] = [("直连", .direct), ("走 VPN", .vpn), ("走VPN", .vpn),
+        let actions: [(String, RulePath)] = [("直连", .direct), ("代理", .vpn), ("走 VPN", .vpn), ("走VPN", .vpn),
                                               (" direct", .direct), (" via vpn", .vpn)]
         if let (suffix, path) = actions.first(where: { text.lowercased().hasSuffix($0.0.lowercased()) }) {
             var item = String(text.dropLast(suffix.count)).trimmingCharacters(in: .whitespaces)
@@ -146,7 +146,7 @@ enum RuleSuggestion {
                 draft = .init(original: saved.count == 1 ? saved.first : nil, kind: .application, way: product.way)
                 search = item
             }
-            draft.path = path
+            draft.policy = RulePolicy(path: path, enabled: true)
             return .edit(draft, search: search)
         }
         var input = SimulationInput(), target = text
