@@ -7,7 +7,7 @@
 
 VPN-Splitter 是本机分流客户端和第三方 VPN 兼容层，不提供 VPN 服务器或订阅。DIRECT 表示当前确认的物理网络路径；VPN 表示本会话选定的隧道。Include 为默认 DIRECT；Bypass 为默认 VPN。DIRECT 不承诺绕过系统代理、企业策略或网络运营方。
 
-统一模型不表示所有后端都有相同能力。以下矩阵是开发目标，不是当前实现状态；现在所有联网能力均尚未验收。
+统一模型不表示所有后端都有相同能力。下表保留 v0.1 设计目标。当前实现和已有联网样本见[验收状态](acceptance-status.md)，后续调整见[路线图](roadmap.md)。
 
 ## 2. 能力矩阵
 
@@ -117,7 +117,8 @@ VPN-Splitter 是本机分流客户端和第三方 VPN 兼容层，不提供 VPN 
 
 ## 8. 安全、可靠性与发行
 
-SEC-01：密钥、密码、PSK 等由 Keychain 保存，扩展跨进程访问须最小权限。  
+SEC-01 要求 WireGuard 密钥和 PSK 由 Keychain 保存。OpenVPN 按 [ADR-OV-INT-01](adr/ADR-OV-INT-01-openvpn-in-the-product.md) 使用应用私有文件保存账号、密码和私钥。两者的跨进程交付均须最小权限。
+
 SEC-02：Helper 只允许结构化路由操作；校验调用方身份、用户授权及参数；禁止通用 shell。  
 SEC-03：持久化操作日志不保存凭据；支持崩溃恢复、权限拒绝、版本不匹配和卸载。  
 REL-01：会话状态以实际扩展/Helper 状态为准；持久化 connected 布尔值不能视作已连接。  

@@ -31,3 +31,10 @@ apps/macos/Config/Signing.local.xcconfig
 xcuserdata/
 *.xcarchive
 *.dSYM/
+
+# macOS distributables and test reports generated outside .local/
+*.app/
+*.systemextension/
+*.dmg
+*.pkg
+*.xcresult/

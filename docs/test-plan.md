@@ -1,6 +1,7 @@
 # v0.1 测试与验收计划
 
-状态：Design Draft 1.0；2026-09-23。所有测试当前均为 NOT RUN。  
+此计划保留 2026-09-23 的测试编号和验收条件。执行结果按版本汇总在[验收状态](acceptance-status.md)。
+
 证据格式见 [evidence/README](evidence/README.md) 和 [模板](evidence/template.md)。
 
 ## 1. 测试原则

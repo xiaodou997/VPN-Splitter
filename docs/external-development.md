@@ -6,13 +6,13 @@
 
 当前首页已经改为[有序规则与两态开关](evidence/rule-order-01-unified-rules.md)。使用 VPN 应用时末行固定跟随原 VPN。有序代理没有真机出口证据。下文原「默认 VPN」表示日常分流方案。
 
-用 VPN 应用时默认处理「默认 VPN」的 IPv4 例外。在「设置 → 高级」可显式开启 IPv6 试用，支持[地区、网站和 IP](adr/ADR-EX-IP6-03-session-routes.md)及[按应用选择](adr/ADR-EX-IP6-04-application-sources.md)，仅本次运行有效，未真机验证。[查网站](evidence/ex-ip6-02-dual-stack-diagnosis.md)已能分开观察 IPv4 和 IPv6。「默认直连」仍带锁，见[模式名称](adr/ADR-EX-UI-07-default-path.md)。[IPv6 与默认直连研究](external-ipv6-and-default-direct.md)列出了可复现的离线实验、当前限制和真机验证条件。
+用 VPN 应用时默认处理「默认 VPN」的 IPv4 例外。在「设置 → 高级」可显式开启 IPv6 试用，支持[地区、网站和 IP](adr/ADR-EX-IP6-03-session-routes.md)及[按应用选择](adr/ADR-EX-IP6-04-application-sources.md)，仅本次运行有效，未真机验证。[查网站](evidence/ex-ip6-02-dual-stack-diagnosis.md)已能分开观察 IPv4 和 IPv6。「VPN 应用」未匹配时固定跟随原 VPN。带直连网站的混合方案默认启用[网页域名识别](adr/ADR-EX-FLOW-21-web-dual.md)，可与 IPv6 试用一起用。[IPv6 与默认直连研究](external-ipv6-and-default-direct.md)列出了可复现的离线实验、当前限制和真机验证条件。
 
-按应用直连的正式入口是 [VPN Splitter](evidence/ex-flow-11-single-product.md)，应用包内含后台服务和扩展。开发使用 `external-flow-build --applications --sign` 及现有签名参数，生成 VPN Splitter.app。使用 `python3 -B tools/external/product-dmg.py --app "$APP" --identity "$IDENTITY"` 构建签名 DMG。脚本不自动提交公证、安装、注册或授权。
+按应用直连的正式入口是 [VPN Splitter](evidence/ex-flow-11-single-product.md)，应用包内含后台服务和扩展。开发使用 `/bin/bash dev.sh external-flow-build --applications --sign`，并提供 `--identity`、`--team-id`、`--app-profile` 和 `--extension-profile`。运行 `/bin/bash dev.sh external-flow-build --help` 查看参数，签名资料仅留本机。使用 `python3 -B tools/external/product-dmg.py --app "$APP" --identity "$IDENTITY"` 构建签名 DMG。脚本不自动提交公证、安装、注册或授权。
 
 要在同一个应用里连接 WireGuard，构建时再加 `--wireguard`。需要 Go，首次另加 `--fetch` 下载固定版本的引擎并核对哈希。签名描述文件须允许 packet-tunnel，缺少权限或引擎时构建失败，不产出安装包。见 [WG-INT-12](evidence/wg-int-12-wireguard-product.md)。
 
-再加 `--openvpn` 编入 OpenVPN。首次先运行 `/bin/bash dev.sh openvpn-engine-build --fetch`，下载固定版本并核对哈希，之后使用本机缓存。见 [OV-INT-01](evidence/ov-int-01-openvpn-product.md)。
+再加 `--openvpn` 编入 OpenVPN。首次可以直接用 `/bin/bash dev.sh external-flow-build --applications --wireguard --openvpn --fetch` 下载并核对两种引擎的依赖。另需运行本机协议测试时，用 `/bin/bash dev.sh openvpn-engine-build --fetch` 准备测试端。见 [OV-INT-01](evidence/ov-int-01-openvpn-product.md)。
 
 `external-run` 打开和正式版相同的窗口，用来看界面和改清单。它没有系统权限，不能开启，数据存在自己的目录里（名称带 `Preview`），不会读取或搬走正式版的清单。
 
@@ -30,7 +30,7 @@ git pull --ff-only
 
 `external-test` 是合成/离线回归，不运行本机网络采集。`external-run` 编译并打开开发预览，只用本机 ad-hoc 标识，不需要 Apple Development 证书、VPN 扩展授权或 Go。仍需现有 macOS 26+、Apple Silicon、Xcode/Swift 与 Python 开发环境；不会安装工具或下载依赖。只编译不打开时使用 `dev.sh external-build`。
 
-构建目录为 `.local/external/build.*`，失败查看该次 build.log 的首个错误；不要清空缓存、锁或原配置。代码不改 WireGuard，已有 WG 构建证据不会因此失效。不需要执行 `provider-build --sign`。
+预览构建目录为 `.local/external/build.*`，带扩展的应用构建目录为 `.local/external/flow.*`。失败时查看该次 `build.log` 的首个错误。不要通过删除锁、清空缓存或重置配置来处理构建失败。
 
 ## 看界面
 
@@ -39,6 +39,8 @@ git pull --ff-only
 ```bash
 VPNSPLITTER_SCREENS=/tmp/screens swift test --package-path Packages/ExternalCore --filter ScreenTests
 ```
+
+README 的两张主窗口图取自 `ScreenTests` 的合成用例。设置 `VPNSPLITTER_SCREENS_ONLY=29-` 后运行上面的测试，检查 `29-home-light.png` 和 `29-home-dark.png`，确认只含合成数据，再更新 `docs/images/rules-light.png` 和 `docs/images/rules-dark.png`。
 
 旧的侧边栏界面、Route Helper、诊断与监测页面已经移除，见 [ADR-EX-UI-05](adr/ADR-EX-UI-05-three-questions-one-page.md)。需要核对路由时，在首页使用“查网站走哪条路”。
 

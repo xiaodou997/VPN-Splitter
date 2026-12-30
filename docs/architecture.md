@@ -2,6 +2,8 @@
 
 状态：Design Draft 1.0；2026-09-23。产品基线见 [ADR-001](adr/ADR-001-v0.1-baseline.md)。
 
+下文是初版分层设计。现有应用使用[后台路由服务](adr/ADR-EX-RULE-03-sites-in-the-service-session.md)和[有序代理](adr/ADR-RULE-ORDER-01-unified-rules.md)，并将 [WireGuard](adr/ADR-WG-INT-12-wireguard-in-the-product.md) 和 [OpenVPN](adr/ADR-OV-INT-01-openvpn-in-the-product.md) 接入同一个网络扩展。实现与实测范围见[验收状态](acceptance-status.md)。
+
 ## 1. 架构分层
 
 ```text

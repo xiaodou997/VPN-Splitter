@@ -1,10 +1,17 @@
 # 技术验证证据
 
-当前没有已执行的 VPN、签名或网络兼容性证据。此目录只提供填写规范与模板，不代表 S0–S5 已通过。
+先看[当前能力与验收状态](../acceptance-status.md)。每份记录只覆盖所列版本、环境和操作。
+
+- [1.3.0 的编译、公证和本机升级](ex-flow-22-app-language.md#130-签名版与本机升级)
+- [签名版 VPN 应用分流样本](real-test-2026-12-26.md)与[手动清理残留](ex-int-20-clean-up-what-was-left.md)
+- [WireGuard 引擎](wg-int-12-wireguard-product.md)与 [OpenVPN 回环协议](ov-int-01-openvpn-product.md)
+- [单表规则](rule-order-02-one-table.md)、[网页域名与 IPv6](ex-flow-21-web-dual.md)
+
+## 新增记录
 
 每次验证复制 [template.md](template.md)，建议命名为 `S0-YYYYMMDD-short-name.md`。每份记录引用开发任务和 [测试 ID](../test-plan.md)，包含环境、步骤、预期与真实观察、恢复结果、结论和遗留问题。
 
-状态只能是 PASS、FAIL、BLOCKED、NOT RUN、NOT APPLICABLE。NOT APPLICABLE 必须写理由；不能用于豁免发布必需能力。演示视频、路由表、源码可编译各自只能支持对应层面的结论，不能互相替代。
+直接执行的结果使用 PASS、FAIL、BLOCKED、NOT RUN、NOT APPLICABLE。用户反馈另标 USER_REPORTED，写清反馈覆盖的操作。NOT APPLICABLE 必须写理由；不能用于豁免发布必需能力。演示视频、路由表、源码可编译各自只能支持对应层面的结论，不能互相替代。
 
 公开仓库只保存脱敏结果和合成配置。禁止上传有效 .conf/.ovpn、私钥、密码、令牌、认证回调、完整企业域列表、未脱敏日志或全量抓包。原始材料留在有授权的本地位置，以本地引用标识关联，不把私有路径或机密链接写入公共记录。
 

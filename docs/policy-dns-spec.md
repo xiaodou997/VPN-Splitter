@@ -1,7 +1,7 @@
 # 规则、DNS 与失败语义规范
 
 版本：Design Draft 1.0；2026-09-23。适用需求：RULE、DNS、FAIL。  
-本文定义开发合同，不表示已有对应解析器或路由执行器。
+本文保留原始规则和失败语义。现行规则按[单表顺序](adr/ADR-RULE-ORDER-02-one-table.md)首次命中。后续设计见[通配符](adr/ADR-RULE-WILD-01-wildcard-sites.md)、[网页域名识别](adr/ADR-EX-FLOW-21-web-dual.md)和[双栈配置文件连接](adr/ADR-MG-IP6-01-ipv6-in-a-connection.md)。实际验证范围见[验收状态](acceptance-status.md)。
 
 ## 1. 三个不同层次
 

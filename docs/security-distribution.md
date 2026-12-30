@@ -2,6 +2,8 @@
 
 状态：Design Draft 1.0；2026-09-23。适用 SEC、DIST、EX、FAIL 要求。
 
+本页保留原始设计与发行要求。当前使用者请查看[安全反馈与数据保护](../SECURITY.md)、[第三方声明](../THIRD_PARTY_NOTICES.md)和[各版本验证结果](acceptance-status.md)。下文的接口示例与发布要求不代表都已验收。
+
 ## 1. 安全定位
 
 v0.1 是分流连接工具，不是系统级防泄漏产品。它不应绕过企业强制策略，不破解第三方客户端，不承诺在 root 已被攻陷、系统已被恶意修改或其他管理员同时改网络时仍提供完整保证。
@@ -13,7 +15,7 @@ v0.1 是分流连接工具，不是系统级防泄漏产品。它不应绕过企
 | 边界/资产 | 主要风险 | 强制措施 |
 | --- | --- | --- |
 | .conf/.ovpn 导入 | 脚本、路径遍历、资源耗尽 | 白名单、大小/项数限制、安全文件选择、不执行 |
-| Keychain 秘密 | 日志/导出/跨进程泄露 | 按配置引用、最小访问组、不在普通 JSON 存原值 |
+| WireGuard 钥匙串与 OpenVPN 私有文件 | 日志、导出、备份或跨进程泄露 | 按配置引用、最小访问权限、清单不存凭据 |
 | App -> 扩展/Helper | 伪装调用方、越权改系统 | 系统身份信息、代码要求、版本、授权和参数复核 |
 | DNS -> 路由 | 重绑定、无限路由、基础设施劫持 | epoch、有效期、数量限制、目标地址校验和冲突阻断 |
 | 路由事务 | 崩溃、网关变化、误删第三方对象 | 持久化日志、指纹复核、有限租约、歧义不删 |
@@ -29,9 +31,9 @@ v0.1 是分流连接工具，不是系统级防泄漏产品。它不应绕过企
 
 外部引用由用户逐项授权选择，规范化路径后验证范围；防止 ../、符号链接绕过和“导入时安全、使用时替换”的竞争。必要文件复制到受控存储并校验，不能允许 Helper 读取任意路径。
 
-私钥、密码、PSK、可复用令牌放在 Keychain。普通元数据只保存本地引用。用户名、Endpoint、企业域和证书身份也视为敏感元数据，默认不公开。S1 必须验证当前签名/沙箱/执行用户下 App 与 System Extension 的最小 Keychain 共享方式；用户钥匙串可读不表示系统扩展天然可读。
+[WireGuard](adr/ADR-WG-INT-12-wireguard-in-the-product.md) 把含密钥的配置存入应用专用的本机钥匙串。[OpenVPN](adr/ADR-OV-INT-01-openvpn-in-the-product.md) 把配置、证书、私钥、账号和密码保存到应用私有目录，目录权限 0700，文件权限 0600。同一用户下的其他程序和备份可能读取这些文件。普通清单只保存引用，扩展通过已认证的通道接收所需材料。用户名、Endpoint、企业域和证书身份也视为敏感元数据，默认不公开。
 
-默认不做开机无人登录自动连接；钥匙串锁定或未授权时进入可解释的等待/失败状态，不降级为明文文件。不要求在聊天或仓库中提供有效秘密；连通性测试在用户 Mac 使用本机有效配置。
+[登录恢复](adr/ADR-EX-UI-04-open-at-login.md)默认关闭。WireGuard 钥匙串锁定或未授权时进入可解释的等待或失败状态，不降级为明文文件。不要求在聊天或仓库中提供有效秘密；连通性测试在用户 Mac 使用本机有效配置。
 
 秘密通过最短必要生命周期进入协议核心。避免字符串拼接日志和进程参数传递；Swift/Go/C++ 跨语言内存无法仅靠一个清零函数证明所有副本都消失，不作绝对内存清除承诺。
 
@@ -93,7 +95,7 @@ Apple 的发行说明在 2026-06-22 更新，提到 Xcode 27.0 beta 1 对此前 
 
 发行环境：从审核后的 commit/tag 构建，依赖固定 revision，生成版本/工具链/许可证清单，签名、公证与打包。签名私钥、账号令牌和 provisioning 管理材料不提交仓库；日志不输出凭据。
 
-项目目录和脚本尚未实现。S1 创建实际可执行脚本后才在 README 写构建命令；本方案不虚构已可运行的 build/test 命令。
+构建与回归由 [dev.sh](../dev.sh) 提供，环境要求和命令见[开发指南](development.md)。
 
 ## 8. 发行流水线合同
 
@@ -107,15 +109,11 @@ Release 必须完成：依赖/许可审查 -> 测试 -> archive -> 验证并签�
 
 ## 9. 许可证与供应链
 
-自有代码使用仓库 MIT LICENSE。这不重新许可第三方代码。
+自有代码和文档采用 [MIT](../LICENSE)。随包组件保留各自许可，版本、上游源码、补丁、测试夹具和数据归属见[第三方声明](../THIRD_PARTY_NOTICES.md)。
 
-WireGuardKit 为优先候选；逐文件及依赖核查，不能因为 WireGuard Apple 某个源码头部写 MIT 就推断所有 WireGuard 相关项目都是 MIT。
+OpenVPN 3 Core 选用 MPL-2.0，见 [ADR-OV-INT-01](adr/ADR-OV-INT-01-openvpn-in-the-product.md)。包内声明及对应源码的获取方式由[构建脚本](../tools/external/licenses.py)生成，见 [ADR-DIST-LIC-01](adr/ADR-DIST-LIC-01-licenses-in-the-app.md)。发布前核对对应源码归档和版本锁，保留可供获取的源码副本。
 
-已选 MPL-2.0 并固定版本，见 [ADR-OV-INT-01](adr/ADR-OV-INT-01-openvpn-in-the-product.md) 和 [`build-lock.json`](../third-party/openvpn/build-lock.json)。应用内的许可通知和 MPL 源码取得方式见 [ADR-DIST-LIC-01](adr/ADR-DIST-LIC-01-licenses-in-the-app.md)；升级第三方组件时要重新核对那里的清单。以下是原来的审查要求。
-
-DB-IP 的 IP to Country Lite 是数据，不是代码：2026 年 12 月版，CC BY 4.0，转换后的表随扩展打包，版本、校验值和下载地址登记在 [`third-party/dbip/build-lock.json`](../third-party/dbip/build-lock.json)，用法和署名位置见 [ADR-RULE-GEO-01](adr/ADR-RULE-GEO-01-regions.md)。构建和制作安装包时核对扩展里的表和登记的一致；应用不联网更新它，也不向任何人发送要查的地址。
-
-OpenVPN 3 当前 LICENSE.md 提供 AGPL-3.0 或 MPL-2.0 选择。计划优先审查 MPL-2.0 路径，记录覆盖文件、修改、源码提供方式和通知，并核查静态链接/桥接及其所有传递依赖。不能简单标成“项目 MIT，所以整个包 MIT”。[上游许可证](https://github.com/OpenVPN/openvpn3/blob/master/LICENSE.md)；[Mozilla 官方 FAQ](https://www.mozilla.org/en-US/MPL/2.0/FAQ/)。
+[IP Geolocation by DB-IP](https://db-ip.com) 的 IP to Country Lite 按 CC BY 4.0 提供。转换后的表随扩展打包，校验值见[数据锁](../third-party/dbip/build-lock.json)，署名和使用方式见 [ADR-RULE-GEO-01](adr/ADR-RULE-GEO-01-regions.md)。构建和制作安装包时核对表与数据锁一致。应用在本机查询，不联网更新地区数据。
 
 GPL/AGPL 或其他许可项目可研究设计；复制代码、测试、资源或把依赖并入发行物之前须记录准确许可及兼容结论。参考项目并不自动成为依赖。此处为发行审核流程，不替代正式许可文本或有需要时的法律审查。
 
