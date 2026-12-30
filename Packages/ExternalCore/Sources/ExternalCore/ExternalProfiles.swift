@@ -8,17 +8,17 @@ public enum ExternalProfileError: String, Error, Sendable {
     case staleRevision, busy, unsafeStorage, readFailed, writeFailed, saveUncertain
     public var message: String {
         switch self {
-        case .invalidName: NSLocalizedString("名称须为 1–64 个字符。", comment: "")
-        case .invalidRules: NSLocalizedString("这一项不能加到清单里。", comment: "")
-        case .limitExceeded: String(format: NSLocalizedString("每份清单最多 %@ 项。", comment: ""), String(describing: SplitList.maximumRules))
-        case .invalidDocument: NSLocalizedString("清单文件已损坏，没有改动它。", comment: "")
-        case .unsupportedVersion: NSLocalizedString("清单由更新的版本保存，这个版本打不开。没有改动它。", comment: "")
-        case .staleRevision: NSLocalizedString("清单刚被另一个 VPN Splitter 改过。请重新载入。", comment: "")
-        case .busy: NSLocalizedString("另一个 VPN Splitter 正在使用清单。请先退出它。", comment: "")
-        case .unsafeStorage: NSLocalizedString("清单所在的文件夹或文件权限不对，没有读取或改动它。", comment: "")
-        case .readFailed: NSLocalizedString("清单没有读完整。请重试。", comment: "")
-        case .writeFailed: NSLocalizedString("没有保存成功，清单保持原样。请确认磁盘空间足够，再试一次。", comment: "")
-        case .saveUncertain: NSLocalizedString("不能确认清单已经保存。请重新载入。", comment: "")
+        case .invalidName: SplitLanguage.current.text("名称须为 1–64 个字符。")
+        case .invalidRules: SplitLanguage.current.text("这一项不能加到清单里。")
+        case .limitExceeded: String(format: SplitLanguage.current.text("每份清单最多 %@ 项。"), String(describing: SplitList.maximumRules))
+        case .invalidDocument: SplitLanguage.current.text("清单文件已损坏，没有改动它。")
+        case .unsupportedVersion: SplitLanguage.current.text("清单由更新的版本保存，这个版本打不开。没有改动它。")
+        case .staleRevision: SplitLanguage.current.text("清单刚被另一个 VPN Splitter 改过。请重新载入。")
+        case .busy: SplitLanguage.current.text("另一个 VPN Splitter 正在使用清单。请先退出它。")
+        case .unsafeStorage: SplitLanguage.current.text("清单所在的文件夹或文件权限不对，没有读取或改动它。")
+        case .readFailed: SplitLanguage.current.text("清单没有读完整。请重试。")
+        case .writeFailed: SplitLanguage.current.text("没有保存成功，清单保持原样。请确认磁盘空间足够，再试一次。")
+        case .saveUncertain: SplitLanguage.current.text("不能确认清单已经保存。请重新载入。")
         }
     }
 }
@@ -40,7 +40,7 @@ public enum ExternalSavedRuleKind: String, Codable, CaseIterable, Sendable {
 
 /// How this Mac calls a country or region.
 public enum RegionName {
-    private static let locale = Locale(identifier: Bundle.main.localizations.contains("zh-Hans") && Bundle.main.preferredLocalizations.first == "en" ? "en" : "zh-Hans")
+    private static var locale: Locale { SplitLanguage.current.locale }
     public static func of(_ code: String) -> String { locale.localizedString(forRegionCode: code) ?? code }
     /// The order of a dictionary.
     public static func precedes(_ a: String, _ b: String) -> Bool { a.compare(b, locale: locale) == .orderedAscending }

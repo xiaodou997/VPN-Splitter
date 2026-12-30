@@ -476,10 +476,17 @@ struct SplitHome: View {
                     guard apps.count == files.count else { throw ExternalProfileError.invalidRules }
                     let rows = apps.map { RuleApplication(name: $0.displayName, identifier: $0.id).rule(UUID()) }
                     let checked = try await ApplicationAudit.scan(SplitList(id: snapshot.id, rules: rows))
-                    try checked.requireValid()
                     guard apps.allSatisfy({ app in
                         checked.families[app.id]?.builds.contains { $0.location.resolvingSymlinksInPath() == app.location.resolvingSymlinksInPath() } == true
                     }) else { throw ExternalProfileError.invalidRules }
+                    if checked.families.values.contains(where: { $0.first.identity != .developer }) {
+                        guard sheet == nil, product.appCheckKey.list == snapshot, product.editable, pending == nil else { throw ExternalProfileError.staleRevision }
+                        var draft = RuleDraft(original: nil, kind: .application, way: product.way)
+                        draft.apps = rows.compactMap(\.sourceApp)
+                        sheet = .suggested(draft, "")
+                        return
+                    }
+                    try checked.requireValid()
                     try await product.saveApplications(rows, replacing: nil, expected: checked.families, snapshot: snapshot)
                 } catch { self.error = RuleListEditor.message(error) }
             }

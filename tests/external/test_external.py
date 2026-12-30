@@ -106,8 +106,8 @@ class ExternalContracts(unittest.TestCase):
         # for a different managed connection before requesting the switch.
         self.assertEqual(app.count('product.turn('), 1)
         self.assertEqual(app.count('product.startFromControl()'), 1)
-        self.assertIn('Button("开启") { product.startFromControl() }', app)
-        self.assertIn('Button("关闭") { product.turn(.off) }', app)
+        self.assertIn('Button(L("开启")) { product.startFromControl() }', app)
+        self.assertIn('Button(L("关闭")) { product.turn(.off) }', app)
         self.assertNotIn('product.startFromControl()', home)
         self.assertNotIn('product.turnOff()', home)
         self.assertIn('if value { product.startFromControl() } else { product.turn(.off) }', (ui / 'SplitHero.swift').read_text())

@@ -14,7 +14,8 @@ struct ApplicationReview: Sendable {
         let team: String?
         let candidates: [ApplicationComponent]
         let excluded: Int
-        var versions: [String] = []
+        var builds: [ApplicationFamily.Build] = []
+        var versions: [String] { ApplicationFamily.Build.labels(builds) }
         var chosen: Set<ApplicationComponent>
         var delivery: ApplicationFlowPlan.Delivery = .direct
 
@@ -92,7 +93,7 @@ struct ApplicationReview: Sendable {
             }
             let components = family.components
             return Group(id: rule.id, title: rule.target, owner: id, team: family.first.team, candidates: components,
-                         excluded: family.builds.reduce(0) { $0 + $1.excluded }, versions: family.versions,
+                         excluded: family.builds.reduce(0) { $0 + $1.excluded }, builds: family.metadata,
                          chosen: Set(components.filter(\.suggested)))
         }
     }
@@ -213,7 +214,7 @@ struct ApplicationReview: Sendable {
         }
         for (reviewed, fresh) in zip(groups, current.groups) {
             guard reviewed.id == fresh.id, reviewed.owner == fresh.owner, reviewed.team == fresh.team,
-                  reviewed.versions == fresh.versions, reviewed.candidates == fresh.candidates, reviewed.excluded == fresh.excluded else {
+                  reviewed.builds == fresh.builds, reviewed.candidates == fresh.candidates, reviewed.excluded == fresh.excluded else {
                 throw ApplicationSplitFailure.changed
             }
         }

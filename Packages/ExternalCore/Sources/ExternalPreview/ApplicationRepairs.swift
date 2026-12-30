@@ -39,7 +39,8 @@ extension SplitProduct {
 
     /// A successful preview never substitutes for a fresh signature check at save.
     func saveApplications(_ rows: [ExternalSavedRule], replacing old: ExternalSavedRule?,
-                          expected: [String: ApplicationFamily], snapshot: SplitList) async throws {
+                          expected: [String: ApplicationFamily], snapshot: SplitList,
+                          confirmedLocal: Bool = false) async throws {
         let key = appCheckKey
         guard key.list == snapshot, !rows.isEmpty, rows.allSatisfy({ $0.kind == .application }) else {
             throw ExternalProfileError.staleRevision
@@ -54,15 +55,20 @@ extension SplitProduct {
         })
         let audit = try await inspectApplications(probe)
         try Task.checkCancellation()
-        let problems = audit.issues.filter { $0.reason != .confirm }
+        let problems = audit.issues.filter {
+            $0.reason != .confirm && !(confirmedLocal && ($0.reason == .localBuild || $0.reason == .unsigned))
+        }
         guard problems.isEmpty else { throw ApplicationIssues(items: problems) }
-        for row in rows {
-            guard let id = row.applicationIdentifier, let fresh = audit.families[id],
-                  let checked = expected[id], fresh == checked else { throw ExternalProfileError.staleRevision }
+        var proposed = rows
+        for index in proposed.indices {
+            guard let id = proposed[index].applicationIdentifier, let fresh = audit.families[id],
+                  let checked = expected[id], fresh == checked,
+                  fresh.first.identity == .developer || confirmedLocal else { throw ExternalProfileError.staleRevision }
+            if fresh.first.identity == .unsigned { proposed[index].enabled = false }
         }
         guard appCheckKey == key, editable else { throw ExternalProfileError.staleRevision }
-        if let old { try editor.save(rows[0], replacing: old) }
-        else { try editor.add(rows, selectedApplications: true) }
+        if let old { try editor.save(proposed[0], replacing: old) }
+        else { try editor.add(proposed, selectedApplications: true) }
         let consent = ApplicationConsent(list: snapshot.id, defaults: applicationDefaults)
         for item in rows {
             guard let id = item.applicationIdentifier, let family = audit.families[id],

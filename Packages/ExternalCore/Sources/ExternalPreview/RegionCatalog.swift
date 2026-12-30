@@ -15,17 +15,22 @@ struct RegionCatalog: Sendable {
         func matches(_ text: String) -> Bool { name.localizedCaseInsensitiveContains(text) || code.caseInsensitiveCompare(text) == .orderedSame }
     }
     private let table: RegionTable
-    /// Most lists need one of these, so they come first.
-    let common: [Region]
-    /// The others, as in a dictionary.
-    let others: [Region]
+    private let lists: [SplitLanguage: (common: [Region], others: [Region])]
+    var common: [Region] { lists[SplitLanguage.current]?.common ?? [] }
+    var others: [Region] { lists[SplitLanguage.current]?.others ?? [] }
 
     init(_ table: RegionTable) {
         self.table = table
         let first = ["CN", "HK", "MO", "TW", "JP", "KR", "SG", "US", "GB", "DE", "FR", "CA", "AU", "RU"].filter(table.codes.contains)
-        common = first.map { .init(code: $0, name: RegionName.of($0)) }
-        others = table.codes.filter { !first.contains($0) && $0 != RegionTable.unknown }.map { .init(code: $0, name: RegionName.of($0)) }
-            .sorted { RegionName.precedes($0.name, $1.name) }
+        let rest = table.codes.filter { !first.contains($0) && $0 != RegionTable.unknown }
+        lists = Dictionary(uniqueKeysWithValues: SplitLanguage.allCases.map { language in
+            let locale = language.locale
+            func region(_ code: String) -> Region {
+                .init(code: code, name: locale.localizedString(forRegionCode: code) ?? code)
+            }
+            let sorted = rest.map(region).sorted { $0.name.compare($1.name, locale: locale) == .orderedAscending }
+            return (language, (first.map(region), sorted))
+        })
     }
     /// Out of the extension inside this app. A development build has it in its own resources.
     static let bundled: Self? = {

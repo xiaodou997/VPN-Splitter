@@ -398,7 +398,6 @@
 "关于" = "About";
 "清单和连接信息只保存在这台 Mac，不会自动上传。" = "Lists and connection details stay on this Mac.";
 "语言" = "Language";
-"跟随 macOS。可在「系统设置 → 通用 → 语言与地区 → 应用程序」中更改，重新打开后生效。" = "Follows macOS. Change it in System Settings → General → Language & Region → Applications, then reopen the app.";
 "开源许可" = "Open Source Licenses";
 "应用里使用的开源代码和它们的许可。" = "Open source components and their licenses.";
 "查看…" = "View…";
@@ -808,7 +807,6 @@
 "知道了" = "Got It";
 "example.com 只代表它自己，*.example.com 才包括 www 等子域名。浏览器用自己的加密 DNS 时，可能不按清单走。" = "example.com covers only that host. Use *.example.com to include subdomains. Browsers using encrypted DNS may bypass site rules. ";
 "如何反馈版本和切换语言？" = "How do I share my version or change languages?";
-"点主窗口右下角的版本号，或选择「帮助 → 复制版本信息」。复制内容仅含产品名、版本和构建号。语言跟随 Mac，可在「系统设置 → 通用 → 语言与地区 → 应用程序」中为 VPN Splitter 选择简体中文或英文，重新打开后生效。" = "Click the version at bottom right or choose Help → Copy Version Info. Only the app name, version and build are copied. To change the language, go to System Settings → General → Language & Region → Applications. Choose English or Simplified Chinese for VPN Splitter, then reopen it.";
 "怎么开始？" = "How do I start?";
 "先在原 VPN 应用里连接。这里的开关只控制分流，关闭后原 VPN 保持连接。" = "Connect in your VPN app first. The switch here controls splitting. Your original VPN stays connected when splitting is off. ";
 "选择配置文件，开启时连接 VPN，关闭时断开。" = "Choose a profile. On connects the VPN and Off disconnects it. ";
@@ -1125,3 +1123,19 @@
 "自动识别只核对新的网页连接。加密名称、连接复用或缺少 DNS 记录时，仍可能跟随原 VPN。" = "Only new web connections can be checked. Encrypted names, connection reuse or missing DNS records may leave traffic on the original VPN.";
 "自动识别 IPv4 和 IPv6 网页域名。可在「连接与规则」查看计数。" = "Automatic IPv4 and IPv6 website recognition. See Connections and Rules for counts.";
 "网页直连规则确认次数　IPv4 %lld · IPv6 %lld" = "Direct website matches   IPv4 %lld · IPv6 %lld";
+"仅更改 VPN Splitter 的显示语言。" = "Applies only to VPN Splitter.";
+"本地构建 · 需确认" = "Local build · review";
+"无签名 · 规则将停用" = "Unsigned · save disabled";
+"本地应用的标识与其他程序冲突，无法确认来源" = "Another app uses this identifier. The source is ambiguous.";
+"请编辑这条规则，确认使用当前主程序。更新后需要重新确认。" = "Edit this rule to confirm the current executable. Confirm again after an update.";
+"主程序没有签名，无法识别连接来源。请先停用规则，或安装有签名的版本后重新选择。" = "The app is unsigned, so its connections cannot be identified. Disable the rule or select a signed build.";
+"\n无法确认开发者。包内资源可能未经验证。代理仅匹配当前主程序及其相同副本。更新后需重新确认。" = "\nThe developer is unverified. Resources may be unverified. The proxy matches only this executable and identical copies. Confirm again after an update.";
+"\n主程序没有签名，无法识别连接来源。这些规则将停用保存，不参与分流。" = "\nThese apps are unsigned, so their connections cannot be identified. Their rules will be saved disabled and will not affect traffic.";
+"确认这些应用的使用范围？" = "Confirm how to handle these apps?";
+"确认并保存" = "Confirm and Save";
+"点主窗口右下角的版本号，或选择「帮助 → 复制版本信息」。复制内容仅含产品名、版本和构建号。在「设置 → 通用 → 语言」中选择简体中文或 English，立即生效。" = "Click the version at bottom right or choose Help → Copy Version Info. Only the app name, version and build are copied. Choose English or Simplified Chinese in Settings → General → Language. The change takes effect immediately.";
+"没有开发者签名的应用能选吗？" = "Can I select an app without a developer signature?";
+"可以。「本地构建」和「资源异常」需要确认当前主程序，更新后需要重新确认。资源异常表示包内文件可能被改动，请先核实来源。完全无签名时，系统无法识别连接来源，只能先保存为停用规则。主程序签名损坏或标识冲突的应用无法添加。" = "Yes. For a local build or an app with changed resources, confirm the current executable and confirm again after an update. If resources have changed, check the source first. For an entirely unsigned app, the system cannot identify its connections, so you can only save a disabled rule. Apps with broken signatures or conflicting identifiers cannot be added.";
+"资源异常 · 需确认" = "Changed files · review";
+"\n应用包的资源未通过验证，文件可能被改动。仅在信任来源时继续。代理仅匹配当前主程序及其相同副本。" = "\nApp resources failed verification and may have been modified. Continue only if you trust the source. The proxy matches only this executable and identical copies.";
+"使用配置文件且默认直连时，如果只选了应用，macOS 也可能把该应用启动的工具送入 VPN。" = "With a VPN file, if Direct is the default and you select only apps, macOS may also send tools launched by those apps through the VPN.";

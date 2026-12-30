@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #if os(macOS)
 import AppKit
+import ExternalCore
 import SwiftUI
 
 enum SplitAppearance: String, CaseIterable {
@@ -13,6 +14,12 @@ enum SplitAppearance: String, CaseIterable {
 @MainActor
 final class SplitPreferences: ObservableObject {
     private let store: UserDefaults
+    @Published var language: SplitLanguage {
+        didSet {
+            store.set(language.rawValue, forKey: "splitLanguage")
+            language.apply()
+        }
+    }
     @Published var appearance: SplitAppearance { didSet { store.set(appearance.rawValue, forKey: "splitAppearance") } }
     @Published private var menuBarVisible: Bool
     var menuBar: Bool {
@@ -29,9 +36,11 @@ final class SplitPreferences: ObservableObject {
 
     init(store: UserDefaults = .standard) {
         self.store = store
+        language = store.string(forKey: "splitLanguage").flatMap(SplitLanguage.init(rawValue:)) ?? .chinese
         appearance = store.string(forKey: "splitAppearance").flatMap(SplitAppearance.init(rawValue:)) ?? .system
         menuBarVisible = store.object(forKey: "splitMenuBar") as? Bool ?? true
         remind = store.object(forKey: "splitQuitReminder") as? Bool ?? true
+        language.apply()
     }
 
     /// `connected` when the VPN itself ends with the app, not only what goes around it.

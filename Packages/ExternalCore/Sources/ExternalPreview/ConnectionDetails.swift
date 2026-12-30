@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #if os(macOS)
 import AppCore
+import ExternalCore
 import ProviderConfiguration
 import Foundation
 
@@ -35,7 +36,7 @@ struct ConnectionDetails: Equatable {
     func duration(at now: Date) -> String { Self.duration(now.timeIntervalSince(since)) }
     var amount: String {
         func size(_ bytes: UInt64) -> String {
-            Int64(clamping: bytes).formatted(.byteCount(style: .file, spellsOutZero: false).locale(Locale.current))
+            Int64(clamping: bytes).formatted(.byteCount(style: .file, spellsOutZero: false).locale(SplitLanguage.current.locale))
         }
         return L("下载 ") + size(traffic.received) + L(" · 上传 ") + size(traffic.sent)
     }

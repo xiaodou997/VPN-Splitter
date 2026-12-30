@@ -5,6 +5,10 @@ import Security
 import SwiftUI
 
 struct ExternalInstalledApplication: Identifiable, Hashable, Sendable {
+    enum Identity: String, Sendable {
+        case developer, localBuild, changedResources, unsigned
+        var needsPin: Bool { self == .localBuild || self == .changedResources }
+    }
     var id: String { signingIdentifier }
     let displayName: String
     let signingIdentifier: String
@@ -23,6 +27,7 @@ struct ExternalInstalledApplication: Identifiable, Hashable, Sendable {
     var excluded = 0
     var executableName: String? = nil
     var nativeIdentity: NativeRuleIdentity? = nil
+    var identity: Identity = .developer
 }
 
 /// Ephemeral comparison material for macOS app rules. Excluded from preference
@@ -182,17 +187,22 @@ actor ExternalApplicationCatalog {
             ?? bundle.object(forInfoDictionaryKey: "CFBundleVersion") as? String
         if app.version?.utf8.count ?? 0 > 80 { app.version = nil }
         if identifier.lowercased().hasPrefix("io.github.xiaodou997.vpnsplitter") {
-            app.problem = NSLocalizedString("不能选择 VPN Splitter 自身", comment: "")
+            app.problem = L("不能选择 VPN Splitter 自身")
             return app
         }
         guard identities != nil else { return app }
         var requirement: SecRequirement?
         guard status == errSecSuccess, let staticCode,
-              let signedCode = values[kSecCodeInfoUnique as String] as? Data, signedCode.count == 20,
               SecRequirementCreateWithString("anchor apple generic" as CFString, [], &requirement) == errSecSuccess,
-              let requirement, SecStaticCodeCheckValidity(staticCode, [], requirement) == errSecSuccess else {
-            app.problem = NSLocalizedString("应用包未通过签名验证", comment: "")
+              let requirement else {
+            app.problem = L("应用包未通过签名验证")
             return app
+        }
+        let validation = SecStaticCodeCheckValidity(staticCode, [], requirement)
+        guard validation == errSecSuccess,
+              values[kSecCodeInfoIdentifier as String] as? String == identifier,
+              let signedCode = values[kSecCodeInfoUnique as String] as? Data, signedCode.count == 20 else {
+            return localApplication(app, bundle: bundle, code: staticCode, fields: values, validation: validation)
         }
         app.verifiedCode = signedCode
         app.executableName = (values[kSecCodeInfoMainExecutable as String] as? URL)?.lastPathComponent
@@ -203,7 +213,7 @@ actor ExternalApplicationCatalog {
         catch is CancellationError { throw CancellationError() }
         catch {
             app.verifiedCode = nil
-            app.problem = NSLocalizedString("无法完整读取应用组件", comment: "")
+            app.problem = L("无法完整读取应用组件")
             return app
         }
         for child in candidates {
@@ -216,6 +226,59 @@ actor ExternalApplicationCatalog {
                 app.components.append(component)
             }
         }
+        return app
+    }
+
+    /// A verified main executable can identify a single build, never the developer or its helpers.
+    private static func localApplication(_ item: ExternalInstalledApplication, bundle: Bundle, code: SecStaticCode,
+                                         fields: [String: Any], validation: OSStatus) -> ExternalInstalledApplication {
+        var app = item
+        app.problem = L("应用包未通过签名验证")
+        let root = item.location.resolvingSymlinksInPath()
+        guard (try? item.location.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == false,
+              let executable = bundle.executableURL,
+              let name = bundle.infoDictionary?["CFBundleExecutable"] as? String,
+              !name.isEmpty, name == executable.lastPathComponent, !name.contains("/"),
+              executable.resolvingSymlinksInPath().path == root.appendingPathComponent("Contents/MacOS/" + name).path,
+              (try? executable.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true,
+              FileManager.default.isExecutableFile(atPath: executable.path),
+              bundle.bundleIdentifier?.lowercased().hasPrefix("io.github.xiaodou997.vpnsplitter") != true
+        else { return app }
+        app.executableName = name
+        app.team = nil
+        if validation == errSecCSUnsigned, fields[kSecCodeInfoUnique as String] == nil,
+           bundle.bundleIdentifier == item.id {
+            app.identity = .unsigned
+            app.problem = nil
+            return app
+        }
+
+        let resourceErrors = [errSecCSBadResource, errSecCSResourceDirectoryFailed]
+        guard validation == errSecCSReqFailed || resourceErrors.contains(validation),
+              fields[kSecCodeInfoIdentifier as String] as? String == item.id,
+              let binary = fields[kSecCodeInfoMainExecutable as String] as? URL,
+              binary.resolvingSymlinksInPath().path == executable.resolvingSymlinksInPath().path,
+              let hash = fields[kSecCodeInfoUnique as String] as? Data, hash.count == 20 else { return app }
+        let exact = "cdhash H\"" + hash.map { String(format: "%02x", $0) }.joined() + "\""
+        var pin: SecRequirement?
+        guard SecRequirementCreateWithString(exact as CFString, [], &pin) == errSecSuccess, let pin else { return app }
+        let result = SecStaticCodeCheckValidity(code, [], pin)
+        if result == errSecSuccess, validation == errSecCSReqFailed {
+            app.identity = .localBuild
+        } else {
+            // The linker's implicit signature only covers the executable. Changed sealed
+            // resources require a distinct warning and cannot inherit an earlier approval.
+            let flags = (fields[kSecCodeInfoFlags as String] as? NSNumber)?.uint32Value ?? 0
+            let implicit = result == errSecCSResourcesNotFound && validation == errSecCSReqFailed &&
+                SecCodeSignatureFlags(rawValue: flags).contains([.adhoc, .linkerSigned])
+            guard implicit || resourceErrors.contains(result),
+                  SecStaticCodeCheckValidity(code, SecCSFlags(rawValue: kSecCSDoNotValidateResources), pin) == errSecSuccess
+            else { return app }
+            app.identity = implicit ? .localBuild : .changedResources
+        }
+        app.verifiedCode = hash
+        app.nativeIdentity = .init(executable: executable.resolvingSymlinksInPath().path, requirement: exact)
+        app.problem = nil
         return app
     }
 
@@ -381,7 +444,7 @@ actor ExternalApplicationCatalog {
               let binary = fields[kSecCodeInfoMainExecutable as String] as? URL,
               binary.resolvingSymlinksInPath().path == url.path,
               let hash = fields[kSecCodeInfoUnique as String] as? Data, hash.count == 20 else {
-            item.problem = NSLocalizedString("未找到可核验的官方命令行程序", comment: "")
+            item.problem = L("未找到可核验的官方命令行程序")
             return item
         }
         item.verifiedCode = hash
@@ -411,10 +474,10 @@ final class ExternalApplicationSearchModel: ObservableObject {
         let current = attempt
         do {
             let verified = try await ExternalApplicationCatalog.picker.verify(group)
-            guard !Task.isCancelled, current == attempt else { return }
+            guard !Task.isCancelled, current == attempt, checked[app.id] == nil else { return }
             checked[app.id] = ApplicationFamily(verified)
         } catch {
-            guard !Task.isCancelled, current == attempt else { return }
+            guard !Task.isCancelled, current == attempt, checked[app.id] == nil else { return }
             var invalid = app
             invalid.problem = L("读取失败，请重新查找")
             checked[app.id] = ApplicationFamily([invalid])
@@ -424,6 +487,12 @@ final class ExternalApplicationSearchModel: ObservableObject {
     func detail(_ app: ExternalInstalledApplication) -> String {
         guard let family = checked[app.id] else { return L("正在核验…") }
         if let issue = family.problem { return issue }
+        switch family.first.identity {
+        case .localBuild: return L("本地构建 · 需确认")
+        case .changedResources: return L("资源异常 · 需确认")
+        case .unsigned: return L("无签名 · 规则将停用")
+        case .developer: break
+        }
         let summary = family.multiple ? L("可用 · \(family.builds.count) 个版本") : L("可用")
         if ambiguousNames.contains(app.displayName) { return summary + " · " + app.id }
         return summary

@@ -115,7 +115,7 @@ extension ManagedWireGuardInputError {
         case .configuration: L("文件内容不完整或格式有误。请向提供方重新索取配置文件。")
         case .file: L("请选择配置文件本身，大小不超过 64 KB。")
         case .ipv6: L("此文件只含 IPv6 地址，暂不支持。请向提供方索取含 IPv4 的文件。")
-        default: message
+        default: message(in: SplitLanguage.current.bundle)
         }
     }
 }

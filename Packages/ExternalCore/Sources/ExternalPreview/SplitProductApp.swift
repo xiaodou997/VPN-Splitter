@@ -24,7 +24,7 @@ struct SplitProductApp: App {
     @StateObject private var preferences: SplitPreferences
 
     init() {
-        let product = SplitProduct(), preferences = SplitPreferences()
+        let preferences = SplitPreferences(), product = SplitProduct()
         self.product = product
         _preferences = StateObject(wrappedValue: preferences)
         SplitProductDelegate.opened = { product.resume() }
@@ -39,6 +39,7 @@ struct SplitProductApp: App {
         Window("VPN Splitter", id: "splitter") {
             SplitHome(product: product)
                 .preferredColorScheme(preferences.appearance.scheme)
+                .environment(\.locale, preferences.language.locale)
                 .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didWakeNotification)) { _ in
                     healDegeneratedWindows()
                 }
@@ -53,18 +54,20 @@ struct SplitProductApp: App {
                 Button(L("复制版本信息") + " · " + ProductVersion.current.display) { _ = ProductVersion.current.copy() }
             }
             CommandMenu("VPN") { SplitCommands(product: product) }
-            CommandMenu("规则") { RuleCommands(product: product) }
+            CommandMenu(L("规则")) { RuleCommands(product: product) }
             CommandGroup(replacing: .help) { HelpCommands(product: product) }
             CommandGroup(replacing: .appTermination) {
-                Button("退出 VPN Splitter") { NSApplication.shared.terminate(nil) }.keyboardShortcut("q")
+                Button(L("退出 VPN Splitter")) { NSApplication.shared.terminate(nil) }.keyboardShortcut("q")
             }
         }
         MenuBarExtra(isInserted: $preferences.menuBar) {
             SplitMenu(product: product).preferredColorScheme(preferences.appearance.scheme)
-        } label: { SplitMenuLabel(product: product) }
+                .environment(\.locale, preferences.language.locale)
+        } label: { SplitMenuLabel(product: product).environment(\.locale, preferences.language.locale) }
             .menuBarExtraStyle(.window)
         Settings {
             SplitSettings(product: product, preferences: preferences).preferredColorScheme(preferences.appearance.scheme)
+                .environment(\.locale, preferences.language.locale)
         }
     }
 }
@@ -72,16 +75,16 @@ struct SplitProductApp: App {
 private struct SplitCommands: View {
     @ObservedObject var product: SplitProduct
     var body: some View {
-        Picker("使用哪个 VPN", selection: Binding(get: { product.source }, set: { product.look(at: $0) })) {
+        Picker(L("使用哪个 VPN"), selection: Binding(get: { product.source }, set: { product.look(at: $0) })) {
             ForEach(product.sources, id: \.self) { Text($0.name).tag($0) }
         }.pickerStyle(.inline)
         Divider()
-        Button("开启") { product.startFromControl() }
+        Button(L("开启")) { product.startFromControl() }
             .disabled(!product.switchable || product.position != .off || product.needsFile)
-        Button("关闭") { product.turn(.off) }.keyboardShortcut(".", modifiers: .command).disabled(product.position == .off)
+        Button(L("关闭")) { product.turn(.off) }.keyboardShortcut(".", modifiers: .command).disabled(product.position == .off)
         Divider()
-        WindowCommand("连接与规则…", .overview, product)
-        if product.source != .app { WindowCommand("管理连接…", .connections, product) }
+        WindowCommand(L("连接与规则…"), .overview, product)
+        if product.source != .app { WindowCommand(L("管理连接…"), .connections, product) }
     }
 }
 
@@ -90,9 +93,9 @@ private struct SplitCommands: View {
 private struct WindowCommand: View {
     @ObservedObject var product: SplitProduct
     @Environment(\.openWindow) private var openWindow
-    let title: LocalizedStringKey
+    let title: String
     let request: SplitProduct.Request
-    init(_ title: LocalizedStringKey, _ request: SplitProduct.Request, _ product: SplitProduct) {
+    init(_ title: String, _ request: SplitProduct.Request, _ product: SplitProduct) {
         self.title = title; self.request = request; self.product = product
     }
     var body: some View {
@@ -107,11 +110,11 @@ private struct WindowCommand: View {
 private struct RuleFileCommands: View {
     @ObservedObject var product: SplitProduct
     var body: some View {
-        WindowCommand("添加配置文件…", .connect(nil), product).disabled(product.sources.count < 2)
+        WindowCommand(L("添加配置文件…"), .connect(nil), product).disabled(product.sources.count < 2)
         Divider()
-        WindowCommand("导入规则…", .importRules, product).keyboardShortcut("i", modifiers: [.command, .shift])
+        WindowCommand(L("导入规则…"), .importRules, product).keyboardShortcut("i", modifiers: [.command, .shift])
             .disabled(!product.editable || product.needsFile)
-        WindowCommand("导出当前规则…", .exportRules, product).keyboardShortcut("e", modifiers: [.command, .shift])
+        WindowCommand(L("导出当前规则…"), .exportRules, product).keyboardShortcut("e", modifiers: [.command, .shift])
             .disabled(!product.editable || product.needsFile || product.rules.isEmpty)
     }
 }
@@ -120,28 +123,28 @@ private struct RuleCommands: View {
     @ObservedObject var product: SplitProduct
     var body: some View {
         Group {
-            WindowCommand("添加应用…", .add(.application), product).keyboardShortcut("a", modifiers: [.command, .shift])
-            WindowCommand("添加域名…", .add(.site), product).keyboardShortcut("n")
-            WindowCommand("添加 IP…", .add(.address), product).keyboardShortcut("n", modifiers: [.command, .shift])
-            WindowCommand("添加地区…", .add(.region), product)
+            WindowCommand(L("添加应用…"), .add(.application), product).keyboardShortcut("a", modifiers: [.command, .shift])
+            WindowCommand(L("添加域名…"), .add(.site), product).keyboardShortcut("n")
+            WindowCommand(L("添加 IP…"), .add(.address), product).keyboardShortcut("n", modifiers: [.command, .shift])
+            WindowCommand(L("添加地区…"), .add(.region), product)
             Divider()
-            WindowCommand("搜索规则", .find, product).keyboardShortcut("f")
-            WindowCommand("批量管理", .batch, product).disabled(product.rules.isEmpty)
-            WindowCommand("撤销规则修改", .undoRule, product).keyboardShortcut("z", modifiers: [.command, .option])
+            WindowCommand(L("搜索规则"), .find, product).keyboardShortcut("f")
+            WindowCommand(L("批量管理"), .batch, product).disabled(product.rules.isEmpty)
+            WindowCommand(L("撤销规则修改"), .undoRule, product).keyboardShortcut("z", modifiers: [.command, .option])
                 .disabled(!product.lists.canUndo(product.way, source: product.source))
-            WindowCommand("管理方案…", .plan, product).keyboardShortcut("p", modifiers: [.command, .shift])
+            WindowCommand(L("管理方案…"), .plan, product).keyboardShortcut("p", modifiers: [.command, .shift])
             Divider()
-            WindowCommand("规则测试…", .simulate, product).keyboardShortcut("t")
+            WindowCommand(L("规则测试…"), .simulate, product).keyboardShortcut("t")
         }.disabled(!product.editable || product.needsFile)
-        WindowCommand("查网站走哪条路…", .question, product).keyboardShortcut("k")
+        WindowCommand(L("查网站走哪条路…"), .question, product).keyboardShortcut("k")
     }
 }
 
 private struct HelpCommands: View {
     @ObservedObject var product: SplitProduct
     var body: some View {
-        WindowCommand("VPN Splitter 帮助", .help, product).keyboardShortcut("?", modifiers: .command)
-        Button("复制版本信息") { _ = ProductVersion.current.copy() }
+        WindowCommand(L("VPN Splitter 帮助"), .help, product).keyboardShortcut("?", modifiers: .command)
+        Button(L("复制版本信息")) { _ = ProductVersion.current.copy() }
     }
 }
 

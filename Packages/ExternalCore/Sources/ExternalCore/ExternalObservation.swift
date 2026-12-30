@@ -9,21 +9,21 @@ public enum ExternalError: String, Error, Sendable {
     case domainResolutionFailed
     public var message: String {
         switch self {
-        case .readFailed: return NSLocalizedString("无法完整读取本机网络；未生成预览。", comment: "")
-        case .changedDuringRead: return NSLocalizedString("读取期间网络状态发生变化，请重新检测；旧预览已失效。", comment: "")
-        case .malformedRoutes: return NSLocalizedString("路由表格式无法完整识别；不会跳过未知记录继续。", comment: "")
-        case .limitExceeded: return NSLocalizedString("输入或网络记录超过本轮处理上限，已整体停止。", comment: "")
-        case .expired: return NSLocalizedString("网络快照已过期，请重新检测并预览。", comment: "")
-        case .physicalUnknown: return NSLocalizedString("未确认物理服务、当前 IPv4 网关及其链路路由；仅能诊断。", comment: "")
-        case .physicalAmbiguous: return NSLocalizedString("存在多条物理网络候选，不能自动选一条作为直连出口。", comment: "")
-        case .tunnelUnknown: return NSLocalizedString("未找到单一全局 IPv4 隧道路由模式；原客户端可能未连接或不是本轮支持的路由类型。", comment: "")
-        case .tunnelAmbiguous: return NSLocalizedString("发现多个 IPv4 隧道候选，不能确定原 VPN 路径。", comment: "")
-        case .unsupportedTopology: return NSLocalizedString("无法确认单一 VPN 默认路径。请确认原 VPN 已连接并重新检测。分段路由有缺口或冲突时不会生成直连例外。", comment: "")
-        case .invalidRules: return NSLocalizedString("请输入 1–64 条 IPv4 地址或 CIDR；不支持域名、IPv6 或默认直连模式。", comment: "")
-        case .protectedRange: return NSLocalizedString("规则涉及本机、物理局域网、DNS、虚拟或保留地址。请检查直连目标，系统不会自动裁剪。", comment: "")
-        case .existingRouteConflict: return NSLocalizedString("目标与已有路由冲突或缺少可确认的隧道路径。请检查目标，系统不会覆盖已有路由。", comment: "")
-        case .scopedRouteConflict: return NSLocalizedString("规则涉及作用域路由，实际选路有歧义；未生成例外。", comment: "")
-        case .domainResolutionFailed: return NSLocalizedString("域名经系统解析没有得到可用的直连 IPv4 地址（失败、零记录或落入 fake-ip/保留段）；该规则整体拒绝，未部分应用。", comment: "")
+        case .readFailed: return SplitLanguage.current.text("无法完整读取本机网络；未生成预览。")
+        case .changedDuringRead: return SplitLanguage.current.text("读取期间网络状态发生变化，请重新检测；旧预览已失效。")
+        case .malformedRoutes: return SplitLanguage.current.text("路由表格式无法完整识别；不会跳过未知记录继续。")
+        case .limitExceeded: return SplitLanguage.current.text("输入或网络记录超过本轮处理上限，已整体停止。")
+        case .expired: return SplitLanguage.current.text("网络快照已过期，请重新检测并预览。")
+        case .physicalUnknown: return SplitLanguage.current.text("未确认物理服务、当前 IPv4 网关及其链路路由；仅能诊断。")
+        case .physicalAmbiguous: return SplitLanguage.current.text("存在多条物理网络候选，不能自动选一条作为直连出口。")
+        case .tunnelUnknown: return SplitLanguage.current.text("未找到单一全局 IPv4 隧道路由模式；原客户端可能未连接或不是本轮支持的路由类型。")
+        case .tunnelAmbiguous: return SplitLanguage.current.text("发现多个 IPv4 隧道候选，不能确定原 VPN 路径。")
+        case .unsupportedTopology: return SplitLanguage.current.text("无法确认单一 VPN 默认路径。请确认原 VPN 已连接并重新检测。分段路由有缺口或冲突时不会生成直连例外。")
+        case .invalidRules: return SplitLanguage.current.text("请输入 1–64 条 IPv4 地址或 CIDR；不支持域名、IPv6 或默认直连模式。")
+        case .protectedRange: return SplitLanguage.current.text("规则涉及本机、物理局域网、DNS、虚拟或保留地址。请检查直连目标，系统不会自动裁剪。")
+        case .existingRouteConflict: return SplitLanguage.current.text("目标与已有路由冲突或缺少可确认的隧道路径。请检查目标，系统不会覆盖已有路由。")
+        case .scopedRouteConflict: return SplitLanguage.current.text("规则涉及作用域路由，实际选路有歧义；未生成例外。")
+        case .domainResolutionFailed: return SplitLanguage.current.text("域名经系统解析没有得到可用的直连 IPv4 地址（失败、零记录或落入 fake-ip/保留段）；该规则整体拒绝，未部分应用。")
         }
     }
 }

@@ -25,30 +25,31 @@ public struct OVImportError: Error, Equatable, Sendable, CustomStringConvertible
         self.code = code; self.line = line; self.name = name
     }
     public var description: String { code.rawValue }
-    public var message: String {
-        let place = line.map { String(format: NSLocalizedString("（第 %@ 行）", comment: ""), String(describing: $0)) } ?? ""
+    public var message: String { message(in: .main) }
+    public func message(in bundle: Bundle) -> String {
+        let place = line.map { String(format: NSLocalizedString("（第 %@ 行）", bundle: bundle, comment: ""), String(describing: $0)) } ?? ""
         return switch code {
-        case .text, .syntax: String(format: NSLocalizedString("文件内容不完整或格式有误%@。请向提供方重新索取 .ovpn 文件。", comment: ""), String(describing: place))
-        case .limit: NSLocalizedString("文件太大，不像一份 OpenVPN 配置。", comment: "")
-        case .read: NSLocalizedString("无法读取所选的文件。请选择 .ovpn 文件本身，不要选文件夹或替身。", comment: "")
-        case .value: String(format: NSLocalizedString("「%@」的内容有误%@。请向提供方重新索取文件。", comment: ""), String(describing: name ?? ""), String(describing: place))
-        case .duplicate: String(format: NSLocalizedString("「%@」出现了多次，而且内容不同%@。请向提供方确认。", comment: ""), String(describing: name ?? ""), String(describing: place))
-        case .unsupported: String(format: NSLocalizedString("文件使用了暂不支持的设置「%@」%@，去掉它会改变连接的安全性或行为，所以没有导入。", comment: ""), String(describing: name ?? ""), String(describing: place))
-        case .notClient: NSLocalizedString("这不是客户端用的配置。请向提供方索取客户端的 .ovpn 文件。", comment: "")
-        case .tap: NSLocalizedString("这份配置使用 TAP（桥接）模式，macOS 不支持。请向提供方索取 TUN 模式的文件。", comment: "")
-        case .staticKey: NSLocalizedString("这份配置使用静态密钥模式，已经过时且不安全，暂不支持。", comment: "")
-        case .hardwareKey: NSLocalizedString("这份配置需要智能卡或系统证书，暂不支持。", comment: "")
-        case .bundle: NSLocalizedString("这份配置使用 .p12 证书包，暂不支持。请向提供方索取包含 cert 和 key 的文件。", comment: "")
-        case .cryptV2: NSLocalizedString("这份配置使用 tls-crypt-v2，暂不支持。请向提供方索取使用 tls-crypt 的文件。", comment: "")
-        case .oneTimeCode: NSLocalizedString("这份配置要求每次输入动态验证码，暂不支持。", comment: "")
-        case .proxy: NSLocalizedString("这份配置要通过代理服务器连接，暂不支持。", comment: "")
-        case .unencrypted: NSLocalizedString("这份配置关闭了加密，为了安全没有导入。", comment: "")
-        case .server: NSLocalizedString("文件里没有服务器地址。请向提供方确认。", comment: "")
-        case .ipv6: NSLocalizedString("文件里只有 IPv6 服务器，暂不支持。请向提供方索取含 IPv4 地址或域名的文件。", comment: "")
-        case .authority: NSLocalizedString("文件缺少服务器证书（ca），无法确认服务器身份。请向提供方索取完整的文件。", comment: "")
-        case .identity: NSLocalizedString("文件里既没有客户端证书，也没有要求账号密码，或证书与私钥不成对。请向提供方确认。", comment: "")
-        case .material: String(format: NSLocalizedString("「%@」不是有效的证书或密钥文件。请重新选择，或向提供方确认。", comment: ""), String(describing: name ?? ""))
-        case .metadata: NSLocalizedString("保存的 OpenVPN 连接信息不完整。请移除后重新导入。", comment: "")
+        case .text, .syntax: String(format: NSLocalizedString("文件内容不完整或格式有误%@。请向提供方重新索取 .ovpn 文件。", bundle: bundle, comment: ""), String(describing: place))
+        case .limit: NSLocalizedString("文件太大，不像一份 OpenVPN 配置。", bundle: bundle, comment: "")
+        case .read: NSLocalizedString("无法读取所选的文件。请选择 .ovpn 文件本身，不要选文件夹或替身。", bundle: bundle, comment: "")
+        case .value: String(format: NSLocalizedString("「%@」的内容有误%@。请向提供方重新索取文件。", bundle: bundle, comment: ""), String(describing: name ?? ""), String(describing: place))
+        case .duplicate: String(format: NSLocalizedString("「%@」出现了多次，而且内容不同%@。请向提供方确认。", bundle: bundle, comment: ""), String(describing: name ?? ""), String(describing: place))
+        case .unsupported: String(format: NSLocalizedString("文件使用了暂不支持的设置「%@」%@，去掉它会改变连接的安全性或行为，所以没有导入。", bundle: bundle, comment: ""), String(describing: name ?? ""), String(describing: place))
+        case .notClient: NSLocalizedString("这不是客户端用的配置。请向提供方索取客户端的 .ovpn 文件。", bundle: bundle, comment: "")
+        case .tap: NSLocalizedString("这份配置使用 TAP（桥接）模式，macOS 不支持。请向提供方索取 TUN 模式的文件。", bundle: bundle, comment: "")
+        case .staticKey: NSLocalizedString("这份配置使用静态密钥模式，已经过时且不安全，暂不支持。", bundle: bundle, comment: "")
+        case .hardwareKey: NSLocalizedString("这份配置需要智能卡或系统证书，暂不支持。", bundle: bundle, comment: "")
+        case .bundle: NSLocalizedString("这份配置使用 .p12 证书包，暂不支持。请向提供方索取包含 cert 和 key 的文件。", bundle: bundle, comment: "")
+        case .cryptV2: NSLocalizedString("这份配置使用 tls-crypt-v2，暂不支持。请向提供方索取使用 tls-crypt 的文件。", bundle: bundle, comment: "")
+        case .oneTimeCode: NSLocalizedString("这份配置要求每次输入动态验证码，暂不支持。", bundle: bundle, comment: "")
+        case .proxy: NSLocalizedString("这份配置要通过代理服务器连接，暂不支持。", bundle: bundle, comment: "")
+        case .unencrypted: NSLocalizedString("这份配置关闭了加密，为了安全没有导入。", bundle: bundle, comment: "")
+        case .server: NSLocalizedString("文件里没有服务器地址。请向提供方确认。", bundle: bundle, comment: "")
+        case .ipv6: NSLocalizedString("文件里只有 IPv6 服务器，暂不支持。请向提供方索取含 IPv4 地址或域名的文件。", bundle: bundle, comment: "")
+        case .authority: NSLocalizedString("文件缺少服务器证书（ca），无法确认服务器身份。请向提供方索取完整的文件。", bundle: bundle, comment: "")
+        case .identity: NSLocalizedString("文件里既没有客户端证书，也没有要求账号密码，或证书与私钥不成对。请向提供方确认。", bundle: bundle, comment: "")
+        case .material: String(format: NSLocalizedString("「%@」不是有效的证书或密钥文件。请重新选择，或向提供方确认。", bundle: bundle, comment: ""), String(describing: name ?? ""))
+        case .metadata: NSLocalizedString("保存的 OpenVPN 连接信息不完整。请移除后重新导入。", bundle: bundle, comment: "")
         }
     }
 }

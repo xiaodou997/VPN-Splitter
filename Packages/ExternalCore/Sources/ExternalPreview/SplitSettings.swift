@@ -43,6 +43,14 @@ struct SplitSettings: View {
 
     @ViewBuilder private var general: some View {
         SplitSettingsGroup(name: L("窗口")) {
+            SplitSettingsRow(title: L("语言"), detail: L("仅更改 VPN Splitter 的显示语言。")) {
+                Picker("语言", selection: $preferences.language) {
+                    ForEach(SplitLanguage.allCases, id: \.self) { language in
+                        Text(verbatim: language.title).tag(language)
+                    }
+                }.pickerStyle(.segmented).labelsHidden().fixedSize()
+            }
+            Divider()
             SplitSettingsRow(title: L("外观"), detail: "") {
                 Picker("外观", selection: $preferences.appearance) {
                     ForEach(SplitAppearance.allCases, id: \.self) { Text(LocalizedStringKey($0.rawValue)).tag($0) }
@@ -84,10 +92,6 @@ struct SplitSettings: View {
         SplitSettingsGroup(name: L("关于")) {
             SplitSettingsRow(title: "VPN Splitter", detail: L("清单和连接信息只保存在这台 Mac，不会自动上传。")) {
                 VersionButton()
-            }
-            Divider()
-            SplitSettingsRow(title: L("语言"), detail: L("跟随 macOS。可在「系统设置 → 通用 → 语言与地区 → 应用程序」中更改，重新打开后生效。")) {
-                Text(Bundle.main.preferredLocalizations.first == "en" ? "English" : "简体中文")
             }
             if !components.isEmpty {
                 Divider()

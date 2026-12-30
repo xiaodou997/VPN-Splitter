@@ -8,15 +8,15 @@ struct SplitStop: Equatable {
     let source: SplitSource
     let title: String
     let text: String
-    private static let more = L("点这里看原因。")
+    private static var more: String { L("点这里看原因。") }
 
     /// The VPN from a file. Not `clean`: macOS did not confirm that everything is undone.
     static func vpn(_ source: SplitSource, clean: Bool) -> Self {
         .init(source: source, title: L("VPN 已断开"), text: (clean ? L("现在直接连接，不走 VPN。") : L("有些设置可能没有撤销，上网可能不正常。")) + more)
     }
     /// What went around the VPN of another application.
-    static let split = Self(source: .app, title: L("分流已停止"), text: L("清单里的项目现在跟随原来的 VPN。") + more)
-    static let recovery = Self(source: .app, title: L("分流没有正常关闭"), text: L("可能还留有临时设置。点这里检查并清理。"))
+    static var split: Self { .init(source: .app, title: L("分流已停止"), text: L("清单里的项目现在跟随原来的 VPN。") + more) }
+    static var recovery: Self { .init(source: .app, title: L("分流没有正常关闭"), text: L("可能还留有临时设置。点这里检查并清理。")) }
     /// `what` ended, everything else goes on.
     static func part(_ what: String, _ source: SplitSource, _ way: SplitWay) -> Self {
         let now = source == .app ? L("它们现在跟随原来的 VPN，其他项目不受影响。") : way == .except ? L("它们现在走 VPN。VPN 没有断开。") : L("它们现在直接连接，不走 VPN。VPN 没有断开。")
@@ -37,7 +37,8 @@ struct SplitSummary: Equatable {
     /// Offers to check and remove what the last run left.
     var recovers = false
 
-    static let everything = L("全部流量"), others = L("其他所有流量")
+    static var everything: String { L("全部流量") }
+    static var others: String { L("其他所有流量") }
     static func ordered(_ count: Int, direct: Int, ready: Bool, external: Bool, dual: Bool) -> Self {
         let coverage = external && !dual ? "IPv4" : "TCP / UDP"
         return .init(title: ready ? L("分流已开启") : L("规则尚未生效"),
@@ -58,7 +59,7 @@ struct SplitSummary: Equatable {
         finished ? .init(title: L("已卸载"), detail: L("退出后，把「应用程序」里的 VPN Splitter 拖到废纸篓。"))
             : .init(title: L("正在卸载"), detail: L("请等它做完。"), tone: .busy)
     }
-    static let recovery = Self(title: L("上次没有正常关闭"), detail: L("可能还留有临时设置。清理后才能重新打开，不会断开原来的 VPN。"), tone: .attention, recovers: true)
+    static var recovery: Self { .init(title: L("上次没有正常关闭"), detail: L("可能还留有临时设置。清理后才能重新打开，不会断开原来的 VPN。"), tone: .attention, recovers: true) }
     /// After a login, before anything can start.
     static func resuming(managed: Bool) -> Self {
         .init(title: L("正在恢复"), detail: managed ? L("网络可用后自动连接，不用再点") : L("正在继续上次开着的分流，不用再点"), tone: .busy)

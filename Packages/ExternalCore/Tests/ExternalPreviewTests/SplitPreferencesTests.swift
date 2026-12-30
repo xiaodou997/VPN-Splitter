@@ -10,6 +10,29 @@ import XCTest
 @testable import ExternalPreview
 
 final class SplitPreferencesTests: XCTestCase {
+    @MainActor func testIndependentLanguageUpdatesExistingRegionCatalogAndSurvivesReopen() throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let original = SplitLanguage.current
+        defer { defaults.removePersistentDomain(forName: suite); original.apply() }
+        let prefs = SplitPreferences(store: defaults)
+        XCTAssertEqual(prefs.language, .chinese)
+        let regions = ApplicationFixture.regions
+        let jp = ExternalSavedRule(kind: .region, target: "JP")
+        XCTAssertEqual(regions.common.first { $0.code == "JP" }?.name, "日本")
+        prefs.language = .english
+        XCTAssertEqual(SplitLanguage.current, .english)
+        XCTAssertEqual(regions.common.first { $0.code == "JP" }?.name, "Japan")
+        XCTAssertEqual(jp.text, "Japan")
+        XCTAssertEqual(jp.target, "JP")
+        XCTAssertEqual(SplitPreferences(store: defaults).language, .english)
+        XCTAssertEqual(defaults.persistentDomain(forName: suite)?.keys.sorted(), ["splitLanguage"])
+        prefs.language = .chinese
+        XCTAssertEqual(jp.text, "日本")
+        defaults.set("de", forKey: "splitLanguage")
+        XCTAssertEqual(SplitPreferences(store: defaults).language, .chinese)
+    }
+
     @MainActor func testVersionCopyUsesOnlyRunningProductMetadata() throws {
         let board = NSPasteboard.withUniqueName()
         defer { board.releaseGlobally() }

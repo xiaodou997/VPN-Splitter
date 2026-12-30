@@ -224,10 +224,40 @@ struct OrderedRuleEditor: View {
     @State private var regionQuery = ""
     @State private var saving = false
     @State private var commitJob: Task<Void, Never>?
-    @State private var confirmVersions = false
+    @State private var confirmApplications = false
     private let applicationQuery: String
-    private var includesVersions: Bool {
-        draft.category == .app && draft.apps.contains { search.checked[$0.identifier]?.multiple == true }
+    private var confirmation: [String] {
+        guard draft.category == .app else { return [] }
+        let families = draft.apps.compactMap { search.checked[$0.identifier] }
+        var messages = [String]()
+        let versions = families.filter(\.multiple).flatMap(\.versions)
+        if !versions.isEmpty {
+            messages.append(versions.joined(separator: L("、")) + L("\n以后只纳入同一开发者、同一标识且通过验签的版本。"))
+        }
+        let local = families.filter { $0.first.identity == .localBuild }
+        if !local.isEmpty {
+            let names = local.map { $0.versions[0] + " · " + $0.first.id }
+            messages.append(names.joined(separator: "\n") + L("\n无法确认开发者。包内资源可能未经验证。代理仅匹配当前主程序及其相同副本。更新后需重新确认。"))
+        }
+        let changed = families.filter { $0.first.identity == .changedResources }
+        if !changed.isEmpty {
+            let names = changed.map { $0.versions[0] + " · " + $0.first.id }
+            messages.append(names.joined(separator: "\n") + L("\n应用包的资源未通过验证，文件可能被改动。仅在信任来源时继续。代理仅匹配当前主程序及其相同副本。"))
+        }
+        if !local.isEmpty || !changed.isEmpty {
+            messages.append(L("使用配置文件且默认直连时，如果只选了应用，macOS 也可能把该应用启动的工具送入 VPN。"))
+        }
+        let unsigned = families.filter { $0.first.identity == .unsigned }.map { $0.first.displayName }
+        if !unsigned.isEmpty {
+            messages.append(unsigned.joined(separator: L("、")) + L("\n主程序没有签名，无法识别连接来源。这些规则将停用保存，不参与分流。"))
+        }
+        return messages
+    }
+    private var hasLocal: Bool {
+        draft.category == .app && draft.apps.contains { owner in
+            guard let family = search.checked[owner.identifier] else { return false }
+            return family.first.identity != .developer
+        }
     }
     private var checked: Bool {
         draft.category != .app || draft.apps.allSatisfy { owner in
@@ -318,21 +348,18 @@ struct OrderedRuleEditor: View {
                 Spacer()
                 Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
                 Button(saving ? L("正在核验…") : L("保存")) {
-                    if includesVersions { confirmVersions = true } else { commit() }
+                    if confirmation.isEmpty { commit() } else { confirmApplications = true }
                 }.buttonStyle(SplitPrimaryStyle()).keyboardShortcut(.defaultAction)
                     .disabled(!product.editable || draft.empty || !checked)
             }
         }.frame(width: 475).padding(24).background(SplitStyle.paper)
             .disabled(saving)
             .onDisappear { commitJob?.cancel() }
-            .alert("一起处理这些应用的所有版本？", isPresented: $confirmVersions) {
+            .alert(hasLocal ? L("确认这些应用的使用范围？") : L("一起处理这些应用的所有版本？"), isPresented: $confirmApplications) {
                 Button("取消", role: .cancel) {}
-                Button("使用所有版本并保存", action: commit)
+                Button(hasLocal ? L("确认并保存") : L("使用所有版本并保存")) { commit(confirmedLocal: hasLocal) }
             } message: {
-                Text(draft.apps.compactMap { app in
-                    guard let group = search.checked[app.identifier], group.multiple else { return nil }
-                    return group.versions.joined(separator: L("、"))
-                }.joined(separator: "\n") + L("\n以后只纳入同一开发者、同一标识且通过验签的版本。"))
+                Text(confirmation.joined(separator: "\n\n"))
             }
             .onChange(of: product.source) { dismiss() }
             .onChange(of: product.plan?.id) { dismiss() }
@@ -383,8 +410,8 @@ struct OrderedRuleEditor: View {
                     }
                 }
             }
-            if let owner = draft.original?.sourceApp, let app = search.applications.first(where: { $0.id == owner.identifier }) {
-                await search.check(app)
+            for owner in draft.apps {
+                if let app = search.applications.first(where: { $0.id == owner.identifier }) { await search.check(app) }
             }
         }
     }
@@ -449,7 +476,7 @@ struct OrderedRuleEditor: View {
         }.buttonStyle(.plain).disabled(taken).accessibilityValue(taken ? L("已有") : selected ? L("已选") : L("未选"))
     }
 
-    private func commit() {
+    private func commit(confirmedLocal: Bool = false) {
         do {
             let items = try draft.rows(for: product.way)
             if draft.category == .app {
@@ -458,7 +485,8 @@ struct OrderedRuleEditor: View {
                 commitJob = Task {
                     defer { saving = false }
                     do {
-                        try await product.saveApplications(items, replacing: draft.original, expected: search.checked, snapshot: snapshot)
+                        try await product.saveApplications(items, replacing: draft.original, expected: search.checked, snapshot: snapshot,
+                                                           confirmedLocal: confirmedLocal)
                         saved(); dismiss()
                     } catch { self.error = RuleListEditor.message(error) }
                 }

@@ -29,7 +29,7 @@ class RouteParserTests(unittest.TestCase):
                     *map(str, sources), '-o', str(folder / ('lib' + name + suffix))])
             # Only the actual address model is needed; no fake PolicyCore types or parser.
             module('PolicyCore', [ROOT / 'Packages/PolicyCore/Sources/PolicyCore/IPv4.swift'], [])
-            module('ExternalCore', [CORE / 'ExternalObservation.swift', CORE / 'ExternalRouteEpoch.swift',
+            module('ExternalCore', [CORE / 'SplitLanguage.swift', CORE / 'ExternalObservation.swift', CORE / 'ExternalRouteEpoch.swift',
                    CORE / 'ExternalRouteParseDiagnostic.swift'], ['-lPolicyCore'])
             executable = folder / 'route-parser-test'
             cls.run_command(flags + links + ['-lPolicyCore', '-lExternalCore', str(Path(__file__).parent / 'fixtures/RouteParserHarness.swift'), '-o', str(executable)])
@@ -93,7 +93,7 @@ class RouteParserTests(unittest.TestCase):
         self.assertIn('process.arguments = ["-rn", "-f", "inet"]', reader)
         self.assertNotIn('print(', reader)
         self.assertNotIn('write(to:', reader)
-        sources = [CORE / 'ExternalObservation.swift', CORE / 'ExternalRouteEpoch.swift', CORE / 'ExternalRouteParseDiagnostic.swift',
+        sources = [CORE / 'SplitLanguage.swift', CORE / 'ExternalObservation.swift', CORE / 'ExternalRouteEpoch.swift', CORE / 'ExternalRouteParseDiagnostic.swift',
                    CORE / 'ExternalSystemSnapshot.swift', CLI]
         self.run_command(['swiftc', '-frontend', '-parse', '-target', 'arm64-apple-macos26.0', *map(str, sources)])
 

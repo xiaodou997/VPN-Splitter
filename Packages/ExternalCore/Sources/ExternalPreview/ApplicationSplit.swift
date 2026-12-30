@@ -337,7 +337,7 @@ final class ApplicationSplit: ObservableObject {
     }
     var locked: Bool { phase != .idle && phase != .authorizing }
     var canStop: Bool { phase == .starting || phase == .running }
-    static let extensionSettingsPath = L("系统设置 → 通用 → 登录项与扩展 → 网络扩展")
+    static var extensionSettingsPath: String { L("系统设置 → 通用 → 登录项与扩展 → 网络扩展") }
 
     func openExtensionSettings() { SMAppService.openSystemSettingsLoginItems() }
 

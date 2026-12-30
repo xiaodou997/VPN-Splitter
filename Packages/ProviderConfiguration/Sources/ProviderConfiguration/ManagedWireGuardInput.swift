@@ -28,25 +28,26 @@ public enum ManagedWireGuardInputError: String, Error, Equatable, Sendable {
     case resourceLimit = "E_MANAGED_WG_LIMIT"
     case file = "E_MANAGED_WG_FILE"
 
-    public var message: String {
+    public var message: String { message(in: .main) }
+    public func message(in bundle: Bundle) -> String {
         switch self {
-        case .configuration: return NSLocalizedString("WireGuard 配置格式或字段不合法；原文件未修改。", comment: "")
-        case .script: return NSLocalizedString("配置包含脚本钩子，已拒绝；不会执行或自动删除脚本。", comment: "")
-        case .unsupportedDirective: return NSLocalizedString("配置包含尚未支持的指令，已拒绝；不会静默忽略。", comment: "")
-        case .key: return NSLocalizedString("WireGuard 密钥格式不合法；只检查格式，不证明握手或认证成功。", comment: "")
-        case .ipv6: return NSLocalizedString("配置里没有 IPv4 地址或范围；只有 IPv6 的配置尚不支持，原文件未修改。", comment: "")
-        case .interfaceAddress: return NSLocalizedString("接口需要有效且不重复的 IPv4 单播地址，不能与端点相同。", comment: "")
-        case .endpoint: return NSLocalizedString("每个 Peer 都需要域名或 IPv4 单播端点；IPv6 端点尚不支持。", comment: "")
-        case .allowedIPs: return NSLocalizedString("Peer 的 AllowedIPs 不能为空；协议范围不会被用户规则扩大。", comment: "")
-        case .policy: return NSLocalizedString("清单里有无法识别的内容；未应用任何规则。", comment: "")
-        case .policyLimit: return NSLocalizedString("请输入 1–256 条 IPv4 CIDR 或网站，规则文本及归档各不超过 64 KiB。", comment: "")
-        case .siteLimit: return NSLocalizedString("一份清单最多打开 32 个网站。", comment: "")
-        case .wildcardLimit: return NSLocalizedString("以 *. 开头的项目最多同时打开 16 个。", comment: "")
-        case .infrastructureConflict: return NSLocalizedString("VPN 规则与端点、接口自身或保留地址冲突；不会改写明确规则来绕过冲突。", comment: "")
-        case .outsideAllowedIPs: return NSLocalizedString("指定 VPN 网段超出 Peer 的 AllowedIPs；请核对规则和原配置，不会自动扩大协议权限。", comment: "")
-        case .partialAllowedIPs: return NSLocalizedString("Peer 的 AllowedIPs 没有覆盖全部地址，不能默认走 VPN；不会自动扩大协议权限。", comment: "")
-        case .resourceLimit: return NSLocalizedString("材料或编译结果超过上限，已整体拒绝；没有部分应用。", comment: "")
-        case .file: return NSLocalizedString("请选择不超过 64 KiB 的普通 .conf 文件；不接受符号链接、目录或特殊文件。", comment: "")
+        case .configuration: return NSLocalizedString("WireGuard 配置格式或字段不合法；原文件未修改。", bundle: bundle, comment: "")
+        case .script: return NSLocalizedString("配置包含脚本钩子，已拒绝；不会执行或自动删除脚本。", bundle: bundle, comment: "")
+        case .unsupportedDirective: return NSLocalizedString("配置包含尚未支持的指令，已拒绝；不会静默忽略。", bundle: bundle, comment: "")
+        case .key: return NSLocalizedString("WireGuard 密钥格式不合法；只检查格式，不证明握手或认证成功。", bundle: bundle, comment: "")
+        case .ipv6: return NSLocalizedString("配置里没有 IPv4 地址或范围；只有 IPv6 的配置尚不支持，原文件未修改。", bundle: bundle, comment: "")
+        case .interfaceAddress: return NSLocalizedString("接口需要有效且不重复的 IPv4 单播地址，不能与端点相同。", bundle: bundle, comment: "")
+        case .endpoint: return NSLocalizedString("每个 Peer 都需要域名或 IPv4 单播端点；IPv6 端点尚不支持。", bundle: bundle, comment: "")
+        case .allowedIPs: return NSLocalizedString("Peer 的 AllowedIPs 不能为空；协议范围不会被用户规则扩大。", bundle: bundle, comment: "")
+        case .policy: return NSLocalizedString("清单里有无法识别的内容；未应用任何规则。", bundle: bundle, comment: "")
+        case .policyLimit: return NSLocalizedString("请输入 1–256 条 IPv4 CIDR 或网站，规则文本及归档各不超过 64 KiB。", bundle: bundle, comment: "")
+        case .siteLimit: return NSLocalizedString("一份清单最多打开 32 个网站。", bundle: bundle, comment: "")
+        case .wildcardLimit: return NSLocalizedString("以 *. 开头的项目最多同时打开 16 个。", bundle: bundle, comment: "")
+        case .infrastructureConflict: return NSLocalizedString("VPN 规则与端点、接口自身或保留地址冲突；不会改写明确规则来绕过冲突。", bundle: bundle, comment: "")
+        case .outsideAllowedIPs: return NSLocalizedString("指定 VPN 网段超出 Peer 的 AllowedIPs；请核对规则和原配置，不会自动扩大协议权限。", bundle: bundle, comment: "")
+        case .partialAllowedIPs: return NSLocalizedString("Peer 的 AllowedIPs 没有覆盖全部地址，不能默认走 VPN；不会自动扩大协议权限。", bundle: bundle, comment: "")
+        case .resourceLimit: return NSLocalizedString("材料或编译结果超过上限，已整体拒绝；没有部分应用。", bundle: bundle, comment: "")
+        case .file: return NSLocalizedString("请选择不超过 64 KiB 的普通 .conf 文件；不接受符号链接、目录或特殊文件。", bundle: bundle, comment: "")
         }
     }
 }

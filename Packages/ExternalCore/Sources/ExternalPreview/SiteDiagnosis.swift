@@ -112,7 +112,7 @@ struct SiteDiagnosis: Equatable {
         }
         if let v4, let rule = target.rule {
             if let issue = v4.issue {
-                sections.append(.init(family: "IPv4", title: NSLocalizedString(issue.rawValue, comment: ""), warning: issue != .empty))
+                sections.append(.init(family: "IPv4", title: SplitLanguage.current.text(issue.rawValue), warning: issue != .empty))
             } else {
                 var situation = now
                 situation.systemProxy = false // Shown once for both families.
@@ -133,7 +133,7 @@ struct SiteDiagnosis: Equatable {
         }
         if let v6 {
             if let issue = v6.issue {
-                sections.append(.init(family: "IPv6", title: NSLocalizedString(issue.rawValue, comment: ""), warning: issue != .empty))
+                sections.append(.init(family: "IPv6", title: SplitLanguage.current.text(issue.rawValue), warning: issue != .empty))
             } else {
                 let external = now.source == .app
                 let path = SiteAnswer.path(v6.ways)

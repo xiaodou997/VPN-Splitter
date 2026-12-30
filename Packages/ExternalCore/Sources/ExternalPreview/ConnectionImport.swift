@@ -82,7 +82,9 @@ struct ConnectionImport: Identifiable, Sendable {
     }
 
     static func message(_ error: any Error) -> String {
-        (error as? OVImportError)?.message ?? (error as? ManagedWireGuardInputError)?.consumerMessage ?? (error as? WGImportError)?.message ??
+        (error as? OVImportError)?.message(in: SplitLanguage.current.bundle) ??
+            (error as? ManagedWireGuardInputError)?.consumerMessage ??
+            (error as? WGImportError)?.message(in: SplitLanguage.current.bundle) ??
             (error as? ManagedTransferError).map { _ in L("没有保存。请确认这台 Mac 已解锁、磁盘空间足够，然后重试。") } ??
             L("没有保存这个连接。请重试。")
     }

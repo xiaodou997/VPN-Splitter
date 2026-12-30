@@ -12,6 +12,111 @@ import ExternalCore
                      verifiedCode: Data(repeating: number, count: 20), team: team, version: "\(number).0")
     }
 
+    func testLocalBuildRequiresExplicitConsentForThisListRowAndCode() async throws {
+        let house = try House(); defer { house.cleanup() }
+        try await house.saved()
+        let p = house.product
+        var app = build(1, team: nil)
+        app.identity = .localBuild
+        var update = build(2, team: nil)
+        update.identity = .localBuild
+        update.version = app.version
+        house.installed = [app]
+        let selection = ApplicationFixture.rule
+        let checked = [app.id: try XCTUnwrap(ApplicationFamily([app]))]
+        let before = try XCTUnwrap(p.appCheckKey.list)
+        do {
+            try await p.saveApplications([selection], replacing: nil, expected: checked, snapshot: before)
+            XCTFail("must ask first")
+        } catch let issues as ApplicationIssues {
+            XCTAssertEqual(issues.items.first?.reason, .localBuild)
+        }
+        house.installed = [update]
+        do {
+            try await p.saveApplications([selection], replacing: nil, expected: checked, snapshot: before, confirmedLocal: true)
+            XCTFail("replaced during confirmation")
+        } catch ExternalProfileError.staleRevision {}
+        XCTAssertTrue(p.rules.isEmpty)
+        house.installed = [app]
+        try await p.saveApplications([selection], replacing: nil, expected: checked, snapshot: before, confirmedLocal: true)
+        try await house.saved()
+        let saved = try XCTUnwrap(p.lists.lists?.saved(.except))
+        let defaults = house.base.defaults
+        func inventory(_ apps: [ExternalInstalledApplication]) throws -> ApplicationReview {
+            try ApplicationReview(selection: ApplicationSelection(saved), installed: apps, defaults: defaults)
+        }
+        let review = try inventory([app])
+        XCTAssertEqual(review.total, 1)
+        let sources = try review.plan(interfaceIndex: 2).sourceIndex()
+        XCTAssertEqual(sources.match(identifier: app.id, code: app.verifiedCode!), .verified(owner: app.id, slot: 0))
+        XCTAssertEqual(sources.match(identifier: app.id, code: update.verifiedCode!), .unverified)
+        XCTAssertThrowsError(try inventory([update]))
+        XCTAssertThrowsError(try inventory([build(1)]))
+        XCTAssertThrowsError(try inventory([app, update]))
+        XCTAssertThrowsError(try inventory([app, build(3)]))
+        var changed = app
+        changed.identity = .changedResources
+        XCTAssertThrowsError(try inventory([changed]))
+        var helper = app
+        helper.components = [.init(name: "Helper", identifier: "example.helper", code: app.verifiedCode!, kind: "app")]
+        XCTAssertThrowsError(try inventory([helper]))
+        XCTAssertThrowsError(try ApplicationReview(selection: ApplicationSelection(saved), installed: [app]))
+        XCTAssertThrowsError(try ApplicationReview(selection: ApplicationSelection(ApplicationFixture.saved(saved.list.rules)),
+                                                   installed: [app], defaults: defaults))
+        var anotherRow = saved.list
+        anotherRow.rules = [RuleApplication(name: app.displayName, identifier: app.id).rule(UUID())]
+        XCTAssertEqual(ApplicationAudit(list: anotherRow, installed: [app], defaults: defaults).issues.first?.reason, .localBuild)
+        let prefs = try XCTUnwrap(defaults.persistentDomain(forName: house.base.suite))
+        XCTAssertFalse(String(describing: prefs).contains("/synthetic/"))
+        let binding = try XCTUnwrap(prefs.values.compactMap { ($0 as? [String: Any])?["build"] as? Data }.first)
+        XCTAssertNotEqual(binding, app.verifiedCode)
+        house.installed = [update]
+        await p.checkApplications()
+        XCTAssertEqual(p.appIssues.first?.reason, .localBuild)
+        try await p.saveApplications([selection], replacing: selection,
+                                     expected: [app.id: try XCTUnwrap(ApplicationFamily([update]))],
+                                     snapshot: saved.list, confirmedLocal: true)
+        XCTAssertNoThrow(try inventory([update]))
+        XCTAssertThrowsError(try inventory([app]))
+        XCTAssertNil(p.current)
+    }
+
+    func testOnlySaveUnsignedAsDisabledAndNeverCompileIt() async throws {
+        let house = try House(); defer { house.cleanup() }
+        try await house.saved()
+        let p = house.product
+        var app = build(1, team: nil)
+        app.identity = .unsigned
+        app.verifiedCode = nil
+        let family = try XCTUnwrap(ApplicationFamily([app]))
+        XCTAssertNil(family.problem)
+        XCTAssertTrue(family.components.isEmpty)
+        house.installed = [app]
+        let list = try XCTUnwrap(p.appCheckKey.list)
+        let rule = ApplicationFixture.rule
+        let checked = [app.id: family]
+        do {
+            try await p.saveApplications([rule], replacing: nil, expected: checked, snapshot: list)
+            XCTFail("unsigned save without confirmation")
+        } catch let issues as ApplicationIssues {
+            XCTAssertEqual(issues.items.first?.reason, .unsigned)
+        }
+        try await p.saveApplications([rule], replacing: nil, expected: checked, snapshot: list, confirmedLocal: true)
+        try await house.saved()
+        XCTAssertEqual(p.rules.count, 1)
+        XCTAssertFalse(p.rules[0].enabled)
+        await p.checkApplications()
+        XCTAssertTrue(p.appIssues.isEmpty)
+        try p.editor.enable(p.rules[0], true)
+        try await house.saved()
+        await p.checkApplications()
+        XCTAssertEqual(p.appIssues.first?.reason, .unsigned)
+        let saved = try XCTUnwrap(p.lists.lists?.saved(.except))
+        let selection = try ApplicationSelection(saved)
+        XCTAssertThrowsError(try ApplicationReview(selection: selection, installed: [app], defaults: house.base.defaults))
+        XCTAssertNil(p.current)
+    }
+
     func testVersionsNeedOneLocalDecisionAndMatchOnlyVerifiedBuilds() async throws {
         let f = ApplicationFixture(); defer { f.cleanup() }
         let selection = try ApplicationSelection(f.document)
@@ -31,7 +136,13 @@ import ExternalCore
         XCTAssertEqual(index.match(identifier: a.id, code: a.verifiedCode!), .verified(owner: a.id, slot: 0))
         XCTAssertEqual(index.match(identifier: b.id, code: b.verifiedCode!), .verified(owner: a.id, slot: 1))
         XCTAssertEqual(index.match(identifier: b.id, code: build(3).verifiedCode!), .unverified)
+        let originalLanguage = SplitLanguage.current
+        defer { originalLanguage.apply() }
+        SplitLanguage.english.apply()
         try result.checkInventory(review([a, b]))
+        var renamed = a
+        renamed.version = "changed"
+        XCTAssertThrowsError(try result.checkInventory(review([renamed, b])))
         XCTAssertThrowsError(try result.checkInventory(review([a, build(3)])))
         XCTAssertThrowsError(try review([build(3, team: "OTHER")]))
         XCTAssertThrowsError(try review([a, build(2, team: "OTHER")]))

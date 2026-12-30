@@ -77,5 +77,8 @@ extension RuleApplication {
 
 /// SwiftUI localizes literal view titles itself. Use the same table for model strings
 /// and AppKit commands. Never turn user-provided text into a localization key.
-func L(_ value: String.LocalizationValue) -> String { String(localized: value) }
+func L(_ value: String.LocalizationValue) -> String {
+    let language = SplitLanguage.current
+    return String(localized: value, bundle: language.bundle, locale: language.locale)
+}
 #endif
