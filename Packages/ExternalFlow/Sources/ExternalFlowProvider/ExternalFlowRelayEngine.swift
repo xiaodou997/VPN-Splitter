@@ -181,7 +181,12 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
             }
             if let web = lease.web {
                 guard s.available.contains(where: { $0.index == Int(web.tunnel) }),
-                      web.entries.allSatisfy({ ExternalPlanner.publicApplicationHost(.init(rawValue: $0.address)) })
+                      web.entries.allSatisfy({ entry in
+                          switch entry.address {
+                          case .v4(let raw): ExternalPlanner.publicApplicationHost(.init(rawValue: raw))
+                          case .v6(let raw): s.dualStack && ExternalIPv6Target.allowed(.init(rawValue: raw))
+                          }
+                      })
                 else { throw ApplicationFlowError.unavailable }
             }
             if request.sequence == 0 {
@@ -354,7 +359,7 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
             case .refuse: ticket.refuse = true
             default:
                 guard missing, let web = ticket.web,
-                      let check = match.candidate(web, now: WebCandidates.now) else { return nil }
+                      let check = match.candidate(web, now: WebCandidates.now, ipv6: ticket.ipv6) else { return nil }
                 counters.webCandidate()
                 guard ticket.original != nil, let source = flow.networkInterface,
                       nw_interface_get_index(source) == web.tunnel else {
@@ -481,6 +486,7 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
     private func webSnapshot(_ ticket: Admission) -> WebCandidates? {
         state.withLock { s in
             guard s.generation == ticket.generation, s.valid, !s.paused else { return nil }
+            if let ipv6 = ticket.ipv6, s.ipv6?.revision != ipv6.revision { return nil }
             return s.lease?.web
         }
     }
@@ -527,15 +533,15 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
                 }) else { throw ApplicationFlowError.unavailable }
                 let name = try await local.readName(port: check.port)
                 guard let snapshot = webSnapshot(ticket) else { throw ApplicationFlowError.expired }
-                if let row = check.directRow(name, current: snapshot, now: WebCandidates.now) {
+                if let row = check.directRow(name, current: snapshot, now: WebCandidates.now, ipv6: ticket.ipv6) {
                     // Never retry a failed grant through an unbound socket.
-                    try await ticket.routes?.require(endpoint, flow: id)
+                    if case .v4 = check.address { try await ticket.routes?.require(endpoint, flow: id) }
                     guard let latest = webSnapshot(ticket),
-                          check.directRow(name, current: latest, now: WebCandidates.now) == row else {
+                          check.directRow(name, current: latest, now: WebCandidates.now, ipv6: ticket.ipv6) == row else {
                         throw ApplicationFlowError.expired
                     }
                     counters.matchedRow(row)
-                    counters.webDecision(.confirmed)
+                    counters.webDecision(ticket.ipv6 == nil ? .confirmed : .confirmedIPv6)
                     parameters.requiredInterface = interface
                 } else {
                     counters.aside(id)

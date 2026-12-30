@@ -18,7 +18,7 @@ enum ApplicationSplitFailure: Error {
     case originalRoute, noDirectRoute, handshake, repeatedFailures, scopeRecovery, leftover, signer, removal, checkRefused, configurationRefused, regions
     var message: String {
         switch self {
-        case .web: L("网页识别试用未能启动或续期。请确认扩展已更新，或在高级设置关闭试用。")
+        case .web: L("网页域名识别未能启动或续期。请确认扩展已更新，或在「设置 → 高级」关闭网页域名识别后重试。")
         case .orderConflict: L("组件设置中有应用指定了跟随原 VPN。请在「设置 → 高级 → 组件」取消该指定，再按顺序分流。")
         case .ipv6Unavailable: L("无法确认原 VPN 和物理网卡的 IPv6 路径，或扩展没有确认规则。分流已停止。可以在「设置 → 高级」关闭 IPv6 试用，再用 IPv4。")
         case .checkRefused: L("开启前要试着直接连接 223.5.5.5，但系统正用它做 DNS，或另有程序指定了它走哪条路，所以没有开启。请换一个 DNS 后再试。")
@@ -226,7 +226,13 @@ final class ApplicationSplit: ObservableObject {
     private(set) var components: [UUID: [ComponentRow]] = [:]
     private(set) var assignments: [UUID: ApplicationFlowPlan.Delivery] = [:]
     @Published private(set) var orderedHits: [Int]?
-    @Published var webTrial = false
+    private static let webKey = "splitWebRecognition"
+    @Published private(set) var webRecognition: Bool
+    func setWebRecognition(_ enabled: Bool) {
+        guard phase == .idle, webRecognition != enabled else { return }
+        defaults.set(enabled, forKey: Self.webKey)
+        webRecognition = enabled
+    }
     @Published private(set) var webCounts: WebCounts?
     @Published private(set) var webQueries = 0
     var webServices: NameServices = .system
@@ -401,6 +407,7 @@ final class ApplicationSplit: ObservableObject {
         self.regions = regions
         self.port = port
         self.defaults = defaults
+        webRecognition = defaults.object(forKey: Self.webKey) as? Bool ?? true
         self.changes = changes
         self.routes = routes
         self.resolve = resolve
@@ -518,8 +525,7 @@ final class ApplicationSplit: ObservableObject {
                 let watchesWildcards = selection.destinations.contains { $0.kind == .domainSuffix }
                 let tunnel6 = selection.dual ? initial.vpn.linkIndex : nil
                 guard !selection.dual || (generation != nil && tunnel6 != nil) else { throw ApplicationSplitFailure.ipv6Unavailable }
-                let trial = try webTrial ? OrderedWebSession(selection, tunnel: initial.vpn.linkIndex, services: webServices) : nil
-                web = trial
+                web = try webRecognition ? OrderedWebSession(selection, tunnel: initial.vpn.linkIndex, services: webServices) : nil
                 let fresh = try await resolve(selection)
                 let checked: ApplicationFlowPlan
                 if let review { checked = try review.rechecked(fresh, interfaceIndex: index, ipv6Tunnel: tunnel6) }
@@ -599,24 +605,26 @@ final class ApplicationSplit: ObservableObject {
                     // The extension keeps this message until a connection needs an
                     // address, so a new one does not wait for the next round.
                     guard generation == routes.ipv6.generation else { throw ApplicationSplitFailure.changed }
-                    if sequence > 0 { try await trial?.tick(routes) }
+                    if sequence > 0 { try await web?.tick(routes) }
                     let snapshot = selection.dual ? routes.ipv6.snapshot : nil
                     let request = ApplicationFlowRequest(session: id, sequence: sequence, plan: sequence == 0 ? plan : nil,
                                                          granted: batch, refused: refused,
-                                                         hold: plan.scoped && sequence > 0 ? (trial != nil ? 250 : watchesWildcards ? 400 : Self.hold) : nil,
-                                                         ipv6: snapshot, web: trial?.snapshot)
+                                                         hold: plan.scoped && sequence > 0 ? (web != nil ? 250 : watchesWildcards ? 400 : Self.hold) : nil,
+                                                         ipv6: snapshot, web: web?.snapshot)
                     let asked = ContinuousClock.now
                     let response: ApplicationFlowReply
                     do { response = try await port.exchange(request) }
                     catch where selection.dual && !Task.isCancelled { throw ApplicationSplitFailure.ipv6Unavailable }
-                    catch where trial != nil && !Task.isCancelled { throw ApplicationSplitFailure.web }
+                    catch where web != nil && !Task.isCancelled { throw ApplicationSplitFailure.web }
                     try Task.checkCancellation()
-                    if trial != nil && response.webCounts == nil { throw ApplicationSplitFailure.web }
+                    if web != nil, response.webCounts == nil || (selection.dual && response.webCounts?.confirmedIPv6 == nil) {
+                        throw ApplicationSplitFailure.web
+                    }
                     show(try response.verified(for: request, plan: plan), response)
-                    if let trial, let sent = request.web {
-                        trial.acknowledge(sent)
-                        if sequence == 0 { try await trial.start(routes, baseline: initial) }
-                        if webQueries != trial.queries { webQueries = trial.queries }
+                    if let web, let sent = request.web {
+                        web.acknowledge(sent)
+                        if sequence == 0 { try await web.start(routes, baseline: initial) }
+                        if webQueries != web.queries { webQueries = web.queries }
                     }
                     if let snapshot, let generation, !routes.ipv6.ready {
                         routes.ipv6.acknowledge(snapshot, generation: generation)
@@ -635,11 +643,11 @@ final class ApplicationSplit: ObservableObject {
                         try Task.checkCancellation()
                     }
                     try Task.checkCancellation()
-                    if phase != .running && (trial?.ready ?? true) { phase = .running }
+                    if phase != .running && (web?.ready ?? true) { phase = .running }
                     sequence += 1
                     if response.requested.isEmpty && response.released.isEmpty {
                         // Only an answer that came back early leaves anything to wait for.
-                        let pause = (trial != nil || plan.scoped ? .milliseconds(180) : watchesWildcards ? .milliseconds(400) : .seconds(2)) - (ContinuousClock.now - asked)
+                        let pause = (web != nil || plan.scoped ? .milliseconds(180) : watchesWildcards ? .milliseconds(400) : .seconds(2)) - (ContinuousClock.now - asked)
                         if pause > .zero { try await Task.sleep(for: pause) }
                     }
                 }

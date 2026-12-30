@@ -204,6 +204,7 @@ final class SplitRemovalTests: XCTestCase {
         try manager.createSymbolicLink(at: link, withDestinationURL: other); try Data().write(to: file)
         let suite = UUID().uuidString, defaults = try XCTUnwrap(UserDefaults(suiteName: suite)); defer { defaults.removePersistentDomain(forName: suite) }
         defaults.set(true, forKey: "kept")
+        defaults.set(false, forKey: "splitWebRecognition")
         for folder in [link, other, file] {
             do { try await SplitData(folders: [folder], defaults: defaults, domain: suite).remove(nil); XCTFail(folder.lastPathComponent) }
             catch { XCTAssertEqual(error as? SplitRemoval.Failure, .data) }
@@ -213,6 +214,7 @@ final class SplitRemovalTests: XCTestCase {
         try manager.createSymbolicLink(at: mine.appendingPathComponent("link"), withDestinationURL: other)
         try await SplitData(folders: [mine, root.appendingPathComponent(SplitData.prefix + "Missing")], defaults: defaults, domain: suite).remove(nil)
         XCTAssertFalse(manager.fileExists(atPath: mine.path)); XCTAssertFalse(defaults.bool(forKey: "kept"))
+        XCTAssertNil(defaults.object(forKey: "splitWebRecognition"))
         XCTAssertTrue(manager.fileExists(atPath: other.appendingPathComponent("file").path))
     }
 

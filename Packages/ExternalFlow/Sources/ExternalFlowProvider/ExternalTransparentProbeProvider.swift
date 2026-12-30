@@ -66,12 +66,15 @@ final class ProbeCounters: @unchecked Sendable {
     private var orderedTotal = 0
     private var web = WebCounts()
     func webCandidate() { lock.withLock { web.candidates = min(10_000_000, web.candidates + 1) } }
-    enum WebResult { case confirmed, original, unavailable }
+    enum WebResult { case confirmed, confirmedIPv6, original, unavailable }
     func webDecision(_ result: WebResult) {
         lock.withLock {
             guard web.confirmed + web.original + web.unavailable < web.candidates else { return }
             switch result {
             case .confirmed: web.confirmed += 1
+            case .confirmedIPv6:
+                web.confirmed += 1
+                web.confirmedIPv6 = (web.confirmedIPv6 ?? 0) + 1
             case .original: web.original += 1
             case .unavailable: web.unavailable += 1
             }
@@ -147,6 +150,8 @@ final class ProbeCounters: @unchecked Sendable {
     /// `slots`: the parts of the applications, then the regions.
     func recordRulesLoaded(_ count: Int, slots: Int = 0, dualSources: Int? = nil, orderedRows: Int? = nil) {
         lock.lock(); defer { lock.unlock() }
+        web = WebCounts()
+        if dualSources != nil { web.confirmedIPv6 = 0 }
         orderedHits = orderedRows.map { Array(repeating: 0, count: $0) }
         orderedTotal = 0
         sourceHits = Array(repeating: 0, count: slots)

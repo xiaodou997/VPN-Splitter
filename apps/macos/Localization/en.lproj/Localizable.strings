@@ -816,7 +816,7 @@
 "两条规则都匹配时听哪条？" = "Which rule wins?";
 "只看顺序。把「*.github.com 走 VPN」放在「Chrome 直连」前，Chrome 访问 GitHub 会走 VPN。把 Chrome 移到前面，它访问 GitHub 也会直连。拖动或点行末菜单可调整顺序。「试算」列出所有匹配项，不访问网站。点「优先」会改变方案顺序，点「更多 → 撤销规则修改」可恢复上一次调整。" = "The first match wins. Put “*.github.com via VPN” before “Chrome direct” to route GitHub through the VPN in Chrome. Move Chrome first to go direct. Drag rows or use their menus to reorder. Test lists matches offline. Prioritize changes the order. More → Undo Rule Change reverses the last edit.";
 "什么时候用有序分流？" = "When is ordered routing used?";
-"指定应用访问特定目标，或同时设置两种走法时，试用有序分流。只处理能接管的新 TCP 和 UDP 连接。网站匹配取决于系统有没有提供域名，无法判断时不会主动改为直连。使用默认直连的配置文件时，代理没有运行的流量可能直连。" = "App-specific destinations or a mix of routes use the ordered routing trial. It handles only new TCP and UDP connections it can intercept. Site rules depend on hostnames supplied by macOS. An uncertain match does not force direct access. With a direct-by-default VPN profile, traffic outside the proxy may go direct.";
+"同时设置两种走法或限定应用和目标时，按顺序判断新连接。用 VPN 应用时，若系统缺少域名，可自动核对直连网站的 DNS 地址和网页连接里的名称。加密名称和复用连接可能无法识别。用默认直连的配置文件时，代理未运行的流量可能直连。" = "Mixed paths and app-specific destinations use ordered rules for new connections. With a VPN app, missing names can be checked against DNS addresses and the name in a new web connection for direct sites. Encrypted names and reused connections may not be recognized. With a default-direct VPN file, traffic outside the proxy may go direct.";
 "怎样一起改多条规则？" = "How can I edit multiple rules?";
 "点「更多 → 批量管理」，选择多行后改走法、启停或移除。遇到不兼容的规则，整批保持原样。" = "Choose More → Manage Multiple Rules. Select rows to change routes, enable, disable or remove them. An incompatible change leaves the whole batch unchanged.";
 "本次匹配次数代表什么？" = "What do match counts mean?";
@@ -1115,11 +1115,13 @@
 "请补充目标 IP 或目的地区。" = "Enter the IP or choose the destination region.";
 "请补充访问域名。" = "Enter the destination domain.";
 "请先选择应用、输入目标或选择地区。" = "Select an app, enter a target or choose a region first.";
-"网页识别试用未能启动或续期。请确认扩展已更新，或在高级设置关闭试用。" = "The website trial could not start or renew. Check the extension version or turn off the trial in Advanced.";
+"网页域名识别未能启动或续期。请确认扩展已更新，或在「设置 → 高级」关闭网页域名识别后重试。" = "Website recognition could not start or renew. Check the extension version or turn off website recognition in Settings → Advanced and try again.";
 "与默认走法相同" = "Same as default";
-"网页识别试用仅核对新的 IPv4 网页连接。请在「连接与规则」查看计数。" = "The website trial checks new IPv4 web connections. See Connections and Rules for counts.";
-"试用网页域名识别" = "Try website name detection";
-"仅用于 IPv4 混合规则。临时接收直连通配符的 DNS 查询，在本机核对 TCP 80 和 443 的首个请求或握手，不保存内容。加密名称可能无法识别，部分连接可能失败。与 IPv6 试用互斥，关闭分流后可切换，退出后重置。" = "For mixed IPv4 rules. Temporarily handles DNS for direct wildcards and checks initial HTTP requests or TLS handshakes on TCP ports 80 and 443 locally. No content is saved. Encrypted names may be unavailable and connections may fail. Turn off splitting and the IPv6 trial first. Resets on quit.";
+"自动识别 IPv4 网页域名。可在「连接与规则」查看计数。" = "Automatic IPv4 website recognition. See Connections and Rules for counts.";
+"自动识别网页域名" = "Automatically recognize website names";
+"混合规则中有直连网站时，临时接收通配符的 DNS 查询，在本机核对 TCP 80 和 443 的首个请求或握手，不保存内容。可与 IPv6 试用同时开启。遇到兼容问题时，先停止分流再关闭此项。" = "For direct sites in mixed rules, temporarily handles wildcard DNS queries and checks the first request or handshake on TCP ports 80 and 443 locally. No content is saved. Works alongside the IPv6 trial. If a site has trouble, stop splitting before turning this off.";
 "通配符查询 %lld 次，候选 %lld 次，确认直连规则 %lld 次，选用原隧道 %lld 次，无法核对 %lld 次。" = "%lld wildcard lookups, %lld candidates, %lld direct rules confirmed, %lld original tunnel selections, %lld unchecked.";
 "部分应用与默认走法相同。可复制方案后检查这些行。只保留直连规则会改为按地址分流，共用地址的网站可能一起直连。" = "Some app rules match the default. Review them in a copy of this plan. Keeping only direct rules switches to address routing and may affect other sites on the same IP.";
-"试用会核对部分网页连接。加密名称、连接复用或缺少 DNS 记录时，仍可能跟随原 VPN。" = "The trial checks eligible web connections. Encrypted names, connection reuse or missing DNS records may leave traffic on the original VPN.";
+"自动识别只核对新的网页连接。加密名称、连接复用或缺少 DNS 记录时，仍可能跟随原 VPN。" = "Only new web connections can be checked. Encrypted names, connection reuse or missing DNS records may leave traffic on the original VPN.";
+"自动识别 IPv4 和 IPv6 网页域名。可在「连接与规则」查看计数。" = "Automatic IPv4 and IPv6 website recognition. See Connections and Rules for counts.";
+"网页直连规则确认次数　IPv4 %lld · IPv6 %lld" = "Direct website matches   IPv4 %lld · IPv6 %lld";

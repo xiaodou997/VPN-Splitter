@@ -292,7 +292,9 @@ public struct ApplicationFlowReply: Codable, Sendable {
     public func verified(for request: ApplicationFlowRequest, plan: ApplicationFlowPlan) throws -> ExternalFlowProbeReport {
         _ = try report.validated()
         guard request.web?.revision == webRevision, (webCounts != nil) == (request.web != nil),
-              webCounts?.valid != false else { throw ApplicationFlowError.wrongSession }
+              webCounts?.valid != false,
+              (webCounts?.confirmedIPv6 != nil) == (request.web != nil && request.ipv6 != nil)
+        else { throw ApplicationFlowError.wrongSession }
         if let orderedHits {
             guard plan.order != nil, (1...256).contains(orderedHits.count),
                   orderedHits.allSatisfy({ (0...10_000_000).contains($0) }),

@@ -168,6 +168,10 @@ struct RuleOverview: View {
                 }
             }
             if product.webApplies, let stats = product.split.webCounts {
+                if let six = stats.confirmedIPv6 {
+                    Text(L("网页直连规则确认次数　IPv4 \(stats.confirmed - six) · IPv6 \(six)"))
+                        .font(.callout.monospacedDigit()).fixedSize(horizontal: false, vertical: true)
+                }
                 Text(L("通配符查询 \(product.split.webQueries) 次，候选 \(stats.candidates) 次，确认直连规则 \(stats.confirmed) 次，选用原隧道 \(stats.original) 次，无法核对 \(stats.unavailable) 次。"))
                     .font(.callout).fixedSize(horizontal: false, vertical: true)
             }

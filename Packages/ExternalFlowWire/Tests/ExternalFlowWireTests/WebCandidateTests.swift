@@ -37,6 +37,53 @@ final class WebCandidateTests: XCTestCase {
         XCTAssertThrowsError(try old.accept(request(1, 0, []), now: .now))
     }
 
+    func testDualTablesRequireTheSameTunnelAndDistinctAddressFamilies() throws {
+        let dual = ApplicationFlowPlan(applications: [], interfaceIndex: 7, ipv6Tunnel: 42, order: Data([1]))
+        let addresses = IPv6Destinations(revision: 0, blocks: [])
+        var lease = ApplicationFlowLease(session: session, now: .now)
+        let start = ApplicationFlowRequest(session: session, sequence: 0, plan: dual, ipv6: addresses, web: first)
+        try lease.accept(start, now: .now)
+        let raw = UInt128(0x2400) << 112 | 0x02030405
+        let expiry = WebCandidates.now + 50
+        let four = WebCandidates.Entry(0x02030405, key: key, until: expiry)
+        let six = WebCandidates.Entry(.v6(raw), key: key, until: expiry)
+        let snapshot = WebCandidates(tunnel: 42, revision: 1, entries: [four, six])
+        XCTAssertThrowsError(try snapshot.validate(after: first, plan: plan))
+        let renewal = ApplicationFlowRequest(session: session, sequence: 1, ipv6: addresses, web: snapshot)
+        let decoded = try ApplicationFlowRequest.read(JSONEncoder().encode(renewal))
+        try lease.accept(decoded, now: .now)
+        XCTAssertEqual(lease.web, snapshot)
+        XCTAssertNotEqual(four.address, six.address)
+        XCTAssertThrowsError(try JSONEncoder().encode(WebCandidates.Address.v6(1)))
+        XCTAssertThrowsError(try JSONDecoder().decode(WebCandidates.Address.self, from: Data("\"2400::1\"".utf8)))
+        func reply(_ values: WebCounts) -> ApplicationFlowReply {
+            .init(request: renewal, report: .init(), sourceHits: [0], respondingFlows: [0],
+                  ipv6ApplicationHits: [], webCounts: values)
+        }
+        var counters = WebCounts()
+        XCTAssertThrowsError(try reply(counters).verified(for: renewal, plan: dual))
+        counters.confirmedIPv6 = 1
+        XCTAssertThrowsError(try reply(counters).verified(for: renewal, plan: dual))
+        counters.candidates = 1
+        counters.confirmed = 1
+        XCTAssertNoThrow(try reply(counters).verified(for: renewal, plan: dual))
+    }
+
+    func testDualRenewalFitsTheExistingMessageBudget() throws {
+        let raw = UInt128(0x2400) << 112
+        let entries = (0..<WebCandidates.limit).map {
+            WebCandidates.Entry(.v6(raw + UInt128($0)), key: key, until: WebCandidates.now + 60)
+        }
+        let six = IPv6Destinations(revision: 1, blocks: (0..<IPv6Destinations.limit).map {
+            "2400:ffff:ffff:ffff:ffff:ffff:ffff:" + String(0x1000 + $0, radix: 16) + "/128"
+        })
+        let request = ApplicationFlowRequest(session: session, sequence: 1, ipv6: six,
+            web: .init(tunnel: 42, revision: 1, entries: entries))
+        let data = try JSONEncoder().encode(request)
+        XCTAssertLessThan(data.count, ApplicationFlowRequest.maximumBytes)
+        XCTAssertEqual(try ApplicationFlowRequest.read(data).web, request.web)
+    }
+
     func testMixedVersionsAndOtherModesCannotEnableTheTrial() throws {
         let start = ApplicationFlowRequest(session: session, sequence: 0, plan: plan, web: first)
         func reply(_ counts: WebCounts?) -> ApplicationFlowReply {
@@ -48,7 +95,7 @@ final class WebCandidateTests: XCTestCase {
         bad.confirmed = 1
         XCTAssertThrowsError(try reply(bad).verified(for: start, plan: plan))
         for other in [ApplicationFlowPlan(applications: [], tunnel: .through, order: Data([1])),
-                      .init(applications: [], interfaceIndex: 7, ipv6Tunnel: 42, order: Data([1])),
+                      .init(applications: [], interfaceIndex: 7, ipv6Tunnel: 43, order: Data([1])),
                       .init(applications: [], regions: ["CN"], interfaceIndex: 7)] {
             XCTAssertThrowsError(try first.validate(after: nil, plan: other))
         }

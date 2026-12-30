@@ -6,17 +6,19 @@ import ExternalFlowWire
 import PolicyCore
 import ProviderConfiguration
 
-/// One optional companion of an ordered IPv4 application session. Has no API
+/// Name checks for an ordered external application session. Has no API
 /// to add routes. A forwarded answer is never synthesized or stripped of HTTPS records.
 @MainActor final class OrderedWebSession {
     private let domains: [String]
     private let bases: [String]
     private let services: NameServices
     private let resolve: SiteLookup.Resolve
+    private let resolve6: SiteLookup6.Resolve?
     private var listener: (any NameListening)?
     private var joined = false
     private var closed = false
     private var lookup: SiteLookup?
+    private var lookup6: SiteLookup6?
     private var nextLookup: UInt64 = 0
     private(set) var snapshot: WebCandidates
     private(set) var queries = 0
@@ -33,17 +35,19 @@ import ProviderConfiguration
     }
 
     init?(_ selection: ApplicationSelection, tunnel: UInt32?, services: NameServices = .system,
-          resolve: @escaping SiteLookup.Resolve = ExternalSystemResolver.resolveIPv4) throws {
+          resolve: @escaping SiteLookup.Resolve = ExternalSystemResolver.resolveIPv4,
+          resolve6: @escaping SiteLookup6.Resolve = ExternalSystemResolver.siteIPv6) throws {
         let sites = selection.order.filter { $0.path(.except) == .direct }
         domains = Set(sites.filter { $0.kind == .domain }.map(\.target)).sorted()
         bases = Set(sites.filter { $0.kind == .domainSuffix }.map(\.target)).sorted()
         guard !domains.isEmpty || !bases.isEmpty else { return nil }
-        guard selection.way == .except, !selection.dual, let tunnel, tunnel != 0,
+        guard selection.way == .except, let tunnel, tunnel != 0,
               domains.count <= ExternalSites.maximumNames, bases.count <= Wildcard.maximum else {
             throw ApplicationSplitFailure.web
         }
         self.services = services
         self.resolve = resolve
+        self.resolve6 = selection.dual ? resolve6 : nil
         snapshot = .init(tunnel: tunnel, revision: 0, entries: [])
     }
 
@@ -68,11 +72,18 @@ import ProviderConfiguration
         guard !closed, let listener, Wildcard.base(of: query.name, in: bases) != nil else { return query.refusal }
         let own = NameServer("127.0.0.1", port: listener.port)
         guard let reply = await services.forward(query, own), query.matches(reply) else { return query.failure }
-        guard !closed, query.kind == .ipv4,
-              case .addresses(let found) = ManagedDNSMessage.reply(reply, to: query.name, .ipv4, id: query.id)
+        guard !closed else { return reply }
+        let family: ManagedDNSMessage.Family
+        switch query.kind {
+        case .ipv4: family = .ipv4
+        case .ipv6 where resolve6 != nil: family = .ipv6
+        default: return reply
+        }
+        guard case .addresses(let found) = ManagedDNSMessage.reply(reply, to: query.name, family, id: query.id)
         else { return reply }
         queries = min(10_000_000, queries + 1)
-        remember(query.name, Array(found.ipv4))
+        if family == .ipv4 { remember(query.name, Array(found.ipv4)) }
+        else { rememberIPv6(query.name, Array(found.ipv6)) }
         let revision = snapshot.revision
         // One bounded wait for the existing lease exchange. If it stalls, the
         // original DNS answer is still usable on the old path.
@@ -100,21 +111,49 @@ import ProviderConfiguration
         if let values = lookup?.answers {
             lookup = nil
             for name in domains { remember(name, values[name] ?? [], now: now) }
-            if firstLookupRevision == nil { firstLookupRevision = snapshot.revision }
         }
-        if !domains.isEmpty, lookup == nil, now >= nextLookup {
+        if let values = lookup6?.answers {
+            lookup6 = nil
+            for name in domains { rememberIPv6(name, values[name] ?? [], now: now) }
+        }
+        if firstLookupRevision == nil, nextLookup != 0, lookup == nil, lookup6 == nil {
+            firstLookupRevision = snapshot.revision
+        }
+        if !domains.isEmpty, now >= nextLookup {
             nextLookup = now + 45
-            lookup = SiteLookup(domains, resolve)
+            if lookup == nil { lookup = SiteLookup(domains, resolve) }
+            if let resolve6, lookup6 == nil { lookup6 = SiteLookup6(domains, resolve6) }
         }
     }
 
     func remember(_ name: String, _ addresses: [IPv4Address], now: UInt64 = WebCandidates.now) {
+        let ips = Set(addresses.filter(ExternalPlanner.publicApplicationHost)).sorted().prefix(8)
+        remember(name, entries: ips.map { .v4($0.rawValue) }, now: now)
+    }
+
+    func rememberIPv6(_ name: String, _ addresses: [IPv6Address], now: UInt64 = WebCandidates.now) {
+        guard resolve6 != nil else { return }
+        let ips = Set(addresses.filter(ExternalIPv6Target.allowed)).sorted().prefix(8)
+        remember(name, entries: ips.map { .v6($0.rawValue) }, now: now)
+    }
+
+    private func remember(_ name: String, entries: [WebCandidates.Address], now: UInt64) {
         guard !closed, domains.contains(name) || Wildcard.base(of: name, in: bases) != nil,
               let key = OrderedRules.names(name)?.first else { return }
-        let ips = Set(addresses.filter(ExternalPlanner.publicApplicationHost).map(\.rawValue).sorted().prefix(8))
-        var next = snapshot.entries.filter { $0.until > now && !($0.key == key && ips.contains($0.address)) }
-        next += ips.sorted().map { .init($0, key: key, until: now + WebCandidates.lifetime) }
-        replace(Array(next.suffix(WebCandidates.limit)))
+        var next = snapshot.entries.filter { $0.until > now && !($0.key == key && entries.contains($0.address)) }
+        next += entries.map { .init($0, key: key, until: now + WebCandidates.lifetime) }
+        // Share unused space, but a burst of AAAA answers must not evict
+        // the last A answer (or vice versa). Oldest in the larger family first.
+        while next.count > WebCandidates.limit {
+            let four = next.count { if case .v4 = $0.address { true } else { false } }
+            let evictFour = four > WebCandidates.limit / 2
+            let index = next.firstIndex { item in
+                if case .v4 = item.address { return evictFour }
+                return !evictFour
+            }
+            next.remove(at: index ?? 0)
+        }
+        replace(next)
     }
 
     private func replace(_ entries: [WebCandidates.Entry]) {
@@ -125,6 +164,7 @@ import ProviderConfiguration
     func stop(_ routes: RouteSession) async throws {
         closed = true
         lookup = nil
+        lookup6 = nil
         acknowledged = nil
         replace([])
         defer { listener?.close(); listener = nil }

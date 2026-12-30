@@ -24,7 +24,10 @@ extension SplitProduct {
     var canSelectPlan: Bool { editable && current == nil && !lists.busy && !connections.busy && !tunnel.locked && power.state == .off }
     var fallbackLabel: String { source == .app ? L("跟随原 VPN") : way.fallback.name }
     var ruleGuide: String {
-        if webApplies { return L("网页识别试用仅核对新的 IPv4 网页连接。请在「连接与规则」查看计数。") }
+        if webApplies {
+            return tryIPv6 ? L("自动识别 IPv4 和 IPv6 网页域名。可在「连接与规则」查看计数。") :
+                L("自动识别 IPv4 网页域名。可在「连接与规则」查看计数。")
+        }
         if effect.ordered {
             if effect.rules.contains(where: { $0.kind == .domain || $0.kind == .domainSuffix }) {
                 return way == .except ? L("从上到下，首条匹配生效。试用时若缺少域名且影响判断，保留原路径。") :

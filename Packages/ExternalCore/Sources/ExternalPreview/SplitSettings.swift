@@ -180,12 +180,12 @@ private struct SplitAdvanced: View {
         SplitSettingsGroup(name: L("VPN 应用")) {
             SplitSettingsRow(title: L("试用 IPv6 分流"), detail: L("仅用于「VPN 应用」的默认 VPN。应用、网站、IP 和地区均可试用。先关闭分流再切换，退出后重置。未真机验证。")) {
                 Toggle(isOn: $product.tryIPv6) { EmptyView() }.toggleStyle(SplitSwitchStyle())
-                    .disabled(!product.canChooseIPv6 || product.tryWeb).accessibilityLabel("试用 IPv6 分流")
+                    .disabled(!product.canChangeNetworkOptions).accessibilityLabel("试用 IPv6 分流")
             }
             Divider()
-            SplitSettingsRow(title: L("试用网页域名识别"), detail: L("仅用于 IPv4 混合规则。临时接收直连通配符的 DNS 查询，在本机核对 TCP 80 和 443 的首个请求或握手，不保存内容。加密名称可能无法识别，部分连接可能失败。与 IPv6 试用互斥，关闭分流后可切换，退出后重置。")) {
-                Toggle(isOn: $product.tryWeb) { EmptyView() }.toggleStyle(SplitSwitchStyle())
-                    .disabled(!product.canChooseIPv6 || product.tryIPv6).accessibilityLabel("试用网页域名识别")
+            SplitSettingsRow(title: L("自动识别网页域名"), detail: L("混合规则中有直连网站时，临时接收通配符的 DNS 查询，在本机核对 TCP 80 和 443 的首个请求或握手，不保存内容。可与 IPv6 试用同时开启。遇到兼容问题时，先停止分流再关闭此项。")) {
+                Toggle(isOn: $product.webRecognition) { EmptyView() }.toggleStyle(SplitSwitchStyle())
+                    .disabled(!product.canChangeNetworkOptions).accessibilityLabel("自动识别网页域名")
             }
         }
         SplitSettingsGroup(name: L("应用")) {

@@ -330,24 +330,24 @@ final class SplitProduct: ObservableObject {
 
     // MARK: What is selected
 
-    var canChooseIPv6: Bool { works && free && !removal.locked && !quitting && !power.isOn && current == nil }
-    var tryWeb: Bool {
-        get { split.webTrial }
+    var canChangeNetworkOptions: Bool { works && free && !removal.locked && !quitting && !power.isOn && current == nil }
+    var webRecognition: Bool {
+        get { split.webRecognition }
         set {
-            guard canChooseIPv6, !tryIPv6 else { return }
-            split.webTrial = newValue
+            guard canChangeNetworkOptions else { return }
+            split.setWebRecognition(newValue)
             hint = nil
         }
     }
     var webApplies: Bool {
-        source == .app && tryWeb && effect.ordered && effect.rules.contains {
+        source == .app && webRecognition && effect.ordered && effect.rules.contains {
             ($0.kind == .domain || $0.kind == .domainSuffix) && $0.path(way) == .direct
         }
     }
     var tryIPv6: Bool {
         get { split.routes.ipv6.enabled }
         set {
-            guard canChooseIPv6, !tryWeb else { return }
+            guard canChangeNetworkOptions else { return }
             objectWillChange.send()
             split.routes.ipv6.enabled = newValue
             hint = nil
@@ -569,7 +569,7 @@ final class SplitProduct: ObservableObject {
             return later
         }
         // A login must not silently restore an experiment with its switch reset.
-        if endsSession { login.remember(current?.source == .app && (tryIPv6 || tryWeb) ? nil : name) }
+        if endsSession { login.remember(current?.source == .app && tryIPv6 ? nil : name) }
         guard leave(go: go) else { return .terminateNow }
         if endsSession {
             // What is not cleaned up by then is found at the next start.

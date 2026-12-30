@@ -34,11 +34,24 @@ struct OrderedRelay: Sendable {
         let hostname: String?
 
         /// Called only for an otherwise undecidable external connection.
-        func candidate(_ web: WebCandidates, now: UInt64) -> WebCheck? {
-            guard relay.plan.tunnel == nil, relay.plan.ipv6Tunnel == nil,
-                  case .hostPort(.ipv4, let port) = first, port == 80 || port == 443,
-                  let address = ApplicationRouteQueue.address(of: first),
-                  web.entries.contains(where: { $0.address == address && now < $0.until }) else { return nil }
+        func candidate(_ web: WebCandidates, now: UInt64, ipv6: ExternalIPv6Relay? = nil) -> WebCheck? {
+            guard relay.plan.tunnel == nil, case .hostPort(let host, let port) = first,
+                  port == 80 || port == 443 else { return nil }
+            let address: WebCandidates.Address
+            switch host {
+            case .ipv4(let raw):
+                guard raw.interface == nil, let ip = ApplicationRouteQueue.address(of: first) else { return nil }
+                address = .v4(ip)
+            case .ipv6(let raw):
+                guard raw.interface == nil, relay.plan.ipv6Tunnel == web.tunnel else { return nil }
+                address = .v6(raw.rawValue.reduce(UInt128.zero) { $0 << 8 | UInt128($1) })
+            default: return nil
+            }
+            guard web.entries.contains(where: { $0.address == address && now < $0.until }) else { return nil }
+            if case .v6(let raw) = address {
+                let ip = PolicyCore.IPv6Address(rawValue: raw)
+                guard ExternalIPv6Target.allowed(ip), ipv6?.allows(ip) == true else { return nil }
+            }
             return WebCheck(flow: self, address: address, port: port.rawValue, initial: web)
         }
 
@@ -70,7 +83,7 @@ struct OrderedRelay: Sendable {
             let answer = relay.policy.decide(facts)
             if let index = answer.certainIndex { matched?(index) }
             if answer.uncertain {
-                if facts.names == nil, facts.ipv4 != nil, plan.tunnel == nil { missingName?() }
+                if facts.names == nil, plan.tunnel == nil { missingName?() }
                 return plan.tunnel == .through ? .refuse : .system
             }
             if plan.tunnel == .through {
@@ -85,20 +98,21 @@ struct OrderedRelay: Sendable {
 
     struct WebCheck: Sendable {
         let flow: Flow
-        let address: UInt32
+        let address: WebCandidates.Address
         let port: UInt16
         let initial: WebCandidates
 
         /// A DNS entry is only a candidate. The same exact name must be live
         /// both when the flow arrived and when the decision is made.
-        func directRow(_ name: String?, current: WebCandidates, now: UInt64) -> Int? {
+        func directRow(_ name: String?, current: WebCandidates, now: UInt64, ipv6: ExternalIPv6Relay? = nil) -> Int? {
+            if case .v6 = address, flow.relay.plan.ipv6Tunnel != current.tunnel { return nil }
             guard let name, let key = OrderedRules.names(name)?.first, current.tunnel == initial.tunnel,
                   [initial, current].allSatisfy({ snapshot in
                       snapshot.entries.contains { $0.address == address && $0.key == key && now < $0.until }
                   }) else { return nil }
             let confirmed = Flow(relay: flow.relay, application: flow.application, first: flow.first, hostname: name)
             var row: Int?
-            guard confirmed.way(flow.first, paths: nil, ipv6: nil, matched: { row = $0 }) == .selected,
+            guard confirmed.way(flow.first, paths: nil, ipv6: ipv6, matched: { row = $0 }) == .selected,
                   let row, case .site = flow.relay.policy.entries[row].target else { return nil }
             return row
         }

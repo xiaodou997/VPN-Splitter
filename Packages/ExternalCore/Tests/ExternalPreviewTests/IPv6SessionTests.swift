@@ -230,7 +230,7 @@ final class IPv6SessionTests: XCTestCase {
         try await house.until { product.power.state == .on }
         XCTAssertTrue(product.ipv6Active)
         XCTAssertTrue(product.summary.detail.contains("试用"))
-        XCTAssertFalse(product.canChooseIPv6)
+        XCTAssertFalse(product.canChangeNetworkOptions)
         XCTAssertEqual(house.base.port.destinations?.blocks, ["2400:ffff::1/128"])
         XCTAssertTrue(house.base.network.messages.isEmpty)
         product.turn(.off)

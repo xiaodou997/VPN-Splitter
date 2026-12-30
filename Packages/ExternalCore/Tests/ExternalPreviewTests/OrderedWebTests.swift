@@ -16,7 +16,7 @@ private final class WebSocketFixture: NameListening, @unchecked Sendable {
     func close() { lock.withLock { reply = nil } }
     var services: NameServices {
         .init(ask: { _, _ in .init() }, forward: { query, _ in
-            query.answer(.init(ipv4: [.init(rawValue: 0x02030405)]))
+            query.answer(.init(ipv4: [.init(rawValue: 0x02030405)], ipv6: [try! IPv6Address("2400::203:405")]))
         }, listen: { [self] send in
             lock.withLock { reply = send }
             return self
@@ -44,7 +44,7 @@ private final class WebSocketFixture: NameListening, @unchecked Sendable {
             let split = f.make(), socket = WebSocketFixture()
             split.webServices = socket.services
             try await f.authorize(split)
-            split.webTrial = true
+            XCTAssertTrue(split.webRecognition)
             let list = ApplicationFixture.saved([site, vpn])
             split.start(list) { try ApplicationSelection(list) }
             try await f.wait(split, .running)
@@ -97,13 +97,81 @@ private final class WebSocketFixture: NameListening, @unchecked Sendable {
         XCTAssertTrue(trial.snapshot.entries.isEmpty)
     }
 
+    func testDualWebQuestionsShareOneLeaseWithoutGrantingAddressRoutes() async throws {
+        let house = try House(); defer { house.cleanup() }
+        try await house.saved()
+        house.base.network.tunnelIndex = 42
+        let p = house.product, port = house.base.port, socket = WebSocketFixture()
+        p.split.webServices = socket.services
+        try p.editor.add([site, vpn])
+        try await house.saved()
+        p.tryIPv6 = true
+        p.turn(.except)
+        try await house.until { p.power.state == .on }
+        XCTAssertEqual(port.web?.tunnel, 42)
+        XCTAssertEqual(port.plan?.ipv6Tunnel, 42)
+        XCTAssertEqual(p.split.webCounts?.confirmedIPv6, 0)
+        p.webRecognition = false
+        p.tryIPv6 = false
+        XCTAssertTrue(p.webRecognition && p.tryIPv6)
+        let host = "video.example.org"
+        let four = try XCTUnwrap(NameQuery(ManagedDNSMessage.question(host, .ipv4, id: 6)))
+        let six = try XCTUnwrap(NameQuery(ManagedDNSMessage.question(host, .ipv6, id: 7)))
+        async let a = socket.ask(four)
+        async let b = socket.ask(six)
+        let results = await (a, b)
+        let expected = try IPv6Address("2400::203:405")
+        XCTAssertEqual(results.0, four.answer(.init(ipv4: [.init(rawValue: 0x02030405)])))
+        XCTAssertEqual(results.1, six.answer(.init(ipv6: [expected])))
+        let entries = try XCTUnwrap(port.web?.entries)
+        XCTAssertEqual(Set(entries.map(\.address)), [.v4(0x02030405), .v6(expected.rawValue)])
+        XCTAssertEqual(Set(entries.map(\.key)).count, 1)
+        XCTAssertEqual(port.destinations?.blocks, [])
+        XCTAssertTrue(house.base.network.sites.isEmpty)
+        XCTAssertEqual(port.orderedStarts, 1)
+        p.turn(.off)
+        try await house.until { p.power.state == .off }
+        XCTAssertFalse(socket.works)
+        XCTAssertNil(p.split.webCounts)
+        XCTAssertNil(house.base.network.asking)
+        p.webRecognition = false
+        p.turn(.except)
+        try await house.until { p.power.state == .on }
+        XCTAssertNil(port.web)
+        XCTAssertTrue(p.ipv6Active)
+        XCTAssertNil(house.base.network.asking)
+        p.turn(.off)
+        try await house.until { p.power.state == .off }
+    }
+
+    func testExactNameDualLookupKeepsBothFamiliesIsolated() async throws {
+        let f = ApplicationFixture(); defer { f.cleanup() }
+        let name = ExternalSavedRule(kind: .domain, target: "video.example.org")
+        let selected = try ApplicationSelection(ApplicationFixture.saved([name, vpn]), dual: true)
+        let expected = try IPv6Address("2400::9")
+        let web = try XCTUnwrap(OrderedWebSession(selected, tunnel: 42,
+            resolve: { _ in [try IPv4Address("2.3.4.5")] }, resolve6: { _ in [expected] }))
+        web.acknowledge(web.snapshot)
+        try await web.start(f.routes, baseline: ApplicationFixture.path())
+        for _ in 0..<80 where web.snapshot.entries.count != 2 {
+            try await Task.sleep(for: .milliseconds(5))
+            try await web.tick(f.routes)
+        }
+        XCTAssertEqual(Set(web.snapshot.entries.map(\.address)), [.v4(0x02030405), .v6(expected.rawValue)])
+        XCTAssertFalse(web.ready)
+        web.acknowledge(web.snapshot)
+        XCTAssertTrue(web.ready)
+        try await web.stop(f.routes)
+        XCTAssertTrue(web.snapshot.entries.isEmpty)
+    }
+
     func testOldExtensionCannotRegisterDNS() async throws {
         let f = ApplicationFixture(); defer { f.cleanup() }
         f.network.tunnelIndex = 42
         let split = f.make(), socket = WebSocketFixture()
         try await f.authorize(split)
         f.port.oldWebReply = true
-        split.webTrial = true
+        XCTAssertTrue(split.webRecognition)
         split.webServices = socket.services
         let list = ApplicationFixture.saved([site, vpn])
         split.start(list) { try ApplicationSelection(list) }
@@ -119,10 +187,13 @@ private final class WebSocketFixture: NameListening, @unchecked Sendable {
             try ApplicationSelection(ApplicationFixture.saved(rows), dual: dual)
         }
         XCTAssertNil(try OrderedWebSession(selection([site, ApplicationFixture.rule]), tunnel: 42))
-        XCTAssertThrowsError(try OrderedWebSession(selection([site, vpn], dual: true), tunnel: 42))
+        let dual = try XCTUnwrap(OrderedWebSession(selection([site, vpn], dual: true), tunnel: 42))
+        dual.rememberIPv6("video.example.org", [try IPv6Address("::1"), try IPv6Address("2001:db8::1")])
+        XCTAssertTrue(dual.snapshot.entries.isEmpty)
         XCTAssertThrowsError(try OrderedWebSession(selection([site, vpn]), tunnel: nil))
         let trial = try XCTUnwrap(OrderedWebSession(selection([site, vpn]), tunnel: 42))
         let ip = try IPv4Address("2.3.4.5")
+        trial.rememberIPv6("video.example.org", [try IPv6Address("2400::1")], now: 1)
         trial.remember("unrelated.org", [ip], now: 1)
         trial.remember("private.example.org", [try IPv4Address("10.0.0.1")], now: 1)
         XCTAssertTrue(trial.snapshot.entries.isEmpty)
@@ -131,6 +202,26 @@ private final class WebSocketFixture: NameListening, @unchecked Sendable {
         trial.remember("new.example.org", [ip], now: 61)
         XCTAssertEqual(trial.snapshot.entries.count, 1)
         XCTAssertEqual(trial.snapshot.entries.first?.until, 121)
+    }
+
+    func testFullCandidateTableSharesCapacityBetweenFamilies() throws {
+        let selection = try ApplicationSelection(ApplicationFixture.saved([site, vpn]), dual: true)
+        let web = try XCTUnwrap(OrderedWebSession(selection, tunnel: 42))
+        let ip = try IPv4Address("2.3.4.5"), ip6 = try IPv6Address("2400::9")
+        func counts() -> [Int] {
+            let four = web.snapshot.entries.count { $0.address == .v4(ip.rawValue) }
+            return [four, web.snapshot.entries.count - four]
+        }
+        for i in 0..<300 { web.remember("v\(i).example.org", [ip], now: 1) }
+        XCTAssertEqual(counts(), [256, 0])
+        web.rememberIPv6("video.example.org", [ip6], now: 2)
+        XCTAssertEqual(counts(), [255, 1])
+        for i in 0..<300 { web.rememberIPv6("v\(i).example.org", [ip6], now: 3) }
+        XCTAssertEqual(counts(), [128, 128])
+        for i in 0..<300 { web.remember("n\(i).example.org", [ip], now: 4) }
+        XCTAssertEqual(counts(), [128, 128])
+        web.remember("fresh.example.org", [ip], now: 63)
+        XCTAssertEqual(counts(), [129, 0])
     }
 
     func testReviewNeverChangesOrderOrRecommendsRemovingAnException() async throws {
@@ -143,16 +234,19 @@ private final class WebSocketFixture: NameListening, @unchecked Sendable {
         try p.editor.add([site, vpn])
         try await house.saved()
         let original = p.rules
-        XCTAssertFalse(p.tryWeb)
+        XCTAssertTrue(p.webRecognition)
         XCTAssertEqual(p.status(vpn).text, "与默认走法相同")
-        p.tryWeb = true
-        p.tryIPv6 = true
-        XCTAssertFalse(p.tryIPv6)
         XCTAssertTrue(p.webApplies)
-        p.tryWeb = false
         p.tryIPv6 = true
-        p.tryWeb = true
-        XCTAssertFalse(p.tryWeb)
+        XCTAssertTrue(p.tryIPv6)
+        XCTAssertTrue(p.webApplies)
+        p.webRecognition = false
+        XCTAssertFalse(p.webApplies)
+        XCTAssertTrue(p.tryIPv6)
+        XCTAssertFalse(house.base.make().webRecognition)
+        p.webRecognition = true
+        XCTAssertTrue(house.base.make().webRecognition)
+        XCTAssertTrue(p.tryIPv6)
         XCTAssertEqual(p.rules, original)
         XCTAssertNil(p.current)
     }

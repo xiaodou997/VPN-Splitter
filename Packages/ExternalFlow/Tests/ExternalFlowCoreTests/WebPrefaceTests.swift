@@ -71,6 +71,63 @@ final class WebPrefaceTests: XCTestCase, @unchecked Sendable {
         } catch {}
     }
 
+    func testDualCandidateNeedsAAAAOriginalTunnelAndVerifiedPath() throws {
+        let endpoint = NWEndpoint.hostPort(host: "2400::203:405", port: 443)
+        let raw = UInt128(0x2400) << 112 | 0x02030405
+        let site = ExternalSavedRule(kind: .domainSuffix, target: "example.org")
+        let vpn = ExternalSavedRule(kind: .domain, target: "private.example.org", routing: .init(.vpn))
+        let bytes = try OrderedRules.encode([vpn, site], way: .except, owners: [])
+        let plan = ApplicationFlowPlan(applications: [], interfaceIndex: 7, ipv6Tunnel: 42, order: bytes)
+        let relay = try XCTUnwrap(OrderedRelay(plan) { throw ApplicationFlowError.unavailable })
+        let flow = try XCTUnwrap(relay.flow(endpoint, hostname: nil, source: .unselected, bound: false, own: false, identified: true))
+        let allowed = try ExternalIPv6Relay(plan, .init(revision: 0, blocks: []), table: { throw ApplicationFlowError.unavailable }) {
+            $0.rawValue == raw
+        }
+        let blocked = try ExternalIPv6Relay(plan, .init(revision: 0, blocks: []), table: { throw ApplicationFlowError.unavailable }) { _ in false }
+        let key = try XCTUnwrap(OrderedRules.names(host)?.first)
+        let other = try XCTUnwrap(OrderedRules.names(vpn.target)?.first)
+        let four = WebCandidates.Entry(0x02030405, key: key, until: 60)
+        let six = WebCandidates.Entry(.v6(raw), key: key, until: 60)
+        let deny = WebCandidates.Entry(.v6(raw), key: other, until: 60)
+        let snapshot = WebCandidates(tunnel: 42, revision: 1, entries: [four, six, deny])
+        var missing = false
+        XCTAssertEqual(flow.way(endpoint, paths: nil, ipv6: allowed, missingName: { missing = true }), .system)
+        XCTAssertTrue(missing)
+        XCTAssertNil(flow.candidate(snapshot, now: 10))
+        XCTAssertNil(flow.candidate(snapshot, now: 10, ipv6: blocked))
+        XCTAssertNil(flow.candidate(.init(tunnel: 42, revision: 1, entries: [four]), now: 10, ipv6: allowed))
+        XCTAssertNil(flow.candidate(.init(tunnel: 43, revision: 1, entries: [six]), now: 10, ipv6: allowed))
+        let check = try XCTUnwrap(flow.candidate(snapshot, now: 10, ipv6: allowed))
+        XCTAssertEqual(check.directRow(host, current: snapshot, now: 11, ipv6: allowed), 1)
+        XCTAssertNil(check.directRow(vpn.target, current: snapshot, now: 11, ipv6: allowed))
+        XCTAssertNil(check.directRow(host, current: snapshot, now: 11, ipv6: blocked))
+        XCTAssertNil(check.directRow(host, current: snapshot, now: 60, ipv6: allowed))
+        XCTAssertNil(check.directRow(host, current: .init(tunnel: 42, revision: 2, entries: [four]), now: 11, ipv6: allowed))
+
+        let v4 = NWEndpoint.hostPort(host: "2.3.4.5", port: 443)
+        let original = try XCTUnwrap(relay.flow(v4, hostname: nil, source: .unselected, bound: false, own: false, identified: true))
+        XCTAssertNil(original.candidate(.init(tunnel: 42, revision: 2, entries: [six]), now: 10))
+        let v4check = try XCTUnwrap(original.candidate(snapshot, now: 10))
+        XCTAssertEqual(v4check.directRow(host, current: snapshot, now: 11), 1)
+    }
+
+    func testDualCountsSeparateFamilyWithoutRecordingDestinations() throws {
+        let counters = ProbeCounters()
+        counters.recordRulesLoaded(0, slots: 1, dualSources: 0, orderedRows: 2)
+        for result: ProbeCounters.WebResult in [.confirmedIPv6, .confirmed, .original, .unavailable] {
+            counters.webCandidate()
+            counters.webDecision(result)
+        }
+        let request = ApplicationFlowRequest(session: UUID(), sequence: 1, ipv6: .init(revision: 0, blocks: []),
+                                             web: .init(tunnel: 42, revision: 2, entries: []))
+        let counts = try XCTUnwrap(counters.reply(request).webCounts)
+        XCTAssertEqual(counts.candidates, 4)
+        XCTAssertEqual(counts.confirmedIPv6, 1)
+        XCTAssertEqual(counts.confirmed, 2)
+        XCTAssertEqual(counts.original, 1)
+        XCTAssertEqual(counts.unavailable, 1)
+    }
+
     func testRechecksExactBindingAndEntireOrderBeforeDirect() throws {
         let endpoint = NWEndpoint.hostPort(host: "2.3.4.5", port: 443)
         let ip: UInt32 = 0x02030405

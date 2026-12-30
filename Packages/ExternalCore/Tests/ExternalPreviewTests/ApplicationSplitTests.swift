@@ -90,11 +90,13 @@ final class FakeApplicationPort: ApplicationProxyPort {
         hits[0] = trip ? 5 : 1
         var six = request.ipv6.map { _ in Array(repeating: 0, count: lease?.plan?.sourceCount ?? 0) }
         if ipv6Match, six?.isEmpty == false { six?[0] = 1 }
+        var webCounts = request.web != nil && !oldWebReply ? WebCounts() : nil
+        if request.ipv6 != nil { webCounts?.confirmedIPv6 = 0 }
         return .init(request: wrongReply ? .init(session: UUID(), sequence: request.sequence) : request,
                      report: report, sourceHits: hits, respondingFlows: hits.map { min($0, answers) }, stoppedForFailures: trip,
                      requested: asks.isEmpty ? [] : asks.removeFirst(), ipv6ApplicationHits: oldDualReply ? nil : six,
                      orderedHits: lease?.plan?.order == nil ? nil : orderedHits,
-                     webCounts: request.web != nil && !oldWebReply ? WebCounts() : nil)
+                     webCounts: webCounts)
     }
     func end(_ id: UUID) async throws {
         while stuck { try await Task.sleep(for: .milliseconds(5)) }
