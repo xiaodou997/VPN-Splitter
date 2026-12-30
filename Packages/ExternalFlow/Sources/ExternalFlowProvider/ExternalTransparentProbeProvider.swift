@@ -64,6 +64,19 @@ final class ProbeCounters: @unchecked Sendable {
     private var sourceHits: [Int] = []
     private var orderedHits: [Int]?
     private var orderedTotal = 0
+    private var web = WebCounts()
+    func webCandidate() { lock.withLock { web.candidates = min(10_000_000, web.candidates + 1) } }
+    enum WebResult { case confirmed, original, unavailable }
+    func webDecision(_ result: WebResult) {
+        lock.withLock {
+            guard web.confirmed + web.original + web.unavailable < web.candidates else { return }
+            switch result {
+            case .confirmed: web.confirmed += 1
+            case .original: web.original += 1
+            case .unavailable: web.unavailable += 1
+            }
+        }
+    }
 
     func matchedRow(_ index: Int) {
         lock.withLock {
@@ -109,7 +122,8 @@ final class ProbeCounters: @unchecked Sendable {
         return .init(request: request, report: report, sourceHits: sourceHits,
                      respondingFlows: respondingFlows, unverifiedSources: unverifiedSources,
                      stoppedForFailures: health.stopped, requested: requested.requested, released: requested.released,
-                     ipv6Unavailable: ipv6Unavailable, ipv6ApplicationHits: ipv6ApplicationHits, orderedHits: orderedHits)
+                     ipv6Unavailable: ipv6Unavailable, ipv6ApplicationHits: ipv6ApplicationHits, orderedHits: orderedHits,
+                     webCounts: request.web == nil ? nil : web)
     }
     /// `region`: the slot of the country or region that takes this flow. A part of an application
     /// that is only observed has one of its own beside it.

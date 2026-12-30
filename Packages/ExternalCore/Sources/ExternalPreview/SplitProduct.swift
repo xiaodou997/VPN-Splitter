@@ -331,10 +331,23 @@ final class SplitProduct: ObservableObject {
     // MARK: What is selected
 
     var canChooseIPv6: Bool { works && free && !removal.locked && !quitting && !power.isOn && current == nil }
+    var tryWeb: Bool {
+        get { split.webTrial }
+        set {
+            guard canChooseIPv6, !tryIPv6 else { return }
+            split.webTrial = newValue
+            hint = nil
+        }
+    }
+    var webApplies: Bool {
+        source == .app && tryWeb && effect.ordered && effect.rules.contains {
+            ($0.kind == .domain || $0.kind == .domainSuffix) && $0.path(way) == .direct
+        }
+    }
     var tryIPv6: Bool {
         get { split.routes.ipv6.enabled }
         set {
-            guard canChooseIPv6 else { return }
+            guard canChooseIPv6, !tryWeb else { return }
             objectWillChange.send()
             split.routes.ipv6.enabled = newValue
             hint = nil
@@ -411,6 +424,9 @@ final class SplitProduct: ObservableObject {
         if rule.kind == .ipCIDR6, rule.enabled {
             if source != .app { return .init(text: RuleInputError.ipv6Mode.message, tone: .attention) }
             if !tryIPv6 { return .init(text: L("请在「设置 → 高级」打开 IPv6 分流试用"), tone: .attention) }
+        }
+        if source == .app, current == nil, rules.canReviewDefaultApp(rule) {
+            return .init(text: L("与默认走法相同"))
         }
         if effect.ordered || (source != .app && tunnel.run?.effect.ordered == true && shownIsOn) {
             if !rule.enabled { return .init(text: L("已停用")) }
@@ -552,8 +568,8 @@ final class SplitProduct: ObservableObject {
             }
             return later
         }
-        // Never downgrade an experimental dual-stack session to IPv4 on login.
-        if endsSession { login.remember(current?.source == .app && tryIPv6 ? nil : name) }
+        // A login must not silently restore an experiment with its switch reset.
+        if endsSession { login.remember(current?.source == .app && (tryIPv6 || tryWeb) ? nil : name) }
         guard leave(go: go) else { return .terminateNow }
         if endsSession {
             // What is not cleaned up by then is found at the next start.

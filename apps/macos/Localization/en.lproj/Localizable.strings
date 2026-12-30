@@ -1115,3 +1115,11 @@
 "请补充目标 IP 或目的地区。" = "Enter the IP or choose the destination region.";
 "请补充访问域名。" = "Enter the destination domain.";
 "请先选择应用、输入目标或选择地区。" = "Select an app, enter a target or choose a region first.";
+"网页识别试用未能启动或续期。请确认扩展已更新，或在高级设置关闭试用。" = "The website trial could not start or renew. Check the extension version or turn off the trial in Advanced.";
+"与默认走法相同" = "Same as default";
+"网页识别试用仅核对新的 IPv4 网页连接。请在「连接与规则」查看计数。" = "The website trial checks new IPv4 web connections. See Connections and Rules for counts.";
+"试用网页域名识别" = "Try website name detection";
+"仅用于 IPv4 混合规则。临时接收直连通配符的 DNS 查询，在本机核对 TCP 80 和 443 的首个请求或握手，不保存内容。加密名称可能无法识别，部分连接可能失败。与 IPv6 试用互斥，关闭分流后可切换，退出后重置。" = "For mixed IPv4 rules. Temporarily handles DNS for direct wildcards and checks initial HTTP requests or TLS handshakes on TCP ports 80 and 443 locally. No content is saved. Encrypted names may be unavailable and connections may fail. Turn off splitting and the IPv6 trial first. Resets on quit.";
+"通配符查询 %lld 次，候选 %lld 次，确认直连规则 %lld 次，选用原隧道 %lld 次，无法核对 %lld 次。" = "%lld wildcard lookups, %lld candidates, %lld direct rules confirmed, %lld original tunnel selections, %lld unchecked.";
+"部分应用与默认走法相同。可复制方案后检查这些行。只保留直连规则会改为按地址分流，共用地址的网站可能一起直连。" = "Some app rules match the default. Review them in a copy of this plan. Keeping only direct rules switches to address routing and may affect other sites on the same IP.";
+"试用会核对部分网页连接。加密名称、连接复用或缺少 DNS 记录时，仍可能跟随原 VPN。" = "The trial checks eligible web connections. Encrypted names, connection reuse or missing DNS records may leave traffic on the original VPN.";

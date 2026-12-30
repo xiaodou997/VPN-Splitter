@@ -18,6 +18,8 @@ final class FakeApplicationPort: ApplicationProxyPort {
     var wrongReply = false
     var ipv6Match = false
     var oldDualReply = false
+    var oldWebReply = false
+    var web: WebCandidates? { lease?.web }
     var checks: [Bool] = []
     var pathFailure: ApplicationSplitFailure?
     var trip = false
@@ -91,7 +93,8 @@ final class FakeApplicationPort: ApplicationProxyPort {
         return .init(request: wrongReply ? .init(session: UUID(), sequence: request.sequence) : request,
                      report: report, sourceHits: hits, respondingFlows: hits.map { min($0, answers) }, stoppedForFailures: trip,
                      requested: asks.isEmpty ? [] : asks.removeFirst(), ipv6ApplicationHits: oldDualReply ? nil : six,
-                     orderedHits: lease?.plan?.order == nil ? nil : orderedHits)
+                     orderedHits: lease?.plan?.order == nil ? nil : orderedHits,
+                     webCounts: request.web != nil && !oldWebReply ? WebCounts() : nil)
     }
     func end(_ id: UUID) async throws {
         while stuck { try await Task.sleep(for: .milliseconds(5)) }

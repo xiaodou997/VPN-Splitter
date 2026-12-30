@@ -167,6 +167,14 @@ struct RuleOverview: View {
                     SplitFact(title: path.name, value: L("\(rows.count) 条启用") + (counts.isEmpty ? "" : L(" · 匹配 \(total) 次")))
                 }
             }
+            if product.webApplies, let stats = product.split.webCounts {
+                Text(L("通配符查询 \(product.split.webQueries) 次，候选 \(stats.candidates) 次，确认直连规则 \(stats.confirmed) 次，选用原隧道 \(stats.original) 次，无法核对 \(stats.unavailable) 次。"))
+                    .font(.callout).fixedSize(horizontal: false, vertical: true)
+            }
+            if product.source == .app && product.rules.contains(where: product.rules.canReviewDefaultApp) {
+                Text("部分应用与默认走法相同。可复制方案后检查这些行。只保留直连规则会改为按地址分流，共用地址的网站可能一起直连。")
+                    .font(.callout).foregroundStyle(SplitStyle.amber).fixedSize(horizontal: false, vertical: true)
+            }
             Text(product.needsReconnection ? L("当前方案已更改，重连后生效。") : product.ruleGuide)
                 .foregroundStyle(SplitStyle.muted).fixedSize(horizontal: false, vertical: true)
             Text("计数仅来自本次有序代理，按每条新连接的第一个目标计算。出口需要另行验证。")

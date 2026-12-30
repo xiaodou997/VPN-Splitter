@@ -11,13 +11,14 @@ import PolicyCore
 import ExternalFlowWire
 
 enum ApplicationSplitFailure: Error {
-    case orderConflict
+    case orderConflict, web
     case ipv6Unavailable
     case conflict, unsupported, missing, changed, network, ownership, approval, install, response, timeout, capacity, bindings
     case vpnMissing, ambiguous, restart, cancelled, invalidExtension, interfaceMissing, restricted, names
     case originalRoute, noDirectRoute, handshake, repeatedFailures, scopeRecovery, leftover, signer, removal, checkRefused, configurationRefused, regions
     var message: String {
         switch self {
+        case .web: L("网页识别试用未能启动或续期。请确认扩展已更新，或在高级设置关闭试用。")
         case .orderConflict: L("组件设置中有应用指定了跟随原 VPN。请在「设置 → 高级 → 组件」取消该指定，再按顺序分流。")
         case .ipv6Unavailable: L("无法确认原 VPN 和物理网卡的 IPv6 路径，或扩展没有确认规则。分流已停止。可以在「设置 → 高级」关闭 IPv6 试用，再用 IPv4。")
         case .checkRefused: L("开启前要试着直接连接 223.5.5.5，但系统正用它做 DNS，或另有程序指定了它走哪条路，所以没有开启。请换一个 DNS 后再试。")
@@ -225,6 +226,11 @@ final class ApplicationSplit: ObservableObject {
     private(set) var components: [UUID: [ComponentRow]] = [:]
     private(set) var assignments: [UUID: ApplicationFlowPlan.Delivery] = [:]
     @Published private(set) var orderedHits: [Int]?
+    @Published var webTrial = false
+    @Published private(set) var webCounts: WebCounts?
+    @Published private(set) var webQueries = 0
+    var webServices: NameServices = .system
+    private var web: OrderedWebSession?
     @Published private(set) var sourceHits: [Int] = []
     @Published private(set) var ipv6ApplicationHits: [Int] = []
     @Published private(set) var respondingFlows: [Int] = []
@@ -512,6 +518,8 @@ final class ApplicationSplit: ObservableObject {
                 let watchesWildcards = selection.destinations.contains { $0.kind == .domainSuffix }
                 let tunnel6 = selection.dual ? initial.vpn.linkIndex : nil
                 guard !selection.dual || (generation != nil && tunnel6 != nil) else { throw ApplicationSplitFailure.ipv6Unavailable }
+                let trial = try webTrial ? OrderedWebSession(selection, tunnel: initial.vpn.linkIndex, services: webServices) : nil
+                web = trial
                 let fresh = try await resolve(selection)
                 let checked: ApplicationFlowPlan
                 if let review { checked = try review.rechecked(fresh, interfaceIndex: index, ipv6Tunnel: tunnel6) }
@@ -591,16 +599,25 @@ final class ApplicationSplit: ObservableObject {
                     // The extension keeps this message until a connection needs an
                     // address, so a new one does not wait for the next round.
                     guard generation == routes.ipv6.generation else { throw ApplicationSplitFailure.changed }
+                    if sequence > 0 { try await trial?.tick(routes) }
                     let snapshot = selection.dual ? routes.ipv6.snapshot : nil
                     let request = ApplicationFlowRequest(session: id, sequence: sequence, plan: sequence == 0 ? plan : nil,
                                                          granted: batch, refused: refused,
-                                                         hold: plan.scoped && sequence > 0 ? (watchesWildcards ? 400 : Self.hold) : nil, ipv6: snapshot)
+                                                         hold: plan.scoped && sequence > 0 ? (trial != nil ? 250 : watchesWildcards ? 400 : Self.hold) : nil,
+                                                         ipv6: snapshot, web: trial?.snapshot)
                     let asked = ContinuousClock.now
                     let response: ApplicationFlowReply
                     do { response = try await port.exchange(request) }
                     catch where selection.dual && !Task.isCancelled { throw ApplicationSplitFailure.ipv6Unavailable }
+                    catch where trial != nil && !Task.isCancelled { throw ApplicationSplitFailure.web }
                     try Task.checkCancellation()
+                    if trial != nil && response.webCounts == nil { throw ApplicationSplitFailure.web }
                     show(try response.verified(for: request, plan: plan), response)
+                    if let trial, let sent = request.web {
+                        trial.acknowledge(sent)
+                        if sequence == 0 { try await trial.start(routes, baseline: initial) }
+                        if webQueries != trial.queries { webQueries = trial.queries }
+                    }
                     if let snapshot, let generation, !routes.ipv6.ready {
                         routes.ipv6.acknowledge(snapshot, generation: generation)
                         objectWillChange.send()
@@ -617,11 +634,12 @@ final class ApplicationSplit: ObservableObject {
                         batch.removeAll(where: refused.contains)
                         try Task.checkCancellation()
                     }
-                    if phase != .running { phase = .running }
+                    try Task.checkCancellation()
+                    if phase != .running && (trial?.ready ?? true) { phase = .running }
                     sequence += 1
                     if response.requested.isEmpty && response.released.isEmpty {
                         // Only an answer that came back early leaves anything to wait for.
-                        let pause = (plan.scoped ? .milliseconds(180) : watchesWildcards ? .milliseconds(400) : .seconds(2)) - (ContinuousClock.now - asked)
+                        let pause = (trial != nil || plan.scoped ? .milliseconds(180) : watchesWildcards ? .milliseconds(400) : .seconds(2)) - (ContinuousClock.now - asked)
                         if pause > .zero { try await Task.sleep(for: pause) }
                     }
                 }
@@ -675,6 +693,7 @@ final class ApplicationSplit: ObservableObject {
         if response.ipv6Unavailable == true, !ipv6Unavailable { ipv6Unavailable = true }
         if report != latest { report = latest }
         if orderedHits != response.orderedHits { orderedHits = response.orderedHits }
+        if webCounts != response.webCounts { webCounts = response.webCounts }
         if sourceHits != response.sourceHits { sourceHits = response.sourceHits }
         let six = response.ipv6ApplicationHits ?? []
         if ipv6ApplicationHits != six { ipv6ApplicationHits = six }
@@ -759,6 +778,9 @@ final class ApplicationSplit: ObservableObject {
                 assignments = [:]
                 sourceHits = []
                 orderedHits = nil
+                web = nil
+                webCounts = nil
+                webQueries = 0
                 ipv6ApplicationHits = []
                 respondingFlows = []
                 scopeCount = 0
@@ -766,6 +788,7 @@ final class ApplicationSplit: ObservableObject {
             }
             do {
                 var cleanupError: Error?
+                do { try await web?.stop(routes) } catch { cleanupError = error }
                 if let id {
                     do { try await port.end(id) } catch { cleanupError = error }
                 }

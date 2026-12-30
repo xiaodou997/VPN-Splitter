@@ -44,7 +44,9 @@ struct RuleSimulation: View {
                     Text("测试使用修改后的规则，当前连接需重连后才会采用。").foregroundStyle(SplitStyle.amber)
                 }
                 if result?.trace.needsHostname == true {
-                    Label(product.way == .except
+                    Label(product.webApplies
+                          ? L("试用会核对部分网页连接。加密名称、连接复用或缺少 DNS 记录时，仍可能跟随原 VPN。")
+                          : product.way == .except
                           ? L("实际连接若缺少域名，且其他条件无法确定走法，会沿用原来的 VPN 路径。")
                           : L("实际连接若缺少域名，且其他条件无法确定走法，分流会拒绝该连接。"),
                           systemImage: "exclamationmark.triangle")

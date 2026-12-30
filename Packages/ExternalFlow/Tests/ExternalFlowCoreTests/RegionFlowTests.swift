@@ -38,7 +38,7 @@ final class RegionFlowTests: XCTestCase {
             let dest = to(host)
             let flow = try XCTUnwrap(relay.flow(dest, hostname: name, source: .unselected,
                                                 bound: false, own: false, identified: true))
-            return flow.way(dest, paths: nil, ipv6: nil) { hits.append($0) }
+            return flow.way(dest, paths: nil, ipv6: nil, matched: { hits.append($0) })
         }
         XCTAssertEqual(try way("video.example.com"), .selected)
         XCTAssertEqual(try way(nil), .system)

@@ -475,7 +475,7 @@ final class SplitSwitch: ObservableObject {
         let remedy: Problem.Remedy? = switch reason {
         case ApplicationSplitFailure.approval, ApplicationSplitFailure.restricted, RouteServiceError.permission,
              RouteServiceError.registration, RouteServiceError.unavailable: .permissions
-        case ApplicationSplitFailure.bindings, ApplicationSplitFailure.capacity, ApplicationSplitFailure.orderConflict: .advanced
+        case ApplicationSplitFailure.bindings, ApplicationSplitFailure.capacity, ApplicationSplitFailure.orderConflict, ApplicationSplitFailure.web: .advanced
         default: nil
         }
         return .init(text: SiteSplit.message(reason), remedy: remedy)

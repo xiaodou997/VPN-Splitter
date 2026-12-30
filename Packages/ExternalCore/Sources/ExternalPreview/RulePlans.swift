@@ -4,6 +4,19 @@ import Foundation
 import ExternalCore
 import PolicyCore
 
+extension Array where Element == ExternalSavedRule {
+    /// Only suggest review when no later opposing rule could select this
+    /// application. Removing a row can still change the execution mechanism.
+    func canReviewDefaultApp(_ rule: Element) -> Bool {
+        guard rule.enabled, rule.kind == .application, rule.path(.except) == .vpn,
+              let owner = rule.applicationIdentifier, let index = firstIndex(of: rule) else { return false }
+        return !self[(index + 1)...].contains {
+            $0.enabled && $0.path(.except) == .direct &&
+            ($0.sourceApp == nil || $0.sourceApp?.identifier == owner)
+        }
+    }
+}
+
 extension SplitProduct {
     var plan: SplitLists.Plan? { lists.lists?.selected(source.rawValue, way) }
     var planName: String { plan?.name ?? (way == .except ? L("日常分流") : L("仅指定项目走 VPN")) }
@@ -11,6 +24,7 @@ extension SplitProduct {
     var canSelectPlan: Bool { editable && current == nil && !lists.busy && !connections.busy && !tunnel.locked && power.state == .off }
     var fallbackLabel: String { source == .app ? L("跟随原 VPN") : way.fallback.name }
     var ruleGuide: String {
+        if webApplies { return L("网页识别试用仅核对新的 IPv4 网页连接。请在「连接与规则」查看计数。") }
         if effect.ordered {
             if effect.rules.contains(where: { $0.kind == .domain || $0.kind == .domainSuffix }) {
                 return way == .except ? L("从上到下，首条匹配生效。试用时若缺少域名且影响判断，保留原路径。") :

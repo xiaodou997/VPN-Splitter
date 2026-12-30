@@ -98,6 +98,7 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
             return available.first { $0.name == name }
         }
         var tunnelGone: Bool { lease?.plan?.tunnel != nil && RelayTunnel.shared.paths == nil }
+        var checking: [UUID: TCPFlowPipe] = [:]
         var relays: [UUID: ExternalFlowRelay] = [:]
         var udpRelays: [UUID: ExternalFlowUDPRelay] = [:]
     }
@@ -131,7 +132,11 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
             let lost = state.withLock { s in
                 guard s.generation == generation else { return false }
                 if beside { s.available = physical; return false }
+                s.available = path.availableInterfaces.filter { $0.name.hasPrefix("utun") }
                 s.physical = physical.count == 1 ? physical[0] : nil
+                if let tunnel = s.lease?.web?.tunnel, !s.available.contains(where: { $0.index == Int(tunnel) }) {
+                    s.pathLost = true
+                }
                 if s.lease?.plan != nil && !s.valid { s.pathLost = true }
                 return s.pathLost
             }
@@ -173,6 +178,11 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
                 guard RelayTunnel.shared.paths != nil else { throw ApplicationFlowError.unavailable }
             } else {
                 guard let physical = s.physical, physical.index == Int(plan.interfaceIndex) else { throw ApplicationFlowError.unavailable }
+            }
+            if let web = lease.web {
+                guard s.available.contains(where: { $0.index == Int(web.tunnel) }),
+                      web.entries.allSatisfy({ ExternalPlanner.publicApplicationHost(.init(rawValue: $0.address)) })
+                else { throw ApplicationFlowError.unavailable }
             }
             if request.sequence == 0 {
                 s.orderedRelay = try OrderedRelay(plan, table: table)
@@ -242,6 +252,7 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
         }
         guard let previous else { return false }
         previous.routes?.stop()
+        for pipe in previous.checking.values { pipe.shut() }
         previous.timer?.cancel()
         previous.monitor?.cancel()
         for relay in previous.relays.values { Task { await relay.cancel() } }
@@ -267,6 +278,9 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
         let regions: RegionRelay?
         let ipv6: ExternalIPv6Relay?
         var ordered: OrderedRelay.Flow?
+        var web: WebCandidates?
+        var original: NWInterface?
+        var check: OrderedRelay.WebCheck?
         var refuse = false
 
         /// The slot of the region that this flow goes to. A selected application comes first. A
@@ -292,7 +306,7 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
             let source = s.lease?.sources?.match(identifier: identifier, code: code)
             let authorized = s.lease == nil || source?.owner != nil
             // Left alone, they use the VPN as everything else does. Into the VPN nothing is left out.
-            let crowded = s.relays.count + s.udpRelays.count >= limits.maxConcurrent - Self.reserve
+            let crowded = s.relays.count + s.udpRelays.count + s.checking.count >= limits.maxConcurrent - Self.reserve
             if s.ordered {
                 guard let relay = s.orderedRelay, s.valid, let first = endpoint,
                       let match = relay.flow(first, hostname: flow.remoteHostname, source: source,
@@ -306,9 +320,12 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
                 }
                 let tunnel = s.lease?.plan?.tunnel
                 guard !crowded || source?.owner != nil || tunnel == .through else { return nil }
+                let web = flow is NEAppProxyTCPFlow ? s.lease?.web : nil
+                let original = web.flatMap { value in s.available.first { $0.index == Int(value.tunnel) } }
                 return Admission(policy: nil, paused: s.paused, interface: s.interface, generation: s.generation,
                                  application: true, source: nil, routes: six ? nil : s.routes, resolvers: [],
-                                 tunnel: tunnel, regions: nil, ipv6: six ? s.ipv6 : nil, ordered: match)
+                                 tunnel: tunnel, regions: nil, ipv6: six ? s.ipv6 : nil, ordered: match,
+                                 web: web, original: original)
             }
             if s.dualStack {
                 // Never guess the family of an unconnected UDP socket or a hostname.
@@ -330,10 +347,21 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
         }
         guard var ticket = candidate else { return nil }
         if let match = ticket.ordered {
-            switch match.way(match.first, paths: RelayTunnel.shared.paths, ipv6: ticket.ipv6, matched: counters.matchedRow) {
+            var missing = false
+            switch match.way(match.first, paths: RelayTunnel.shared.paths, ipv6: ticket.ipv6,
+                             missingName: { missing = true }, matched: counters.matchedRow) {
             case .selected: break
             case .refuse: ticket.refuse = true
-            default: return nil
+            default:
+                guard missing, let web = ticket.web,
+                      let check = match.candidate(web, now: WebCandidates.now) else { return nil }
+                counters.webCandidate()
+                guard ticket.original != nil, let source = flow.networkInterface,
+                      nw_interface_get_index(source) == web.tunnel else {
+                    counters.webDecision(.unavailable)
+                    return nil
+                }
+                ticket.check = check
             }
             return ticket
         }
@@ -450,10 +478,18 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
         return "\(host)"
     }
 
+    private func webSnapshot(_ ticket: Admission) -> WebCandidates? {
+        state.withLock { s in
+            guard s.generation == ticket.generation, s.valid, !s.paused else { return nil }
+            return s.lease?.web
+        }
+    }
+
     private func run(_ flow: NEAppProxyTCPFlow, interface: NWInterface, id: UUID,
                      counters: ProbeCounters, ticket: Admission, region: Int?) async {
         do { try await registry.admit() }
         catch {
+            if ticket.check != nil { counters.webDecision(.unavailable) }
             counters.recordRelayRefusedLimit()
             Self.refuse(flow)
             return
@@ -461,20 +497,56 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
         counters.recordRelayStarted(id: id)
         let local = TCPFlowPipe(flow: flow)
         var outcome = ExternalFlowRelayOutcome.failed
+        var needsDecision = ticket.check != nil
         defer {
+            if needsDecision {
+                counters.webDecision(.unavailable)
+                counters.aside(id)
+            }
             ticket.routes?.finished(id)
             counters.recordRelayEnded(outcome, id: id)
             settle(counters, ticket, interface)
-            state.withLock { _ = $0.relays.removeValue(forKey: id); $0.flows6.remove(id) }
+            state.withLock {
+                $0.checking.removeValue(forKey: id)
+                $0.relays.removeValue(forKey: id)
+                $0.flows6.remove(id)
+            }
             Task { await registry.release() }
             local.shut()
         }
         do {
             let endpoint = flow.remoteFlowEndpoint
-            let direct = try await ticket.routes?.gives(endpoint, flow: id, region: region != nil) ?? true
-            if !direct { counters.aside(id) }
             let parameters = NWParameters(tls: nil, tcp: Self.tcpOptions())
-            if direct { parameters.requiredInterface = interface }
+            if let check = ticket.check {
+                guard let original = ticket.original else { throw ApplicationFlowError.unavailable }
+                // No remote socket or direct grant before the local preface.
+                guard state.withLock({ s in
+                    guard s.generation == ticket.generation, s.valid, !s.paused, s.checking.count < 64 else { return false }
+                    s.checking[id] = local
+                    return true
+                }) else { throw ApplicationFlowError.unavailable }
+                let name = try await local.readName(port: check.port)
+                guard let snapshot = webSnapshot(ticket) else { throw ApplicationFlowError.expired }
+                if let row = check.directRow(name, current: snapshot, now: WebCandidates.now) {
+                    // Never retry a failed grant through an unbound socket.
+                    try await ticket.routes?.require(endpoint, flow: id)
+                    guard let latest = webSnapshot(ticket),
+                          check.directRow(name, current: latest, now: WebCandidates.now) == row else {
+                        throw ApplicationFlowError.expired
+                    }
+                    counters.matchedRow(row)
+                    counters.webDecision(.confirmed)
+                    parameters.requiredInterface = interface
+                } else {
+                    counters.aside(id)
+                    counters.webDecision(.original)
+                    parameters.requiredInterface = original
+                }
+                needsDecision = false
+            } else {
+                let direct = try await ticket.routes?.gives(endpoint, flow: id, region: region != nil) ?? true
+                if direct { parameters.requiredInterface = interface } else { counters.aside(id) }
+            }
             let connection = NWConnection(to: endpoint, using: parameters)
             let relay = ExternalFlowRelay(
                 local: local, remote: ConnectionPipe(connection: connection), limits: limits,
@@ -489,12 +561,19 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
                     guard s.ipv6?.revision == ipv6.revision else { return false }
                     s.flows6.insert(id)
                 }
+                s.checking.removeValue(forKey: id)
                 s.relays[id] = relay
                 return true
             }) else { await relay.cancel(); return }
             try await Self.established(connection)
-            do { try await local.open() } catch {
-                // The upstream is ready, so the app has gone away meanwhile.
+            if ticket.check == nil {
+                do { try await local.open() } catch {
+                    // The upstream is ready, so the app has gone away meanwhile.
+                    await relay.cancel()
+                    outcome = .cancelled
+                    return
+                }
+            } else if webSnapshot(ticket) == nil {
                 await relay.cancel()
                 outcome = .cancelled
                 return
@@ -682,6 +761,8 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
 private final class TCPFlowPipe: ExternalFlowPipe, @unchecked Sendable {
     private let flow: NEAppProxyTCPFlow
     private let opened = LockedBox(false)
+    private let closed = LockedBox(false)
+    private let replay = LockedBox(Data())
     private let failure = LockedBox(POSIXErrorCode.EHOSTUNREACH)
     init(flow: NEAppProxyTCPFlow) { self.flow = flow }
     func fail(_ code: POSIXErrorCode) { failure.withLock { $0 = code } }
@@ -696,8 +777,28 @@ private final class TCPFlowPipe: ExternalFlowPipe, @unchecked Sendable {
         opened.withLock { $0 = true }
     }
 
+    func readName(port: UInt16) async throws -> String? {
+        let waiting = LockedBox(true)
+        DispatchQueue.global().asyncAfter(deadline: .now() + 2) { [weak self] in
+            if waiting.withLock({ active in defer { active = false }; return active }) { self?.shut() }
+        }
+        defer { waiting.withLock { $0 = false } }
+        try await open()
+        let result = try await WebPreface.capture(port: port) { try await self.readChunk(maxBytes: 65_536) }
+        guard waiting.withLock({ active in defer { active = false }; return active }),
+              !closed.withLock({ $0 }) else { throw ExternalFlowRelayEngineError.connectionTimedOut }
+        replay.withLock { $0 = result.bytes }
+        return result.name
+    }
+
     func readChunk(maxBytes: Int) async throws -> Data? {
-        try await withCheckedThrowingContinuation { continuation in
+        if let first = replay.withLock({ bytes -> Data? in
+            guard !bytes.isEmpty else { return nil }
+            let result = bytes.prefix(maxBytes)
+            bytes.removeFirst(result.count)
+            return result
+        }) { return first }
+        return try await withCheckedThrowingContinuation { continuation in
             flow.readData { data, error in
                 if let error { continuation.resume(throwing: error); return }
                 guard let data, !data.isEmpty else { continuation.resume(returning: nil); return }
@@ -716,6 +817,7 @@ private final class TCPFlowPipe: ExternalFlowPipe, @unchecked Sendable {
     func closeWrite() async { flow.closeWriteWithError(nil) }
     func close() async { shut() }
     func shut() {
+        guard closed.withLock({ old in defer { old = true }; return !old }) else { return }
         guard opened.withLock({ $0 }) else { return ExternalFlowRelayEngine.refuse(flow, failure.withLock { $0 }) }
         flow.closeReadWithError(nil)
         flow.closeWriteWithError(nil)
