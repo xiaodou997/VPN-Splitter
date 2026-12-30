@@ -2,6 +2,8 @@
 
 ## 当前交付与下一步
 
+2026-12-30 · [v1.3.0 首个公开预览版](https://github.com/xiaodou997/VPN-Splitter/releases/tag/v1.3.0)已发布。标签指向构建提交 `c6ead4c`，安装包与本机公证版本一致。已[核对公开下载和校验文件](evidence/dist-01-v1.3.0-prerelease.md)。本次发布不改变 S0–S5 验收状态。
+
 2026-12-30 · [1.3.0 签名、公证与本机升级](evidence/ex-flow-22-app-language.md#130-签名版与本机升级)。主程序和内嵌扩展均为 1.3.0（20261230.0630）。包含独立语言选择、本地应用规则与自动网页识别。已覆盖安装并打开，规则未变，分流关闭。系统仍启用 1.2.0 扩展，新扩展接替与真实出口待验。
 
 下一项是核对新版组件接替，并分别按 [VPN 应用](mac-test-sites.md)和[配置文件](mac-test-vpn-file.md)测试实际出口、停止和异常恢复。各项已有证据见[验收状态](acceptance-status.md)。日常操作见[使用指南](user-guide.md)，源码入口见[开发指南](development.md)。

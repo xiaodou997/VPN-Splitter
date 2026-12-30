@@ -7,7 +7,7 @@
 | 层次 | 已有记录 | 仍待确认 |
 | --- | --- | --- |
 | 源码与界面 | [语言与应用身份](evidence/ex-flow-22-app-language.md)、[自动识别网页](evidence/ex-flow-21-web-dual.md)、[单表规则](evidence/rule-order-02-one-table.md)已接入。预览验证了语言切换、记忆和应用选择 | 真实连接的来源身份、混合规则顺序及网页识别效果 |
-| 编译与发行 | [三来源编译、Developer ID 签名和公证](evidence/ex-flow-22-app-language.md#130-签名版与本机升级)通过。主程序与包内扩展版本及构建号一致 | 干净环境的 Gatekeeper、首次安装和完整卸载。公证记录不说明安装包已经公开发布 |
+| 编译与发行 | [三来源编译、Developer ID 签名和公证](evidence/ex-flow-22-app-language.md#130-签名版与本机升级)通过。主程序与包内扩展版本及构建号一致。[公开预览版下载与校验](evidence/dist-01-v1.3.0-prerelease.md)通过 | 干净环境的 Gatekeeper、首次安装和完整卸载 |
 | 本机升级 | 从 1.2.0 覆盖安装后打开过 1.3.0，清单摘要相同，分流关闭 | 当时系统仍启用 1.2.0 扩展。新版扩展和服务接替、实际双出口、停止及异常恢复均未验收 |
 
 ## 按功能查证据

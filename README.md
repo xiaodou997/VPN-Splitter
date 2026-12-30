@@ -4,7 +4,15 @@
 
 在 Mac 上决定哪些应用和网站走 VPN，哪些直接连接。可以继续用已有的 VPN 应用，也可以导入 WireGuard 或 OpenVPN 配置。项目不提供 VPN 服务器、账号或订阅。
 
-**macOS 26.0+ · Apple Silicon · 简体中文 / English · 开发预览**
+[![最新预览版](https://img.shields.io/github/v/release/xiaodou997/VPN-Splitter?include_prereleases&label=preview)](https://github.com/xiaodou997/VPN-Splitter/releases)
+[![1.3.0 DMG 下载次数](https://img.shields.io/github/downloads/xiaodou997/VPN-Splitter/v1.3.0/VPN-Splitter-1.3.0-arm64.dmg?label=DMG%20downloads&displayAssetName=false)](https://github.com/xiaodou997/VPN-Splitter/releases/tag/v1.3.0)
+[![MIT](https://img.shields.io/github/license/xiaodou997/VPN-Splitter)](LICENSE)
+
+**macOS 26.0+ · Apple Silicon · 简体中文 / English · 公开预览版**
+
+[![下载 1.3.0 DMG，适用于 Apple Silicon](https://img.shields.io/badge/Download%20DMG-Apple%20Silicon-18794e?style=for-the-badge&logo=apple&logoColor=white)](https://github.com/xiaodou997/VPN-Splitter/releases/download/v1.3.0/VPN-Splitter-1.3.0-arm64.dmg)
+
+[1.3.0 发布说明 / Release notes](https://github.com/xiaodou997/VPN-Splitter/releases/tag/v1.3.0) · [SHA-256 校验文件](https://github.com/xiaodou997/VPN-Splitter/releases/download/v1.3.0/SHA256SUMS.txt) · [安装步骤](#安装预览版)
 
 [使用指南](docs/user-guide.md) · [验证进度](docs/acceptance-status.md) · [从源码构建](docs/development.md) · [参与贡献](CONTRIBUTING.md) · [安全反馈](SECURITY.md)
 
@@ -15,9 +23,26 @@
 
 *界面示例由离屏测试生成。连接状态、规则和匹配次数均为模拟数据。*
 
-## 获取应用
+## 安装预览版
 
-公开安装包以 [GitHub Releases](https://github.com/xiaodou997/VPN-Splitter/releases) 为准。**截至 2026-12-30，尚未发布公开 DMG。** [1.3.0 的签名、公证和本机升级记录](docs/evidence/ex-flow-22-app-language.md#130-签名版与本机升级)只覆盖该次构建。新版扩展接替、实际出口和异常恢复仍待验证。
+1. 下载 [VPN Splitter 1.3.0 for Mac](https://github.com/xiaodou997/VPN-Splitter/releases/download/v1.3.0/VPN-Splitter-1.3.0-arm64.dmg)。构建号为 `20261230.0630`，已通过 Developer ID 签名和 Apple 公证。
+2. 打开 DMG，将 VPN Splitter 拖入「应用程序」，从那里启动。升级前请先停止分流并退出旧版。
+3. 选择连接来源和规则，点「开启」时按系统提示批准所需组件。详见[安装与权限](docs/user-guide.md#安装与权限)。
+
+<details>
+<summary>如何校验下载的 DMG</summary>
+
+将 [SHA256SUMS.txt](https://github.com/xiaodou997/VPN-Splitter/releases/download/v1.3.0/SHA256SUMS.txt) 和安装包保存在同一目录，保留原文件名。在该目录打开终端运行以下命令。
+
+```sh
+shasum -a 256 -c SHA256SUMS.txt
+```
+
+应显示 `VPN-Splitter-1.3.0-arm64.dmg: OK`。校验失败时请勿安装，先从[发布页](https://github.com/xiaodou997/VPN-Splitter/releases/tag/v1.3.0)重新下载。
+
+</details>
+
+**预览版限制**　[本机升级](docs/evidence/ex-flow-22-app-language.md#130-签名版与本机升级)保留了原有规则。新版扩展接替、真实双出口和异常恢复仍待验证。
 
 想先看界面或试写规则，可以[运行开发预览](#从源码预览)。预览使用独立数据目录，不能开启分流。
 

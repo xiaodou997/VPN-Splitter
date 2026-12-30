@@ -2,6 +2,7 @@
 
 先看[当前能力与验收状态](../acceptance-status.md)。每份记录只覆盖所列版本、环境和操作。
 
+- [1.3.0 公开预览版与下载校验](dist-01-v1.3.0-prerelease.md)
 - [1.3.0 的编译、公证和本机升级](ex-flow-22-app-language.md#130-签名版与本机升级)
 - [签名版 VPN 应用分流样本](real-test-2026-12-26.md)与[手动清理残留](ex-int-20-clean-up-what-was-left.md)
 - [WireGuard 引擎](wg-int-12-wireguard-product.md)与 [OpenVPN 回环协议](ov-int-01-openvpn-product.md)
