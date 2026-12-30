@@ -67,6 +67,7 @@ struct OrderedRuleRow: View {
     let move: (Int) -> Void
     let test: () -> Void
     @State private var hovering = false
+    @State private var hoveringMenu = false
     @GestureState private var offset: CGFloat = 0
 
     private var title: String { rule.displayTarget }
@@ -124,7 +125,7 @@ struct OrderedRuleRow: View {
     }
 
     private var actions: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 8) {
             if selected == nil {
                 if hovering || !rule.enabled {
                     Toggle(isOn: Binding(get: { rule.enabled }, set: { toggle($0) })) { EmptyView() }
@@ -138,9 +139,15 @@ struct OrderedRuleRow: View {
                     Text(L("\(hits) 次")).font(.callout.monospacedDigit()).foregroundStyle(SplitStyle.muted).fixedSize()
                         .help("本次有序代理中首个目标命中此行的新连接数，包含交回系统的连接。")
                 }
-                Menu { commands } label: { Image(systemName: "ellipsis").frame(width: 26, height: 30) }
-                    .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
-                    .foregroundStyle(SplitStyle.muted).accessibilityLabel(L("管理 ") + title)
+                Menu { commands } label: {
+                    Image(systemName: "ellipsis").font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(hoveringMenu ? SplitStyle.tint : SplitStyle.muted)
+                        .frame(width: 44, height: 44)
+                        .background(hoveringMenu ? SplitStyle.tint.opacity(0.12) : .clear, in: .rect(cornerRadius: 10))
+                        .contentShape(.rect)
+                }.menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
+                    .onHover { hoveringMenu = $0 }
+                    .accessibilityLabel(L("管理 ") + title)
             }
         }.padding(.trailing, 6)
     }

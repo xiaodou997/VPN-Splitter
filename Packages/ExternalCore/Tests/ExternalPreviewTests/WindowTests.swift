@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #if os(macOS)
 import AppKit
+import ExternalCore
 import SwiftUI
 import XCTest
 @testable import ExternalPreview
@@ -16,6 +17,41 @@ final class WindowTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(30))
         }
         try await Task.sleep(for: .milliseconds(150))
+    }
+
+    func testMoreMenuTakesClicksAwayFromTheDots() async throws {
+        let size = NSSize(width: 720, height: 52)
+        let rect = NSRect(origin: .init(x: -9000, y: -9000), size: size)
+        let window = NSWindow(contentRect: rect, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let row = OrderedRuleRow(rule: .init(kind: .domainSuffix, target: "example.org"), index: 0,
+            way: .except, status: .init(), canMove: true, count: 2, hits: 1234,
+            layout: .table(contentWidth: size.width), height: size.height, running: true,
+            highlight: .constant(nil), toggle: { _ in XCTFail() }, edit: { XCTFail() }, remove: { XCTFail() },
+            change: { _ in XCTFail() }, move: { _ in XCTFail() }, test: { XCTFail() })
+        window.contentView = NSHostingView(rootView: row)
+        window.orderBack(nil); defer { window.close() }
+        try await Task.sleep(for: .milliseconds(250))
+
+        let probe = MenuProbe()
+        NotificationCenter.default.addObserver(probe, selector: #selector(MenuProbe.opened),
+                                               name: NSMenu.didBeginTrackingNotification, object: nil)
+        defer { NotificationCenter.default.removeObserver(probe) }
+        for (i, delta) in [(-18, 17), (18, -17), (9, 0), (0, 0)].enumerated() {
+            let point = NSPoint(x: size.width - 28 + CGFloat(delta.0), y: size.height / 2 + CGFloat(delta.1))
+            try await click(window, point)
+            XCTAssertEqual(probe.openings, i + 1)
+        }
+    }
+
+    @MainActor private final class MenuProbe: NSObject {
+        var openings = 0
+        @objc func opened(_ notification: Notification) {
+            guard let menu = notification.object as? NSMenu else { return }
+            openings += 1
+            menu.perform(#selector(NSMenu.cancelTrackingWithoutAnimation), with: nil,
+                         afterDelay: 0.01, inModes: [.eventTracking, .default])
+        }
     }
 
     func testDraggingNodeChangesOnlyItsPath() async throws {

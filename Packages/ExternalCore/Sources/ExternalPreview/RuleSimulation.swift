@@ -43,6 +43,13 @@ struct RuleSimulation: View {
                 if product.needsReconnection {
                     Text("测试使用修改后的规则，当前连接需重连后才会采用。").foregroundStyle(SplitStyle.amber)
                 }
+                if result?.trace.needsHostname == true {
+                    Label(product.way == .except
+                          ? L("实际连接若缺少域名，且其他条件无法确定走法，会沿用原来的 VPN 路径。")
+                          : L("实际连接若缺少域名，且其他条件无法确定走法，分流会拒绝该连接。"),
+                          systemImage: "exclamationmark.triangle")
+                        .foregroundStyle(SplitStyle.amber)
+                }
                 Label("仅按输入和当前方案离线推算。不查询 DNS、不保存输入，也不验证实际出口。", systemImage: "info.circle")
                     .foregroundStyle(SplitStyle.muted)
             }.font(.callout).fixedSize(horizontal: false, vertical: true)

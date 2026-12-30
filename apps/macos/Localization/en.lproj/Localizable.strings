@@ -1071,6 +1071,8 @@
 "规则测试" = "Test Rules";
 "测试使用修改后的规则，当前连接需重连后才会采用。" = "The test uses the updated rules. Reconnect to use them.";
 "仅按输入和当前方案离线推算。不查询 DNS、不保存输入，也不验证实际出口。" = "Offline estimate using these inputs and rules. No DNS query, saved input or exit verification.";
+"实际连接若缺少域名，且其他条件无法确定走法，会沿用原来的 VPN 路径。" = "If the system omits the hostname and other conditions cannot determine the route, the original VPN path is used.";
+"实际连接若缺少域名，且其他条件无法确定走法，分流会拒绝该连接。" = "If the system omits the hostname and other conditions cannot determine the route, the connection is refused.";
 "确认更改方案顺序？" = "Change the order in this plan?";
 "确认更改" = "Confirm Change";
 "测试条件" = "Test Details";

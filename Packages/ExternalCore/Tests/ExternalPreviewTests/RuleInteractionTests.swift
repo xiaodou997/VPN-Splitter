@@ -5,6 +5,29 @@ import XCTest
 @testable import ExternalPreview
 
 @MainActor final class RuleInteractionTests: XCTestCase {
+    func testHostnameWarningDependsOnWhetherTheRemainingFactsSettleThePath() async throws {
+        let house = try House(); defer { house.cleanup() }
+        try await house.saved()
+        let product = house.product
+        let site = ExternalSavedRule(kind: .domainSuffix, target: "example.org")
+        try product.editor.add([site, ApplicationFixture.region])
+        try await house.saved()
+        let input = try SimulationInput(host: "https://video.example.org/playlist.m3u8").normalized()
+        XCTAssertFalse(try product.trace(input).needsHostname) // DNS-based plan.
+
+        var viaVPN = ApplicationFixture.rule
+        viaVPN.routing = .init(.vpn)
+        try product.editor.add([viaVPN])
+        try await house.saved()
+        let mixed = try product.trace(input)
+        XCTAssertEqual(mixed.path, .direct)
+        XCTAssertEqual(mixed.winner, site.id)
+        XCTAssertTrue(mixed.needsHostname)
+        XCTAssertFalse(try product.trace(.init(host: input.host, region: ApplicationFixture.region.target)).needsHostname)
+        XCTAssertFalse(try product.trace(.init(application: ApplicationFixture.id)).needsHostname)
+        XCTAssertNil(product.current)
+    }
+
     func testPreviewNeverSavesUntilConfirmedAndUndoRestoresExactOrder() async throws {
         let house = try House(); defer { house.cleanup() }
         try await house.saved()
@@ -18,12 +41,14 @@ import XCTest
         let first = try RuleTest(p, input: input)
         XCTAssertEqual(first.trace.path, .vpn)
         XCTAssertEqual(first.trace.winner, site.id)
+        XCTAssertTrue(first.trace.needsHostname)
         XCTAssertThrowsError(try first.apply(p))
         XCTAssertThrowsError(try RuleTest(p, input: input, prefer: disabled.id))
         let test = try RuleTest(p, input: input, prefer: original[2].id)
         XCTAssertEqual(test.trace.hits.map(\.index), [1,2,3])
         XCTAssertEqual(test.trace.winner, original[2].id)
         XCTAssertEqual(test.trace.path, .direct)
+        XCTAssertFalse(test.trace.needsHostname)
         XCTAssertEqual(test.prior?.path, .vpn)
         XCTAssertEqual(original, p.rules)
         XCTAssertFalse(p.lists.busy)

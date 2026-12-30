@@ -121,7 +121,8 @@ extension SplitProduct {
     func trace(_ input: SimulationInput, reordering: RuleReorder? = nil) throws -> RuleTrace {
         if let reordering { try reordering.validate(self) }
         let active = (reordering?.rows ?? rules).enumerated().filter { $0.element.enabled }
-        var facts = OrderedPolicy.Input(application: input.application, names: effect.ordered ? nil : [])
+        let ordered = effect.ordered
+        var facts = OrderedPolicy.Input(application: input.application, names: ordered ? nil : [])
         let name = input.host.trimmingCharacters(in: .whitespacesAndNewlines)
         if !name.isEmpty {
             guard case .name(let domain) = try SiteTarget(name), let names = OrderedRules.names(domain) else {
@@ -174,7 +175,13 @@ extension SplitProduct {
         } else if let hit = matches.first {
             message = L("第 \(hit.index + 1) 条 · \(hit.rule.text) → ") + how
         } else { message = L("没有命中规则 → ") + how }
-        return RuleTrace(message, path: path, hits: matches, winner: winner, region: facts.region)
+        // A name entered in the tester can be absent on the real flow. A later
+        // IP or region may still settle the path even when the row is unknown.
+        var withoutName = facts
+        withoutName.names = nil
+        let needsHostname = ordered && !name.isEmpty && !result.uncertain && policy.decide(withoutName).uncertain
+        return RuleTrace(message, path: path, hits: matches, winner: winner, region: facts.region,
+                         needsHostname: needsHostname)
     }
 }
 
@@ -196,8 +203,11 @@ struct RuleTrace {
     let hits: [Hit]
     let winner: UUID?
     let region: String?
-    init(_ message: String, path: RulePath? = nil, hits: [Hit] = [], winner: UUID? = nil, region: String? = nil) {
+    let needsHostname: Bool
+    init(_ message: String, path: RulePath? = nil, hits: [Hit] = [], winner: UUID? = nil, region: String? = nil,
+         needsHostname: Bool = false) {
         self.message = message; self.path = path; self.hits = hits; self.winner = winner; self.region = region
+        self.needsHostname = needsHostname
     }
 }
 #endif

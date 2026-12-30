@@ -25,6 +25,31 @@ final class RegionFlowTests: XCTestCase {
     private var app: ApplicationFlowPlan.Identity { .init(identifier: "example.Browser", code: Data(repeating: 2, count: 20)) }
     private func to(_ host: String, _ port: NWEndpoint.Port = 443) -> NWEndpoint { .hostPort(host: .init(host), port: port) }
 
+    func testDirectWildcardInMixedPlanNeedsAHostnameWhenIPDoesNotDecide() throws {
+        let site = ExternalSavedRule(kind: .domainSuffix, target: "example.com")
+        let region = ExternalSavedRule(kind: .region, target: "CN")
+        let viaVPN = ExternalSavedRule(kind: .application, target: "Browser", applicationIdentifier: app.identifier,
+                                       routing: .init(.vpn))
+        let order = try OrderedRules.encode([site, region, viaVPN], way: .except, owners: [app.identifier])
+        let plan = ApplicationFlowPlan(applications: [app], regions: ["CN"], interfaceIndex: 7, order: order)
+        let relay = try XCTUnwrap(OrderedRelay(plan, table: table))
+        var hits: [Int] = []
+        func way(_ name: String?, _ host: String = "2.3.4.5") throws -> RegionRelay.Way {
+            let dest = to(host)
+            let flow = try XCTUnwrap(relay.flow(dest, hostname: name, source: .unselected,
+                                                bound: false, own: false, identified: true))
+            return flow.way(dest, paths: nil, ipv6: nil) { hits.append($0) }
+        }
+        XCTAssertEqual(try way("video.example.com"), .selected)
+        XCTAssertEqual(try way(nil), .system)
+        XCTAssertEqual(try way(""), .system)
+        XCTAssertEqual(try way("2.3.4.5"), .system)
+        XCTAssertEqual(try way("video.badexample.com"), .system)
+        // Both possible matches agree on DIRECT, but the winning row is unknown.
+        XCTAssertEqual(try way(nil, "1.2.3.4"), .selected)
+        XCTAssertEqual(hits, [0])
+    }
+
     func testFirstTargetCountsBothPathsOnlyWhenRankIsKnown() throws {
         let domain = ExternalSavedRule(kind: .domainSuffix, target: "example.com", routing: .init(.vpn))
         let appRow = RuleApplication(name: "Browser", identifier: app.identifier).rule(UUID())
