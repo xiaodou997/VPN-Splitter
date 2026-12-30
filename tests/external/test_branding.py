@@ -3,6 +3,9 @@
 import json
 from pathlib import Path
 import struct
+import subprocess
+import sys
+import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -16,9 +19,6 @@ class IconTests(unittest.TestCase):
         return struct.unpack('>II', header[16:24])
 
     def test_complete_icon_sets_and_distinct_development_badge(self):
-        width, height = self.dimensions(ROOT / 'assets/branding/fork-owl.png')
-        self.assertEqual(width, height)
-        self.assertGreaterEqual(width, 1024)
         paths = {}
         for target in ('App', 'LocalDev'):
             folder = ROOT / 'apps/macos' / target / 'Assets.xcassets/AppIcon.appiconset'
@@ -36,3 +36,22 @@ class IconTests(unittest.TestCase):
                             paths[name] = file
                         else:
                             self.assertTrue(file.read_bytes() != paths[name].read_bytes(), name)
+
+    @unittest.skipUnless(sys.platform == 'darwin', 'SwiftUI icon rendering requires macOS')
+    def test_exporter_uses_window_drawing_without_previous_icon(self):
+        # Rebuild into an empty fixture containing only the Swift drawings and catalog indexes.
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            files = ['tools/branding/' + name for name in ('generate_appicons.py', 'OwlIcon.swift', 'export.swift')]
+            files.extend('Packages/ExternalCore/Sources/ExternalPreview/' + name
+                         for name in ('PerchedOwl.swift', 'ExternalDesign.swift'))
+            catalogs = [Path('apps/macos') / target / 'Assets.xcassets/AppIcon.appiconset'
+                        for target in ('App', 'LocalDev')]
+            for path in [*files, *(folder / 'Contents.json' for folder in catalogs)]:
+                (root / path).parent.mkdir(parents=True, exist_ok=True)
+                (root / path).write_bytes((ROOT / path).read_bytes())
+            subprocess.run([sys.executable, root / 'tools/branding/generate_appicons.py'], cwd=root,
+                           check=True, capture_output=True, timeout=120)
+            for folder in catalogs:
+                for expected in (ROOT / folder).glob('*.png'):
+                    self.assertEqual(self.dimensions(root / folder / expected.name), self.dimensions(expected))
