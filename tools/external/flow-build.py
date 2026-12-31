@@ -230,7 +230,7 @@ def main(argv: list[str] | None = None) -> int:
             require_packet_flow_symbols(output(["/usr/bin/xcrun", "nm", "-gU", str(binary)]))
         if args.openvpn:
             defined = {line.split()[-1] for line in output(["/usr/bin/xcrun", "nm", "-U", str(binary)]).splitlines() if line}
-            if not {"_splitter_ovpn_" + name for name in ("start", "open", "send", "stop")} <= defined: raise ValueError("openvpn-core")
+            if not {"_splitter_ovpn_" + name for name in ("start", "open", "send", "submit", "stop")} <= defined: raise ValueError("openvpn-core")
         app_info = plistlib.loads((app / "Contents/Info.plist").read_bytes())
         if app_info.get("CFBundleIdentifier") != APP_ID: raise ValueError("app-bundle-id")
         marker = ("Product1" if args.sign else "Unsigned") if args.applications else None

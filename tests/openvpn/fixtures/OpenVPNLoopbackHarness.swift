@@ -36,6 +36,16 @@ private let packet6 = Data([0x60, 0, 0, 0, 0, 24, 17, 64, 0xFD, 0, 0, 8] + [UInt
         while let line = await Task.detached(operation: { readLine() }).value {
             let words = line.split(separator: " ")
             switch words[0] {
+            case "duplicate":
+                let flow = run.provider.packetFlow
+                await wait { flow.pendingRead }
+                let before = flow.received.count
+                flow.send([packet(79)], duplicate: true)
+                await wait { flow.pendingRead && flow.received.count > before }
+                flow.send([packet(97)])
+                await wait { flow.pendingRead && flow.received.count >= before + 2 }
+                precondition(flow.received.dropFirst(before).map(\.count) == [79, 97])
+                say("DUPLICATE ok")
             case "send": // send <count> <length>
                 let before = run.provider.packetFlow.received.count, number = Int(words[1])!, length = Int(words[2])!
                 run.provider.packetFlow.send((0..<number).map { _ in packet(length) })
@@ -71,7 +81,11 @@ private let packet6 = Data([0x60, 0, 0, 0, 0, 24, 17, 64, 0xFD, 0, 0, 8] + [UInt
                 ManagedUnderlayMonitor.latest!.become(.success(.init(gateway: "172.16.5.1", lan: "172.16.5.0/24")))
                 await wait(25) { !run.provider.reasserting && count("resumed") > resumed }
                 say("RESUMED apply=\(count("apply"))")
-            case "stop":
+            case "stop", "stop-busy":
+                if words[0] == "stop-busy" {
+                    await wait { run.provider.packetFlow.pendingRead }
+                    run.provider.packetFlow.send((0..<32).map { _ in packet(1420) })
+                }
                 run.stop()
                 await wait(12) { count("finishRun") == 1 }
                 say("FINISHED clear=\(count("clear")) cancel=\(count("cancel"))")

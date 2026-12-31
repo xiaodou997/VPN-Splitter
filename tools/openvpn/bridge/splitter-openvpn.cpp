@@ -11,7 +11,9 @@
 #include <condition_variable>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <thread>
+#include <utility>
 
 #if !defined(OPENVPN_EXTERNAL_TUN_FACTORY)
 #error the core must not create a network interface
@@ -49,6 +51,7 @@ struct splitter_ovpn final : public ClientAPI::OpenVPNClient {
     openvpn_io::io_context *context = nullptr; // set while the core runs
     int senders = 0;
     bool ended = false;
+    std::optional<splitter_ovpn_batch> pending;
 
     // Engine thread only.
     Tunnel *tunnel = nullptr;
@@ -59,6 +62,7 @@ struct splitter_ovpn final : public ClientAPI::OpenVPNClient {
     bool key_locked = false;
 
     void run();
+    void finish_batch();
     int32_t load();
     void report(int32_t event) { callbacks.event(callbacks.context, event); }
     void fail(int32_t code) { if (!failure) failure = code; }
@@ -162,9 +166,20 @@ class Tunnel final : public TunClient {
             BufferAllocated buffer;
             frame.prepare(buffer);
             buffer.write(bytes, length);
-            config.stats->inc_stat(SessionStats::TUN_BYTES_IN, length);
-            config.stats->inc_stat(SessionStats::TUN_PACKETS_IN, 1);
-            parent.tun_recv(buffer);
+            receive(buffer);
+        }
+    }
+
+    void take(const splitter_ovpn_batch &batch) {
+        const Frame::Context &frame = (*config.frame)[Frame::READ_TUN];
+        for (int32_t index = 0; index < batch.count; ++index) {
+            if (!open || engine.tunnel != this || engine.epoch != batch.epoch) return;
+            BufferAllocated buffer;
+            const auto capacity = frame.prepare(buffer);
+            const auto length = size_t(batch.copy(batch.context, index, buffer.data(), int32_t(capacity)));
+            if (length > capacity || !carries(buffer.c_data(), length)) continue;
+            buffer.set_size(length);
+            receive(buffer);
         }
     }
 
@@ -180,6 +195,12 @@ class Tunnel final : public TunClient {
     int vpn_mtu() const override { return state->mtu; }
 
   private:
+    void receive(BufferAllocated &buffer) {
+        config.stats->inc_stat(SessionStats::TUN_BYTES_IN, buffer.size());
+        config.stats->inc_stat(SessionStats::TUN_PACKETS_IN, 1);
+        parent.tun_recv(buffer);
+    }
+
     static bool carries(const uint8_t *bytes, size_t length) {
         if (length < 20) return false;
         const unsigned version = IPCommon::version(bytes[0]);
@@ -311,6 +332,17 @@ int32_t splitter_ovpn::load() {
     return 0;
 }
 
+// Engine thread only. Detach before calling Swift: it may request the next
+// batch immediately. The exit path also covers an exception during take().
+void splitter_ovpn::finish_batch() {
+    std::optional<splitter_ovpn_batch> batch;
+    {
+        const std::lock_guard<std::mutex> lock(mutex);
+        batch.swap(pending);
+    }
+    if (batch) batch->finish(batch->context);
+}
+
 void splitter_ovpn::run() {
     int32_t code;
     try {
@@ -337,6 +369,7 @@ void splitter_ovpn::run() {
         ended = true;
     }
     idle.notify_all();
+    finish_batch();
     report(failure ? failure : code ? code : int32_t(SPLITTER_OVPN_ENDED));
 }
 
@@ -392,6 +425,24 @@ void splitter_ovpn_send(splitter_ovpn *engine, const uint8_t *bytes, const int32
     engine->idle.wait(lock, [&] { return done || engine->ended; });
     --engine->senders;
     engine->idle.notify_all();
+}
+
+int32_t splitter_ovpn_submit(splitter_ovpn *engine, const splitter_ovpn_batch *batch) {
+    const std::lock_guard<std::mutex> lock(engine->mutex);
+    if (!engine->context || engine->pending || batch->count <= 0) return 0;
+    engine->pending = *batch;
+    try {
+        // Only the engine thread can take or clear a published batch. No
+        // handler holds a pointer to caller storage after finish_batch().
+        openvpn_io::post(*engine->context, [engine] {
+            if (engine->tunnel) engine->tunnel->take(*engine->pending);
+            engine->finish_batch();
+        });
+    } catch (const std::exception &) {
+        engine->pending.reset();
+        return 0;
+    }
+    return 1;
 }
 
 void splitter_ovpn_reconnect(splitter_ovpn *engine) { engine->reconnect(0); }

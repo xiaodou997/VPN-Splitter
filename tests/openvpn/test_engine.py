@@ -76,6 +76,45 @@ class Engine(unittest.TestCase):
         self.assertTrue(serving.quiet("DATA", 1))
         self.exchange(driver)
 
+    def test_batch_handoff_checks_epoch_capacity_and_finishes_once(self):
+        for transport in ("udp", "tcp"):
+            with self.subTest(transport=transport):
+                server, driver = self.pair({"transport": transport})
+                driver.until("NETWORK 1")
+                driver.say("batch 1")  # No settings yet.
+                driver.until("FINISH 0")
+                driver.say("open")
+                driver.until("DONE open")
+                driver.say("batch 0")
+                driver.until("DECLINED")
+                driver.say("stale")
+                driver.until("FINISH 0")
+                self.assertTrue(server.quiet("DATA", 0.1))
+                driver.say("hold")
+                driver.say("batch 6")
+                driver.until("COPY waiting")
+                driver.say("batch 1")
+                driver.until("DECLINED")
+                driver.say("release")
+                driver.until("FINISH 6")
+                for _ in range(2):  # Good packets on either side of four invalid slots.
+                    self.assertEqual(driver.until("PACKET"), "PACKET 84 from=198.51.100.7")
+                driver.say("stop")
+                driver.until("STOPPED")
+                self.assertEqual([s for s in driver.seen if s.startswith("FINISH")], ["FINISH 0", "FINISH 0", "FINISH 6"])
+                self.assertEqual(sum(s.startswith("PACKET") for s in driver.seen), 2)
+
+    def test_stop_finishes_an_accepted_batch_before_returning(self):
+        _, driver = self.pair()
+        driver.until("NETWORK")
+        driver.say("open")
+        driver.say("hold")
+        driver.say("batch 1")
+        driver.until("COPY waiting")
+        driver.say("stop")
+        driver.until("STOPPED", 5)
+        self.assertEqual([s for s in driver.seen if s.startswith("FINISH")], ["FINISH 1"])
+
     def test_accounts_without_a_certificate_and_certificates_without_an_account(self):
         _, driver = self.pair({"client-cert": "none"}, {"certificate": None})
         driver.until("NETWORK")
@@ -94,6 +133,8 @@ class Engine(unittest.TestCase):
     def test_a_wrong_password_is_refused_and_not_repeated(self):
         serving, driver = self.pair(client={"password": "wrong"})
         self.assertEqual(driver.until("EVENT"), f"EVENT {CREDENTIALS}")
+        driver.say("batch 1")
+        driver.until("DECLINED")  # The thread has ended. Ownership stays with the caller.
         serving.until("AUTH refused")
         self.assertTrue(serving.quiet("SESSION", 3))
         self.failure(CREDENTIALS, client={"name": "", "password": ""})
@@ -172,6 +213,8 @@ class Engine(unittest.TestCase):
                 driver.say("send 3")
                 driver.until("DONE send")
                 self.exchange(driver)
+                driver.say("stale")  # Epoch 1 must stay closed after the second opened.
+                driver.until("FINISH 0")
                 driver.say("reconnect")
                 driver.until("NETWORK 3", 25)
                 self.exchange(driver)

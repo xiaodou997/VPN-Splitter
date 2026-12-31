@@ -27,7 +27,7 @@ OUTPUT = ROOT / ".local/openvpn-engine"
 BRIDGE = ROOT / "tools/openvpn/bridge"
 TARGET = ["-arch", "arm64", "-mmacosx-version-min=26.0"]
 FRAMEWORKS = [part for name in ("CoreFoundation", "CoreServices", "IOKit", "SystemConfiguration") for part in ("-framework", name)]
-SYMBOLS = {"_splitter_ovpn_" + name for name in ("start", "open", "send", "reconnect", "pause", "stop", "version")}
+SYMBOLS = {"_splitter_ovpn_" + name for name in ("start", "open", "send", "submit", "reconnect", "pause", "stop", "version")}
 # The core can also run as a command-line client that edits routes itself. That code must not be here.
 FORBIDDEN = (b"/sbin/route", b"/sbin/ifconfig", b"networksetup", b"com.apple.net.utun_control")
 

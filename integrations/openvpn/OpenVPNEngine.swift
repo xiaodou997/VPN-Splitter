@@ -20,6 +20,20 @@ final class OpenVPNEngine: @unchecked Sendable {
         }
         static func from(_ context: UnsafeMutableRawPointer?) -> Run { Unmanaged<Run>.fromOpaque(context!).takeUnretainedValue() }
     }
+    /// An assignment is unique even when a replacement core starts again at epoch 1.
+    private final class Assignment: Sendable {
+        let epoch: UInt64
+        let gate: ManagedIPv6Gate
+        init(_ epoch: UInt64, _ gate: ManagedIPv6Gate) { self.epoch = epoch; self.gate = gate }
+    }
+
+    /// Retain the admitted packet array, never a borrowed pointer into Data.
+    private final class Batch {
+        let owner: OpenVPNEngine
+        let packets: [Data]
+        init(_ owner: OpenVPNEngine, _ packets: [Data]) { self.owner = owner; self.packets = packets }
+    }
+
     private let flow: NEPacketTunnelFlow
     /// Whether a packet is answered here instead of going into the core.
     private let takes: @Sendable (Data) -> Bool
@@ -31,7 +45,8 @@ final class OpenVPNEngine: @unchecked Sendable {
     private let sending = DispatchGroup()
     private var core: (handle: OpaquePointer, run: Unmanaged<Run>)?
     /// What the current session carries of IPv6. Until the first one, nothing.
-    private var gate = ManagedIPv6Gate([])
+    private var assignment = Assignment(0, ManagedIPv6Gate([]))
+    private var readSequence: UInt64 = 0
     private var reading = false
     private var ended = false
 
@@ -77,8 +92,8 @@ final class OpenVPNEngine: @unchecked Sendable {
     func open(_ epoch: UInt64, _ gate: ManagedIPv6Gate) {
         control.async { [self] in
             guard let core = current() else { return }
-            lock.lock(); self.gate = gate; lock.unlock()
             splitter_ovpn_open(core, epoch)
+            lock.withLock { self.assignment = Assignment(epoch, gate) }
             if !reading { reading = true; input.async { self.read() } }
         }
     }
@@ -90,34 +105,58 @@ final class OpenVPNEngine: @unchecked Sendable {
 
     private func current() -> OpaquePointer? { lock.lock(); defer { lock.unlock() }; return core?.handle }
     private func close() {
-        lock.lock(); let old = core; core = nil; lock.unlock()
+        lock.lock()
+        let old = core
+        core = nil
+        assignment = Assignment(0, assignment.gate)
+        lock.unlock()
         guard let old else { return }
-        sending.wait() // A send ends as soon as the core's thread took the packets.
+        sending.wait() // finish also runs if the event loop exits without taking the batch.
         splitter_ovpn_stop(old.handle)
         old.run.release()
     }
 
-    /// The next batch is requested only after the core took this one.
+    /// The next batch is requested only after the core took this one or declined it.
     private func read() {
+        lock.lock()
+        guard !ended else { lock.unlock(); return }
+        readSequence &+= 1
+        let sequence = readSequence
+        lock.unlock()
         flow.readPackets { [weak self] packets, protocols in
             guard let self else { return }
-            self.input.async {
-                lazy var stopped: Bool = { self.lock.lock(); defer { self.lock.unlock() }; return self.ended }()
-                self.send(self.admitted(packets, protocols))
-                if !stopped { self.read() }
+            self.lock.lock()
+            guard !self.ended, sequence == self.readSequence else { self.lock.unlock(); return }
+            self.readSequence &+= 1 // consume this completion once
+            let assignment = self.assignment
+            self.lock.unlock()
+            // Bound the work on the system's callback. Larger batches and
+            // synchronous IPv6 refusals stay on the input queue.
+            if packets.count <= 32, packets.count == protocols.count, protocols.allSatisfy({ $0.int32Value == AF_INET }) {
+                self.forward(packets, protocols, assignment)
+            } else {
+                self.input.async { self.forward(packets, protocols, assignment) }
             }
         }
     }
+    private func forward(_ packets: [Data], _ protocols: [NSNumber], _ source: Assignment) {
+        let accepted = admitted(packets, protocols, source)
+        if !submit(accepted, source) {
+            // Avoid recursion even if the system completes a read inline.
+            input.async { self.read() }
+        }
+    }
+
     /// The common case keeps the original batch. Only copy the prefix when
     /// a packet is answered here or dropped, without running any check twice.
-    private func admitted(_ packets: [Data], _ protocols: [NSNumber]) -> [Data] {
+    private func admitted(_ packets: [Data], _ protocols: [NSNumber], _ source: Assignment) -> [Data] {
         var filtered: [Data]?
         let paired = min(packets.count, protocols.count)
         for index in 0..<paired {
             let packet = packets[index]
             let keep = switch protocols[index].int32Value {
             case AF_INET: !takes(packet)
-            case AF_INET6: admit(packet)
+            case AF_INET6: admit(packet, source)
             default: false
             }
             if keep && !packet.isEmpty {
@@ -129,33 +168,41 @@ final class OpenVPNEngine: @unchecked Sendable {
         return filtered ?? (paired == packets.count ? packets : Array(packets.prefix(paired)))
     }
     /// Also between two sessions a program that uses IPv6 in vain learns it at once.
-    private func admit(_ packet: Data) -> Bool {
-        lock.lock(); let gate = gate, ended = ended; lock.unlock()
-        guard let answer = gate.refusal(packet) else { return true }
-        if !answer.isEmpty, !ended { _ = flow.writePackets([answer], withProtocols: [NSNumber(value: AF_INET6)]) }
+    private func admit(_ packet: Data, _ source: Assignment) -> Bool {
+        guard let answer = source.gate.refusal(packet) else { return true }
+        if !answer.isEmpty, lock.withLock({ !ended && assignment === source }) {
+            _ = flow.writePackets([answer], withProtocols: [NSNumber(value: AF_INET6)])
+        }
         return false
     }
-    private func send(_ packets: [Data]) {
-        guard !packets.isEmpty else { return }
+    /// On acceptance the core calls finish exactly once, including on shutdown.
+    private func submit(_ packets: [Data], _ source: Assignment) -> Bool {
+        guard !packets.isEmpty, let size = Int32(exactly: packets.count) else { return false }
         lock.lock()
-        guard let core else { lock.unlock(); return } // Between two sessions: lost, never sent outside.
+        guard !ended, let core, assignment === source else { lock.unlock(); return false }
         sending.enter()
         lock.unlock()
-        defer { sending.leave() }
-        if packets.count == 1 {
-            // The bridge waits for the core to finish reading both borrowed
-            // pointers. Neither may be saved for a later asynchronous send.
-            let packet = packets[0]
-            var length = Int32(packet.count)
-            count(packet.count, 0)
-            packet.withUnsafeBytes { splitter_ovpn_send(core.handle, $0.bindMemory(to: UInt8.self).baseAddress!, &length, 1) }
-            return
+        count(packets.reduce(0) { $0 + $1.count }, 0)
+        let retained = Unmanaged.passRetained(Batch(self, packets))
+        var batch = splitter_ovpn_batch(context: retained.toOpaque(), epoch: source.epoch, count: size,
+            copy: { context, index, destination, capacity in
+                let batch = Unmanaged<Batch>.fromOpaque(context).takeUnretainedValue()
+                let packet = batch.packets[Int(index)]
+                guard packet.count <= capacity else { return 0 }
+                packet.copyBytes(to: destination, count: packet.count)
+                return Int32(packet.count)
+            }, finish: { context in
+                let owner = Unmanaged<Batch>.fromOpaque(context).takeRetainedValue().owner
+                owner.sending.leave()
+                // This is the core's long-lived C++ thread, outside GCD.
+                autoreleasepool { owner.read() }
+            })
+        guard splitter_ovpn_submit(core.handle, &batch) != 0 else {
+            retained.release()
+            sending.leave()
+            return false
         }
-        var bytes = Data(capacity: packets.reduce(0) { $0 + $1.count })
-        for packet in packets { bytes.append(packet) }
-        let lengths = packets.map { Int32($0.count) }
-        count(bytes.count, 0)
-        bytes.withUnsafeBytes { splitter_ovpn_send(core.handle, $0.bindMemory(to: UInt8.self).baseAddress!, lengths, Int32(lengths.count)) }
+        return true
     }
 
     private static func failure(_ event: Int32) -> ManagedRunFailure {

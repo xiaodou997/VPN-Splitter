@@ -71,11 +71,13 @@ public final class NEPacketTunnelFlow: @unchecked Sendable {
     }
     private static func family(_ packet: Data) -> Int32 { packet.first.map { $0 >> 4 } == 6 ? AF_INET6 : AF_INET }
     /// Like the system: what is sent before the extension asks for it waits.
-    public func send(_ packets: [Data]) {
+    public func send(_ packets: [Data], duplicate: Bool = false) {
         lock.lock(); waiting += packets
         guard !waiting.isEmpty, let reply = reader else { lock.unlock(); return }
         let batch = waiting; waiting = []; reader = nil; lock.unlock()
-        reply(batch, batch.map { NSNumber(value: Self.family($0)) })
+        let protocols = batch.map { NSNumber(value: Self.family($0)) }
+        reply(batch, protocols)
+        if duplicate { reply(batch, protocols) }
     }
     public var received: [Data] { lock.lock(); defer { lock.unlock() }; return arrived }
     public var pendingRead: Bool { lock.lock(); defer { lock.unlock() }; return reader != nil }

@@ -12,6 +12,8 @@
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static uint64_t epoch;
 static uint8_t own[4];
+static pthread_cond_t resumed = PTHREAD_COND_INITIALIZER;
+static int holding;
 
 static void network(void *context, uint64_t number, const splitter_ovpn_network *value) {
     (void)context;
@@ -72,6 +74,61 @@ static void send_packets(splitter_ovpn *engine, int count, int length, int six) 
     free(lengths);
 }
 
+// Test the owner's lifetime separately from the descriptor (on the stack).
+// A held copy makes the concurrent submission and stop cases deterministic.
+struct sample {
+    int copies;
+    uint8_t source[4];
+};
+
+static int32_t copy_sample(void *context, int32_t index, uint8_t *out, int32_t capacity) {
+    struct sample *sample = context;
+    if (sample->copies++ != index || capacity < 84) abort();
+    pthread_mutex_lock(&lock);
+    if (holding) {
+        puts("COPY waiting");
+        while (holding) pthread_cond_wait(&resumed, &lock);
+    }
+    pthread_mutex_unlock(&lock);
+    if (index == 1) return 0;
+    if (index == 2) return capacity + 1;
+    if (index == 3) return -1;
+    memset(out, 0, 84);
+    out[0] = index == 4 ? 0x70 : 0x45;
+    out[3] = 84; out[8] = 64; out[9] = 253;
+    memcpy(out + 12, sample->source, 4);
+    const uint8_t target[4] = {198, 51, 100, 7};
+    memcpy(out + 16, target, 4);
+    return 84;
+}
+
+static void finish_sample(void *context) {
+    struct sample *sample = context;
+    printf("FINISH %d\n", sample->copies);
+    free(sample);
+}
+
+static void submit_sample(splitter_ovpn *engine, int count, int stale) {
+    struct sample *sample = calloc(1, sizeof(*sample));
+    if (!sample) abort();
+    pthread_mutex_lock(&lock);
+    const uint64_t number = epoch;
+    memcpy(sample->source, own, 4);
+    pthread_mutex_unlock(&lock);
+    const splitter_ovpn_batch batch = {sample, stale ? number - 1 : number, count, copy_sample, finish_sample};
+    if (!splitter_ovpn_submit(engine, &batch)) {
+        free(sample);
+        puts("DECLINED");
+    }
+}
+
+static void hold(int value) {
+    pthread_mutex_lock(&lock);
+    holding = value;
+    pthread_cond_signal(&resumed);
+    pthread_mutex_unlock(&lock);
+}
+
 int main(int count, char **arguments) {
     if (count != 6) return 2;
     setvbuf(stdout, NULL, _IOLBF, 0);
@@ -91,11 +148,16 @@ int main(int count, char **arguments) {
             splitter_ovpn_open(engine, current);
         } else if (sscanf(line, "send %d %d", &number, &length) >= 1) send_packets(engine, number, length, 0);
         else if (sscanf(line, "six %d", &number) == 1) send_packets(engine, number, length, 1);
+        else if (sscanf(line, "batch %d", &number) == 1) submit_sample(engine, number, 0);
+        else if (!strncmp(line, "stale", 5)) submit_sample(engine, 1, 1);
+        else if (!strncmp(line, "hold", 4)) hold(1);
+        else if (!strncmp(line, "release", 7)) hold(0);
         else if (!strncmp(line, "reconnect", 9)) splitter_ovpn_reconnect(engine);
         else if (!strncmp(line, "pause", 5)) splitter_ovpn_pause(engine);
         else break;
         printf("DONE %s", line);
     }
+    hold(0);
     splitter_ovpn_stop(engine);
     printf("STOPPED\n");
     return 0;

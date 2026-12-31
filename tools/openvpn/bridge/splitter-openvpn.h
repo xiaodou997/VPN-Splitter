@@ -74,6 +74,21 @@ void splitter_ovpn_open(splitter_ovpn *engine, uint64_t epoch);
 // took them. Packets are dropped, like on any other link, while there is no session.
 void splitter_ovpn_send(splitter_ovpn *engine, const uint8_t *bytes, const int32_t *lengths, int32_t count);
 
+// One batch kept by its owner, copied straight into the core's packet buffers.
+// copy returns a whole packet's length or zero to skip it. The destination is
+// valid only during that call. Neither callback may block or stop the engine.
+typedef struct {
+    void *context;
+    uint64_t epoch;
+    int32_t count;
+    int32_t (*copy)(void *context, int32_t index, uint8_t *destination, int32_t capacity);
+    void (*finish)(void *context);
+} splitter_ovpn_batch;
+
+// 1: descriptor copied, finish runs exactly once on the core thread, even on
+// cancellation. It may run before submit returns. 0: no callback, caller owns it.
+int32_t splitter_ovpn_submit(splitter_ovpn *engine, const splitter_ovpn_batch *batch);
+
 // The network of this Mac changed, or it woke up: new sockets and a new session.
 // Also goes on after splitter_ovpn_pause().
 void splitter_ovpn_reconnect(splitter_ovpn *engine);
