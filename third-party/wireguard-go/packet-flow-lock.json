@@ -9,7 +9,7 @@
   },
   "sources": {
     "tools/wireguard/bridge/packet-flow-api.go": "ffb5acd0e4841f4139bad6ea637554f5de323538",
-    "tools/wireguard/bridge/packet-flow-queue.go": "8b2f3a8e8ef3abd598e615fd5bd23efa760341da",
+    "tools/wireguard/bridge/packet-flow-queue.go": "ef0c943fa92f3056cc255ff1ce2d573351c2f918",
     "tools/wireguard/bridge/packet-flow-tun.go": "e5093252f7a59861fcc920e2e48d0153cf460727",
     "tools/wireguard/bridge/packet-flow-queue_test.go": "b8fd29d8542b077ed193575a90057b17b59438d2",
     "tools/wireguard/native/SplitterNativeConfiguration.swift": "aa51c61c5ab60387ef954566872da8cef99deb2a",

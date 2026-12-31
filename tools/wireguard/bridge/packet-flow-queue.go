@@ -69,15 +69,13 @@ func (q *packetFlowQueue) put(packet []byte) error {
 	if q.spares > 0 {
 		q.spares--
 	}
-	if cap(storage) < len(packet) {
-		if storage != nil {
-			q.packets[tail] = nil // release the smaller slot before allocating its replacement
-		}
-		storage = make([]byte, len(packet))
+	if storage != nil && cap(storage) < len(packet) {
+		// Start fresh rather than growing a smaller slot beyond the MTU.
+		storage = nil
+		q.packets[tail] = nil
 	}
-	storage = storage[:len(packet)]
-	copy(storage, packet)
-	q.packets[tail] = storage
+	storage = append(storage[:0], packet...)
+	q.packets[tail] = storage[:len(storage):min(cap(storage), q.mtu)]
 	q.count++
 	if q.count == 1 {
 		q.changed.Broadcast() // readers only wait on an empty queue
