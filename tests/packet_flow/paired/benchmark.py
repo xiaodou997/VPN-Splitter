@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MIT
-"""MG-PERF-05. Two wireguard-go peers, no system interface, socket or persistent key.
-Run after an unsigned WireGuard build. --compare uses the same harness for both versions.
+"""Two wireguard-go peers in memory, optionally with loopback UDP transport.
+Run after an unsigned WireGuard build. No system tunnel, routes or persistent keys.
 """
 import argparse
 import json
@@ -18,38 +18,67 @@ import build  # noqa: E402
 import packet_flow_assets as assets  # noqa: E402
 
 BASE = "197b4859618dd16b6070d024588a7f020be86ad7"
+PRE_UDP = "8f24b8fd3e667b495c90e8c24d61a5419fee86b5"
 CACHE = ROOT / ".local/wireguard-engine"
 
 
-def previous(folder):
-    for name in [*assets.SOURCES, assets.LOCK]:
+def previous(folder, revision):
+    # Both historical locks predate the two scheduler files. Only read known
+    # source paths from these revisions. Never execute a historical installer.
+    names = [s for s in assets.SOURCES if not Path(s).name.startswith('packet-flow-scheduler')]
+    for name in [*names, assets.LOCK]:
         dest = folder / name
         dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_bytes(subprocess.check_output(["git", "show", f"{BASE}:{name}"], cwd=ROOT))
+        dest.write_bytes(subprocess.check_output(["git", "show", f"{revision}:{name}"], cwd=ROOT))
+    pinned = json.loads((folder / assets.LOCK).read_text())
+    if pinned["sources"] != {s: assets.blob((folder / s).read_bytes()) for s in names}:
+        raise ValueError("historical source mismatch")
     return folder
 
 
 def compile_pair(source, work, env, lock, upstream, go):
-    assets.checked_packet_flow(source, lock)
+    if source == ROOT:
+        assets.checked_packet_flow(source, lock)
     work.mkdir()
     core = work / "core"
     shutil.copytree(upstream, core)
+    if source == ROOT:
+        assets.prepare_darwin_udp(source, core)
+    shutil.copyfile(HERE / "conn/loopback.go", core / "conn/test_loopback.go")
     bridge = core / "splitterbridge"
     bridge.mkdir()
     for name, content in build.checked_bridge(ROOT, lock).items():
         (bridge / name).write_bytes(content)
+    pinned = json.loads((source / assets.LOCK).read_text())
+    if pinned["engine_revision"] != lock["engine"]["revision"]:
+        raise ValueError("cannot compare different upstream revisions")
     for name in assets.GO_FILES:
+        if "tools/wireguard/bridge/" + name not in pinned["sources"]:
+            continue
         shutil.copyfile(source / "tools/wireguard/bridge" / name, bridge / name)
     shutil.copyfile(HERE / "peers.go", bridge / "peers.go")
+    # Use the production start and stop code, replacing the client socket
+    # factory only. No production wildcard listener is allowed in this test.
+    api = bridge / "packet-flow-api.go"
+    contents = api.read_text()
+    if contents.count("conn.NewStdNetBind()") != 1:
+        raise ValueError("unexpected client bind factory")
+    api.write_text(contents.replace("conn.NewStdNetBind()", "conn.Bind(clientBind)"))
 
     def run(*args, cwd=work):
         subprocess.run(args, env=env, cwd=cwd, check=True, timeout=180)
 
     run(go, "mod", "verify", cwd=core)
+    if env.get("PAIR_NETWORK") in {"udp4", "udp6"}:
+        shutil.copyfile(HERE / "conn/udp_test.go", core / "conn/splitter_udp_test.go")
+        run(go, "test", "-mod=readonly", "-race", "-count=1", "-timeout=30s",
+            "-run", "^TestSplitterLoopbackDatagrams$", "./conn", cwd=core)
+        run(go, "test", "-mod=readonly", "-run", "^$", "-bench", "^BenchmarkSplitterDatagram$",
+            "-benchtime=250ms", "-count=3", "./conn", cwd=core)
     run(go, "build", "-mod=readonly", "-buildmode=c-archive", "-o", work / "libflow.a", "./splitterbridge", cwd=core)
     module = work / "WireGuardKitGo"
     module.mkdir()
-    # Only startup and shutdown use the fixture. Keep both packet paths unchanged.
+    # Wrap startup and shutdown to include the second device.
     for name, target in [("splitter-packet-flow.h", module), ("SplitterPacketFlowBackend.swift", work)]:
         text = (source / "tools/wireguard/native" / name).read_text()
         for original, fixture in [("wgTurnOnPacketFlow", "benchStart"), ("wgTurnOffPacketFlow", "benchStop")]:
@@ -91,10 +120,16 @@ def measure(work, env):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--compare", action="store_true", help="three interleaved old/new/new/old rounds")
+    parser.add_argument("--baseline", choices=["pre-input", "pre-udp"], default="pre-input")
+    parser.add_argument("--transport", choices=["memory", "udp4", "udp6"], default="memory",
+                        help="use only memory (default), 127.0.0.1 or ::1")
+    parser.add_argument("--gomaxprocs", type=int, help="set the same explicit Go limit for both peers during measurement")
     parser.add_argument("--raw", type=Path, help="write per-process samples in ns to a new JSON file")
     args = parser.parse_args()
+    if args.gomaxprocs is not None and args.gomaxprocs < 1:
+        parser.error("--gomaxprocs must be positive")
     env = build.clean_environment()
-    env.update(GOMODCACHE=str(CACHE / "gomodcache"), CGO_ENABLED="1")
+    env.update(GOMODCACHE=str(CACHE / "gomodcache"), CGO_ENABLED="1", PAIR_NETWORK=args.transport)
     commands = build.Commands(env)
     lock = json.loads(build.LOCK_PATH.read_text())
     go = build.preflight(commands, lock)["go"]
@@ -105,15 +140,18 @@ def main():
         build.export_source(commands, repo, lock["engine"], upstream)
         sources = {"current": ROOT}
         if args.compare:
-            sources["base"] = previous(work / "base-src")
+            sources["base"] = previous(work / "base-src", PRE_UDP if args.baseline == "pre-udp" else BASE)
         for name, source in sources.items():
+            print(f"Building {name} ({args.transport})", flush=True)
             compile_pair(source, work / name, env, lock, upstream, go)
+        if args.gomaxprocs is not None:
+            env["GOMAXPROCS"] = str(args.gomaxprocs)
         order = ["base", "current", "current", "base"] * 3 if args.compare else ["current"]
         samples = [(name, measure(work / name, env)) for name in order]
     if args.raw:
         with args.raw.open("x") as output:
             json.dump(samples, output)
-    print("two in-memory peers, 94,358,656 bytes each direction per process")
+    print(f"two peers, {args.transport}, 94,358,656 bytes each direction per process")
     print("source size/width  read_us  read_p95  echo_us  echo_p95  stream_us_per_packet")
     for key in samples[0][1]:
         if key == "resource":

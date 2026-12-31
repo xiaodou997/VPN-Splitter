@@ -54,6 +54,7 @@ func wgTurnOnPacketFlow(settings *C.char, mtu int32) int32 {
 		return -1
 	}
 	handle := engines.start(config, func() (bridgeDevice, error) {
+		flow.restoreScheduler = configurePacketFlowScheduler(config)
 		logger := &device.Logger{Verbosef: device.DiscardLogf, Errorf: device.DiscardLogf}
 		return device.NewDevice(flow, conn.NewStdNetBind(), logger), nil
 	})

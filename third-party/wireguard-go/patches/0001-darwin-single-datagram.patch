@@ -1,0 +1,20 @@
+--- a/conn/bind_std.go
++++ b/conn/bind_std.go
+@@ -233,0 +234,11 @@
++	if runtime.GOOS == "darwin" && stickyControlSize+gsoControlSize == 0 && !rxOffload && len(bufs) == 1 {
++		size, _, _, addr, err := conn.ReadMsgUDPAddrPort(bufs[0], nil)
++		if err != nil {
++			return 0, err
++		}
++		sizes[0] = size
++		if size != 0 {
++			eps[0] = &StdNetEndpoint{AddrPort: addr}
++		}
++		return 1, nil
++	}
+@@ -363,0 +375,5 @@
++	if runtime.GOOS == "darwin" && stickyControlSize+gsoControlSize == 0 && !offload && len(bufs) == 1 &&
++		endpoint.DstIP().Zone() == "" && !endpoint.DstIP().Is4In6() {
++		_, _, err := conn.WriteMsgUDPAddrPort(bufs[0], nil, endpoint.(*StdNetEndpoint).AddrPort)
++		return err
++	}

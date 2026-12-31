@@ -1,26 +1,47 @@
 // SPDX-License-Identifier: MIT
-// Test process only. Two pinned devices exchange datagrams through the
-// upstream in-memory Bind. No socket, interface, profile or stored key.
+// Test process only. The client runs the real lifecycle with a fixture Bind.
+// The second peer echoes through an in-memory TUN. Neither peer uses a file.
 package main
 
 // #include <stdint.h>
+// #include <stdlib.h>
 import "C"
 
 import (
 	"crypto/ecdh"
 	"crypto/rand"
 	"fmt"
+	"os"
+	"runtime"
+	"unsafe"
 
+	"golang.zx2c4.com/wireguard/conn"
 	"golang.zx2c4.com/wireguard/conn/bindtest"
 	"golang.zx2c4.com/wireguard/device"
 )
 
-var flows [2]*packetFlowTUN
-var peers [2]*device.Device
+var clientBind conn.Bind
+var server *device.Device
+var remote *packetFlowTUN
+var originalLimit int
 
 //export benchStart
 func benchStart(_ *C.char, mtu int32) int32 {
-	binds := bindtest.NewChannelBinds()
+	originalLimit = runtime.GOMAXPROCS(0)
+	var binds [2]conn.Bind
+	endpoints := [2]string{"127.0.0.1:1", "127.0.0.1:2"}
+	switch os.Getenv("PAIR_NETWORK") {
+	case "memory":
+		binds = bindtest.NewChannelBinds()
+	case "udp4", "udp6":
+		pair, addresses := conn.TestLoopbackBinds()
+		binds = pair
+		for i := range addresses {
+			endpoints[i] = addresses[i].String()
+		}
+	default:
+		panic("missing test transport")
+	}
 	var keys [2]*ecdh.PrivateKey
 	for i := range keys {
 		k, err := ecdh.X25519().GenerateKey(rand.Reader)
@@ -29,24 +50,23 @@ func benchStart(_ *C.char, mtu int32) int32 {
 		}
 		keys[i] = k
 	}
-	for i := range keys {
-		f, err := newPacketFlowTUN(int(mtu))
-		if err != nil {
-			panic("fixture MTU")
-		}
-		flows[i] = f
-		logger := &device.Logger{Verbosef: device.DiscardLogf, Errorf: device.DiscardLogf}
-		peers[i] = device.NewDevice(f, binds[i], logger)
-		settings := fmt.Sprintf("private_key=%x\npublic_key=%x\nendpoint=127.0.0.1:%d\nallowed_ip=10.0.0.%d/32\n", keys[i].Bytes(), keys[1-i].PublicKey().Bytes(), 1+i, 2-i)
-		if peers[i].IpcSet(settings) != nil || peers[i].Up() != nil {
-			panic("fixture up")
-		}
+	settings := func(i int) string {
+		return fmt.Sprintf("private_key=%x\npublic_key=%x\nendpoint=%s\nallowed_ip=10.0.0.%d/32\n", keys[i].Bytes(), keys[1-i].PublicKey().Bytes(), endpoints[i], 2-i)
 	}
-	packetFlows.Lock()
-	packetFlows.items[123] = flows[0]
-	packetFlows.Unlock()
-	go echo(flows[1], int(mtu))
-	return 123
+	f, err := newPacketFlowTUN(int(mtu))
+	if err != nil {
+		panic("fixture MTU")
+	}
+	remote = f
+	server = device.NewDevice(f, binds[1], &device.Logger{Verbosef: device.DiscardLogf, Errorf: device.DiscardLogf})
+	if server.IpcSet(settings(1)) != nil || server.Up() != nil {
+		panic("fixture up")
+	}
+	go echo(f, int(mtu))
+	clientBind = binds[0]
+	cfg := C.CString(settings(0))
+	defer C.free(unsafe.Pointer(cfg))
+	return wgTurnOnPacketFlow(cfg, mtu)
 }
 
 // Only the two fixture addresses differ in the last octet.
@@ -66,13 +86,10 @@ func echo(f *packetFlowTUN, mtu int) {
 
 //export benchStop
 func benchStop(handle int32) {
-	packetFlows.Lock()
-	delete(packetFlows.items, handle)
-	packetFlows.Unlock()
-	for _, f := range flows {
-		f.Close()
-	}
-	for _, d := range peers {
-		d.Close()
+	wgTurnOffPacketFlow(handle)
+	remote.Close()
+	server.Close()
+	if runtime.GOMAXPROCS(0) != originalLimit {
+		panic("scheduler not restored")
 	}
 }

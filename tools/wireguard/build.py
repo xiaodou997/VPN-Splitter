@@ -28,7 +28,7 @@ from policy_hook import git_blob, patch_adapter, patch_manifest
 from runtime_hook import checked_support, patch_runtime_adapter
 from bridge_assets import checked_bridge, stage_bridge, read_ordinary
 from c_header_hook import prepare_c_header
-from packet_flow_assets import checked_packet_flow, stage_packet_flow, EXTRA_APPLE_PATHS, require_packet_flow_symbols
+from packet_flow_assets import checked_packet_flow, prepare_darwin_udp, stage_packet_flow, EXTRA_APPLE_PATHS, require_packet_flow_symbols
 
 ROOT = Path(__file__).resolve().parents[2]
 LOCK_PATH = ROOT / "third-party/wireguard-go/build-lock.json"
@@ -307,6 +307,7 @@ def compile_native(commands: Commands, tools: dict, run: Path, root: Path, fetch
     stage_bridge(sources, (apple / "Sources/WireGuardKitGo/api-apple.go").read_bytes(), bridge)
     if packet_flow:
         stage_packet_flow(root, lock, apple, bridge)
+        prepare_darwin_udp(root, engine)
         commands.run([tools["go"], "test", "-race", "-count=1", "-timeout=60s",
                       "packet-flow-queue.go", "packet-flow-queue_test.go"], cwd=bridge, timeout=180,
                      extra={"CGO_ENABLED": "1"})

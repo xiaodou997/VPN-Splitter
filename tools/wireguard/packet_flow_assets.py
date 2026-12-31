@@ -3,16 +3,20 @@
 from __future__ import annotations
 import hashlib
 import json
+import subprocess
 from pathlib import Path
 
 LOCK = 'third-party/wireguard-go/packet-flow-lock.json'
+UDP_PATCH = 'third-party/wireguard-go/patches/0001-darwin-single-datagram.patch'
+UDP_SOURCE = 'conn/bind_std.go'
 UPSTREAM = {
     'Sources/Shared/Model/TunnelConfiguration+WgQuickConfig.swift': '86af010c69c5f2dc59a3585386ad394af846705f',
     'Sources/Shared/Model/String+ArrayConversion.swift': '97984f82ef0cfb5d19f20cd5be387260691ab61a',
     'Sources/WireGuardKitGo/wireguard.h': 'fdb66c2dee8ae74067501bc31dc6548e9d6f40cf',
 }
 EXTRA_APPLE_PATHS = [p for p in UPSTREAM if p.startswith('Sources/Shared/')]
-GO_FILES = ['packet-flow-api.go', 'packet-flow-queue.go', 'packet-flow-tun.go', 'packet-flow-queue_test.go']
+GO_FILES = ['packet-flow-api.go', 'packet-flow-queue.go', 'packet-flow-tun.go',
+            'packet-flow-scheduler.go', 'packet-flow-scheduler-other.go', 'packet-flow-queue_test.go']
 NATIVE_FILES = ['SplitterNativeConfiguration.swift', 'SplitterPacketFlowBackend.swift', 'splitter-packet-flow.h']
 SOURCES = (['tools/wireguard/bridge/' + name for name in GO_FILES] +
            ['tools/wireguard/native/' + name for name in NATIVE_FILES] +
@@ -47,7 +51,23 @@ def checked_packet_flow(root: Path, base_lock: dict) -> dict:
     for path, expected in lock['sources'].items():
         if blob(ordinary(root, path)) != expected:
             raise ValueError('E_PACKET_FLOW_SOURCE_CHANGED')
+    udp = lock.get('darwin_udp')
+    if not isinstance(udp, dict) or set(udp) != {'original', 'patch', 'result'} or blob(ordinary(root, UDP_PATCH)) != udp['patch']:
+        raise ValueError('E_PACKET_FLOW_UDP_LOCK')
     return lock
+
+
+def prepare_darwin_udp(root: Path, engine: Path) -> None:
+    """Apply only to this run's verified module export, never the source cache."""
+    expected = json.loads(ordinary(root, LOCK))['darwin_udp']
+    patch = ordinary(root, UDP_PATCH)
+    if blob(patch) != expected['patch'] or blob(ordinary(engine, UDP_SOURCE)) != expected['original']:
+        raise ValueError('E_PACKET_FLOW_UDP_SOURCE')
+    result = subprocess.run(['/usr/bin/patch', '-s', '-f', '-F', '0', '-o', '-', UDP_SOURCE],
+                            cwd=engine, input=patch, capture_output=True, timeout=15)
+    if result.returncode or blob(result.stdout) != expected['result']:
+        raise ValueError('E_PACKET_FLOW_UDP_PATCH')
+    (engine / UDP_SOURCE).write_bytes(result.stdout)
 
 
 def stage_packet_flow(root: Path, base_lock: dict, apple: Path, bridge: Path) -> None:

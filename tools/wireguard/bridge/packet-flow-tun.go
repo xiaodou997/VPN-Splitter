@@ -12,10 +12,11 @@ import (
 // It does not open a TUN, create an interface, configure routes, or borrow any fd.
 // The name is an internal engine label, never an OS interface/ownership claim.
 type packetFlowTUN struct {
-	input, output *packetFlowQueue
-	events        chan tun.Event
-	mtu           int
-	once          sync.Once
+	input, output    *packetFlowQueue
+	events           chan tun.Event
+	mtu              int
+	once             sync.Once
+	restoreScheduler func()
 }
 
 var _ tun.Device = (*packetFlowTUN)(nil)
@@ -80,6 +81,9 @@ func (t *packetFlowTUN) Close() error {
 		t.input.close()
 		t.output.close()
 		close(t.events)
+		if t.restoreScheduler != nil {
+			t.restoreScheduler()
+		}
 	})
 	return nil
 }

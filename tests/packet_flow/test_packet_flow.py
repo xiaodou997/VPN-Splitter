@@ -40,7 +40,7 @@ class PacketFlowTests(unittest.TestCase):
         bridge = root / 'splitterbridge'
         for name in ASSETS.GO_FILES:
             shutil.copyfile(TOOLS / 'bridge' / name, bridge / name)
-        for name in ('lifecycle-double.go', 'packet-flow-tun_test.go'):
+        for name in ('lifecycle-double.go', 'packet-flow-tun_test.go', 'packet-flow-scheduler_test.go'):
             shutil.copyfile(FIXTURE / 'go' / name, bridge / name)
         return root
 
