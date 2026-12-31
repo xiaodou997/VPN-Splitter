@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"errors"
 	"net"
+	"net/netip"
 	"os"
 	"syscall"
 	"testing"
@@ -107,6 +108,81 @@ func BenchmarkSplitterDatagram(b *testing.B) {
 		n, err := receiver.receiveIP(nil, socket, false, in, sizes, endpoints)
 		if err != nil || n != 1 || sizes[0] != len(out[0]) || !bytes.Equal(out[0], in[0][:sizes[0]]) {
 			b.Fatal("datagram mismatch")
+		}
+	}
+}
+
+// Keep a caller's reference live while the receive slot sees a different
+// source port. A peer or an in-flight packet can still refer to the old object.
+func TestSplitterEndpointReuse(t *testing.T) {
+	binds, targets := TestLoopbackBinds()
+	for _, b := range binds {
+		if _, _, err := b.Open(0); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { b.Close() })
+	}
+	recv := binds[1].(*testLoopback)
+	socket := recv.ipv4
+	if targets[0].Addr().Is6() {
+		socket = recv.ipv6
+	}
+	if err := socket.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	other, err := net.ListenUDP(os.Getenv("PAIR_NETWORK"), &net.UDPAddr{IP: targets[0].Addr().AsSlice()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	target, err := binds[0].ParseEndpoint(targets[0].String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	slot := []Endpoint{(*StdNetEndpoint)(nil)}
+	bufs := [][]byte{make([]byte, 64)}
+	sizes := make([]int, 1)
+	read := func(second bool) Endpoint {
+		t.Helper()
+		var err error
+		want := targets[1]
+		if second {
+			_, err = other.WriteToUDPAddrPort([]byte{42}, targets[0])
+			want = other.LocalAddr().(*net.UDPAddr).AddrPort()
+		} else {
+			err = binds[0].Send([][]byte{{42}}, target)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		n, err := recv.receiveIP(nil, socket, false, bufs, sizes, slot)
+		if err != nil || n != 1 || sizes[0] != 1 || bufs[0][0] != 42 || slot[0].DstToString() != want.String() {
+			t.Fatalf("incorrect source after receive: %v", err)
+		}
+		return slot[0]
+	}
+
+	first := read(false)
+	if read(false) != first {
+		t.Fatal("same source allocated again")
+	}
+	second := read(true)
+	if second == first || read(true) != second || read(false) == second || first.DstToString() != targets[1].String() ||
+		second.DstToString() != other.LocalAddr().String() {
+		t.Fatal("source change overwrote a live endpoint")
+	}
+
+	// An existing entry carrying source control data is never eligible.
+	dirty := &StdNetEndpoint{AddrPort: targets[1], src: []byte{7}}
+	slot[0] = dirty
+	if read(false) == dirty || len(dirty.src) != 1 {
+		t.Fatal("control data reused or overwritten")
+	}
+	if targets[1].Addr().Is6() {
+		scoped := &StdNetEndpoint{AddrPort: netip.AddrPortFrom(targets[1].Addr().WithZone("fixture"), targets[1].Port())}
+		slot[0] = scoped
+		if read(false) == scoped {
+			t.Fatal("scope ignored")
 		}
 	}
 }

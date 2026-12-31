@@ -10,19 +10,24 @@
   "sources": {
     "tools/wireguard/bridge/packet-flow-api.go": "c8e41dd242806ae260643752125503fcecfc6651",
     "tools/wireguard/bridge/packet-flow-queue.go": "5aa9ff4a5d06b221de9d85eab68a1cf9320a092f",
-    "tools/wireguard/bridge/packet-flow-tun.go": "b497542fff2ba88c64cff0064c4ae65d4cc91b52",
+    "tools/wireguard/bridge/packet-flow-tun.go": "49fbaaedaf15c353f2cd708fdc907ba488b7b0c0",
     "tools/wireguard/bridge/packet-flow-queue_test.go": "2feb51fbe96c18bb5c8620e71083fcd413ba0f9b",
     "tools/wireguard/native/SplitterNativeConfiguration.swift": "aa51c61c5ab60387ef954566872da8cef99deb2a",
     "tools/wireguard/native/SplitterPacketFlowBackend.swift": "8241a33ec5068162ab61b57f28691c2542b4c6db",
     "tools/wireguard/native/splitter-packet-flow.h": "0629aa48ac379ddc84a4a2255190632c6afd673f",
     "integrations/wireguard/ManagedWireGuardNativeInput.swift": "ea8bffdabcc50bffdf27800a3ef4323dbe33dc09",
-    "tools/wireguard/packet_flow_assets.py": "367aa4acd4e81a1b158d42e3d7e3464179c153de",
+    "tools/wireguard/packet_flow_assets.py": "f6229f9dddc467553febe8729439f810545e895a",
     "tools/wireguard/bridge/packet-flow-scheduler.go": "53c00a4e4f89084b8cb21906777a468369128e30",
     "tools/wireguard/bridge/packet-flow-scheduler-other.go": "c86d69cda3215f8238f50c7363987ad3e70c76ca"
   },
   "darwin_udp": {
     "original": "f5c88160e18ae8534d096070d56e98495dd18b32",
-    "patch": "eded0cea1af5d17f35742e14c2839744cd1326e5",
-    "result": "d69ec863954e07e46fd74b9205aac27b589e937b"
+    "patch": "238ea9f8265c8457b69d9c92580f49a6679aa9ad",
+    "result": "77965f4aaa97909b75b81c4d7c379547dbb537a9"
+  },
+  "data_workers": {
+    "original": "6854ed85ae785a17c1a79187b989a5ccd64ee7a2",
+    "patch": "8aced6086d0b7fc20b8562ab42320254a9b33679",
+    "result": "058009feebd5894c27bec9aaa2a65194946ae98f"
   }
 }

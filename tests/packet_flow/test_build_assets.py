@@ -18,7 +18,7 @@ BASE={'apple':{'revision':'2fec12a6e1f6e3460b6ee483aa00ad29cddadab1'},
 
 class PacketFlowBuildTests(unittest.TestCase):
     def copy_sources(self, root):
-        for relative in A.SOURCES+[A.LOCK, A.UDP_PATCH]:
+        for relative in A.SOURCES+[A.LOCK, A.UDP_PATCH, A.WORKER_PATCH]:
             target=root/relative;target.parent.mkdir(parents=True,exist_ok=True)
             shutil.copyfile(ROOT/relative,target)
     def apple_fixture(self, root):
@@ -32,43 +32,50 @@ class PacketFlowBuildTests(unittest.TestCase):
         A.checked_packet_flow(ROOT,BASE)
         bad={'apple':BASE['apple'],'engine':{'revision':'0'*40}}
         with self.assertRaises(ValueError): A.checked_packet_flow(ROOT,bad)
-    def test_udp_patch_and_export_drift_are_rejected_before_writing(self):
+    def test_engine_patch_and_export_drift_are_rejected_before_writing(self):
+        for key, (label, path, patch) in A.ENGINE_PATCHES.items():
+            with self.subTest(key=key), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                self.copy_sources(root)
+                engine = root / 'export'
+                source = engine / path
+                source.parent.mkdir(parents=True)
+                source.write_bytes(b'unexpected upstream')
+                lock = A.checked_packet_flow(root, BASE)
+                with self.assertRaisesRegex(ValueError, f'E_PACKET_FLOW_{label}_SOURCE'):
+                    A.patched_engine_source(root, engine, key, lock[key])
+                self.assertEqual(source.read_bytes(), b'unexpected upstream')
+                (root / patch).write_bytes(b'changed')
+                with self.assertRaisesRegex(ValueError, f'E_PACKET_FLOW_{label}_LOCK'):
+                    A.checked_packet_flow(root, BASE)
+
+    def test_all_engine_results_verified_before_replacing_either_export(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             self.copy_sources(root)
             engine = root / 'export'
-            source = engine / A.UDP_SOURCE
-            source.parent.mkdir(parents=True)
-            source.write_bytes(b'unexpected upstream')
-            with self.assertRaisesRegex(ValueError, 'E_PACKET_FLOW_UDP_SOURCE'):
-                A.prepare_darwin_udp(root, engine)
-            self.assertEqual(source.read_bytes(), b'unexpected upstream')
-            (root / A.UDP_PATCH).write_bytes(b'changed')
-            with self.assertRaisesRegex(ValueError, 'E_PACKET_FLOW_UDP_LOCK'):
-                A.checked_packet_flow(root, BASE)
-    def test_udp_patch_result_verified_before_replacing_the_export(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            self.copy_sources(root)
-            engine = root / 'export'
-            source = engine / A.UDP_SOURCE
-            source.parent.mkdir(parents=True)
-            source.write_bytes(b'old\n')
-            patch = root / A.UDP_PATCH
-            patch.write_bytes(b'--- a/file\n+++ b/file\n@@ -1 +1 @@\n-old\n+new\n')
-            lock = json.loads((root / A.LOCK).read_text())
-            udp = lock['darwin_udp']
-            udp.update(original=A.blob(source.read_bytes()), patch=A.blob(patch.read_bytes()))
+            lock = A.checked_packet_flow(root, BASE)
+            sources = []
+            for key, (_, path, patch_name) in A.ENGINE_PATCHES.items():
+                source = engine / path
+                source.parent.mkdir(parents=True)
+                source.write_bytes(b'old\n')
+                sources.append(source)
+                patch = root / patch_name
+                patch.write_bytes(b'--- a/file\n+++ b/file\n@@ -1 +1 @@\n-old\n+new\n')
+                lock[key].update(original=A.blob(source.read_bytes()), patch=A.blob(patch.read_bytes()))
+            for key, (label, _, _) in A.ENGINE_PATCHES.items():
+                (root / A.LOCK).write_text(json.dumps(lock))
+                with self.assertRaisesRegex(ValueError, f'E_PACKET_FLOW_{label}_PATCH'):
+                    A.prepare_packet_flow_engine(root, engine)
+                self.assertTrue(all(p.read_bytes() == b'old\n' for p in sources))
+                lock[key]['result'] = A.blob(b'new\n')
             (root / A.LOCK).write_text(json.dumps(lock))
-            with self.assertRaisesRegex(ValueError, 'E_PACKET_FLOW_UDP_PATCH'):
-                A.prepare_darwin_udp(root, engine)
-            self.assertEqual(source.read_bytes(), b'old\n')
-            udp['result'] = A.blob(b'new\n')
-            (root / A.LOCK).write_text(json.dumps(lock))
-            A.prepare_darwin_udp(root, engine)
-            self.assertEqual(source.read_bytes(), b'new\n')
+            A.prepare_packet_flow_engine(root, engine)
+            self.assertTrue(all(p.read_bytes() == b'new\n' for p in sources))
             with self.assertRaisesRegex(ValueError, 'E_PACKET_FLOW_UDP_SOURCE'):
-                A.prepare_darwin_udp(root, engine)
+                A.prepare_packet_flow_engine(root, engine)
+
     def test_source_drift_is_rejected(self):
         with tempfile.TemporaryDirectory() as directory:
             root=Path(directory);self.copy_sources(root)

@@ -8,7 +8,12 @@ from pathlib import Path
 
 LOCK = 'third-party/wireguard-go/packet-flow-lock.json'
 UDP_PATCH = 'third-party/wireguard-go/patches/0001-darwin-single-datagram.patch'
-UDP_SOURCE = 'conn/bind_std.go'
+WORKER_PATCH = 'third-party/wireguard-go/patches/0002-packet-flow-data-workers.patch'
+# The source and patch paths are fixed here, never supplied by a manifest.
+ENGINE_PATCHES = {
+    'darwin_udp': ('UDP', 'conn/bind_std.go', UDP_PATCH),
+    'data_workers': ('WORKERS', 'device/device.go', WORKER_PATCH),
+}
 UPSTREAM = {
     'Sources/Shared/Model/TunnelConfiguration+WgQuickConfig.swift': '86af010c69c5f2dc59a3585386ad394af846705f',
     'Sources/Shared/Model/String+ArrayConversion.swift': '97984f82ef0cfb5d19f20cd5be387260691ab61a',
@@ -51,23 +56,33 @@ def checked_packet_flow(root: Path, base_lock: dict) -> dict:
     for path, expected in lock['sources'].items():
         if blob(ordinary(root, path)) != expected:
             raise ValueError('E_PACKET_FLOW_SOURCE_CHANGED')
-    udp = lock.get('darwin_udp')
-    if not isinstance(udp, dict) or set(udp) != {'original', 'patch', 'result'} or blob(ordinary(root, UDP_PATCH)) != udp['patch']:
-        raise ValueError('E_PACKET_FLOW_UDP_LOCK')
+    for key, (label, _, patch) in ENGINE_PATCHES.items():
+        entry = lock.get(key)
+        if (not isinstance(entry, dict) or set(entry) != {'original', 'patch', 'result'} or
+                blob(ordinary(root, patch)) != entry['patch']):
+            raise ValueError(f'E_PACKET_FLOW_{label}_LOCK')
     return lock
 
 
-def prepare_darwin_udp(root: Path, engine: Path) -> None:
-    """Apply only to this run's verified module export, never the source cache."""
-    expected = json.loads(ordinary(root, LOCK))['darwin_udp']
-    patch = ordinary(root, UDP_PATCH)
-    if blob(patch) != expected['patch'] or blob(ordinary(engine, UDP_SOURCE)) != expected['original']:
-        raise ValueError('E_PACKET_FLOW_UDP_SOURCE')
-    result = subprocess.run(['/usr/bin/patch', '-s', '-f', '-F', '0', '-o', '-', UDP_SOURCE],
+def patched_engine_source(root: Path, engine: Path, key: str, expected: dict) -> bytes:
+    label, source, patch_name = ENGINE_PATCHES[key]
+    patch = ordinary(root, patch_name)
+    if blob(patch) != expected['patch'] or blob(ordinary(engine, source)) != expected['original']:
+        raise ValueError(f'E_PACKET_FLOW_{label}_SOURCE')
+    result = subprocess.run(['/usr/bin/patch', '-s', '-f', '-F', '0', '-o', '-', source],
                             cwd=engine, input=patch, capture_output=True, timeout=15)
     if result.returncode or blob(result.stdout) != expected['result']:
-        raise ValueError('E_PACKET_FLOW_UDP_PATCH')
-    (engine / UDP_SOURCE).write_bytes(result.stdout)
+        raise ValueError(f'E_PACKET_FLOW_{label}_PATCH')
+    return result.stdout
+
+
+def prepare_packet_flow_engine(root: Path, engine: Path) -> None:
+    """Verify all patched bytes before changing this run's private module export."""
+    lock = json.loads(ordinary(root, LOCK))
+    outputs = {engine / source: patched_engine_source(root, engine, key, lock[key])
+               for key, (_, source, _) in ENGINE_PATCHES.items()}
+    for path, contents in outputs.items():
+        path.write_bytes(contents)
 
 
 def stage_packet_flow(root: Path, base_lock: dict, apple: Path, bridge: Path) -> None:

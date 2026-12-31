@@ -24,24 +24,34 @@ private final class Stats: @unchecked Sendable {
         let stats = Stats()
         let engine = try SplitterPacketFlowBackend.start(provider: provider, configuration: config, mtu: 1420,
             isCurrent: { stats.live() }, refuse: { _ in nil }, count: { stats.count($0, $1) }, failure: { _ in fatalError("engine") })
-        let rounds = 320, total = 4096
+        let tail = CommandLine.arguments.contains("--tail")
+        let rounds = tail ? 16_384 : 320, total = 4096
         var bytes = 0
-        for size in [64, 1420] {
+        for size in (tail ? [1420] : [64, 1420]) {
             let pattern = (0..<32).map { i -> Data in
                 var d = Data(repeating: UInt8(i), count: size)
                 d.replaceSubrange(0..<20, with: [0x45, 0, UInt8(size >> 8), UInt8(size & 255), 0, 1, 0, 0, 64, 253, 0, 0, 10, 0, 0, 1, 10, 0, 0, 2])
                 return d
             }
             let reply = pattern.map { $0.prefix(12) + $0[16..<20] + $0[12..<16] + $0[20...] }
-            for width in [1, 8, 32] {
+            for width in (tail ? [8] : [1, 8, 32]) {
                 let groups = stride(from: 0, to: 32, by: width).map { Array(pattern[$0..<($0 + width)]) }
                 let protocols = Array(repeating: NSNumber(value: AF_INET), count: width)
-                var ready = [Int](), echo = [Int](), stream = [Double]()
+                var ready = [Int](), echo = [Int](), starts = [UInt64]()
                 for i in 0..<(rounds + 32) {
-                    let (r, e, _) = flow.measure(groups, protocols, reply, total: width)
-                    if i >= 32 { ready.append(r); echo.append(e) }
+                    let (r, e, _, start) = flow.measure(groups, protocols, reply, total: width)
+                    if i >= 32 {
+                        ready.append(r)
+                        echo.append(e)
+                        if tail { starts.append(start) }
+                    }
                     bytes += width * size
                 }
+                if tail {
+                    print(size, width, ready, echo, starts)
+                    continue
+                }
+                var stream = [Double]()
                 for _ in 0..<4 {
                     stream.append(Double(flow.measure(groups, protocols, reply, total: total).2) / Double(total))
                     bytes += total * size

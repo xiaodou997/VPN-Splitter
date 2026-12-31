@@ -42,6 +42,16 @@ func (t *packetFlowTUN) MTU() (int, error)        { return t.mtu, nil }
 func (t *packetFlowTUN) BatchSize() int           { return 1 }
 func (t *packetFlowTUN) Events() <-chan tun.Event { return t.events }
 
+// The pinned packetFlow build consults this once, before starting workers.
+// Only the owner of the single-peer scheduler limit opts in. Zero leaves
+// the engine's defaults intact. Handshake concurrency is independent.
+func (t *packetFlowTUN) PacketFlowDataWorkers() int {
+	if t.restoreScheduler == nil {
+		return 0
+	}
+	return 2
+}
+
 // The engine may offer more buffers than one packet needs (its socket side decides).
 func (t *packetFlowTUN) Read(bufs [][]byte, sizes []int, offset int) (int, error) {
 	if len(bufs) < 1 || len(sizes) < len(bufs) || offset < 0 || offset > len(bufs[0]) {

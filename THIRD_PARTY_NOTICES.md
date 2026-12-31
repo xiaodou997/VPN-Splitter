@@ -10,7 +10,7 @@ VPN Splitter 自有代码和文档采用 [MIT](LICENSE)。第三方代码、补�
 | --- | --- | --- |
 | DB-IP IP to Country Lite | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) · [声明](third-party/dbip/NOTICE.txt) | [数据锁](third-party/dbip/build-lock.json)与[转换方式](third-party/dbip/README.md) |
 | WireGuardKit | [MIT](third-party/wireguard-apple/COPYING.reference) | [wireguard-apple](https://github.com/WireGuard/wireguard-apple) · [本项目补丁](third-party/wireguard-apple/patches) |
-| wireguard-go | [MIT](third-party/wireguard-go/LICENSE.reference) | [wireguard-go](https://github.com/WireGuard/wireguard-go) · [引擎与模块锁](third-party/wireguard-go/build-lock.json) · [macOS 单报文收发补丁](third-party/wireguard-go/patches/0001-darwin-single-datagram.patch) |
+| wireguard-go | [MIT](third-party/wireguard-go/LICENSE.reference) | [wireguard-go](https://github.com/WireGuard/wireguard-go) · [引擎与模块锁](third-party/wireguard-go/build-lock.json) · [macOS 单报文收发补丁](third-party/wireguard-go/patches/0001-darwin-single-datagram.patch) · [单对端数据协程补丁](third-party/wireguard-go/patches/0002-packet-flow-data-workers.patch) |
 | Go 标准库及 `golang.org/x/crypto`、`x/net`、`x/sys` | [BSD-3-Clause](third-party/wireguard-go/go.LICENSE.reference) | [Go](https://go.dev/) · 版本见引擎与模块锁 |
 | OpenVPN 3 Core | [MPL-2.0](third-party/openvpn/openvpn3.LICENSE.reference) | 本项目选用 MPL-2.0，取得源码的方式见下节 |
 | OpenVPN 3 Core 中的 Unicode 转换代码 | [Unicode 声明](third-party/openvpn/unicode.LICENSE.reference) | 随 OpenVPN 3 Core 源码提供 |

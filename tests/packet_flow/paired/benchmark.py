@@ -4,6 +4,7 @@ Run after an unsigned WireGuard build. No system tunnel, routes or persistent ke
 """
 import argparse
 import json
+from math import ceil
 from pathlib import Path
 import shutil
 from statistics import median
@@ -20,15 +21,19 @@ import packet_flow_assets as assets  # noqa: E402
 BASE = "197b4859618dd16b6070d024588a7f020be86ad7"
 PRE_UDP = "8f24b8fd3e667b495c90e8c24d61a5419fee86b5"
 PRE_QUEUE = "56b338e5110d4045908c6a10aa06d98ad40afd59"
-BASELINES = {"pre-input": BASE, "pre-udp": PRE_UDP, "pre-queue": PRE_QUEUE}
+PRE_WORKERS = "9e955670d35c32909892a31efc3e9a75fb905b21"
+BASELINES = {"pre-workers": PRE_WORKERS, "pre-input": BASE, "pre-udp": PRE_UDP, "pre-queue": PRE_QUEUE}
 CACHE = ROOT / ".local/wireguard-engine"
+TAIL_ROUNDS = 16384
+STAGES = ("input_to_tun", "client_send", "udp_out", "server_receive", "echo",
+          "server_send", "udp_back", "client_receive", "delivery")
 
 
 def previous(folder, revision):
     # Only read known source paths. Never execute a historical installer.
-    names = [s for s in assets.SOURCES if revision == PRE_QUEUE or
+    names = [s for s in assets.SOURCES if revision in (PRE_QUEUE, PRE_WORKERS) or
              not Path(s).name.startswith("packet-flow-scheduler")]
-    patches = [assets.UDP_PATCH] if revision == PRE_QUEUE else []
+    patches = [assets.UDP_PATCH] if revision in (PRE_QUEUE, PRE_WORKERS) else []
     for name in [*names, *patches, assets.LOCK]:
         dest = folder / name
         dest.parent.mkdir(parents=True, exist_ok=True)
@@ -39,15 +44,19 @@ def previous(folder, revision):
     return folder
 
 
-def compile_pair(source, work, env, lock, upstream, go):
+def compile_pair(source, work, env, lock, upstream, go, stages=False):
     pinned = json.loads((source / assets.LOCK).read_text())
-    if source == ROOT or "darwin_udp" in pinned:
+    if source == ROOT:
         assets.checked_packet_flow(source, lock)
     work.mkdir()
     core = work / "core"
     shutil.copytree(upstream, core)
-    if "darwin_udp" in pinned:
-        assets.prepare_darwin_udp(source, core)
+    if source == ROOT:
+        assets.prepare_packet_flow_engine(source, core)
+    elif "darwin_udp" in pinned:
+        # Both post-UDP baselines predate the worker patch.
+        _, path, _ = assets.ENGINE_PATCHES["darwin_udp"]
+        (core / path).write_bytes(assets.patched_engine_source(source, core, "darwin_udp", pinned["darwin_udp"]))
     shutil.copyfile(HERE / "conn/loopback.go", core / "conn/test_loopback.go")
     bridge = core / "splitterbridge"
     bridge.mkdir()
@@ -66,16 +75,32 @@ def compile_pair(source, work, env, lock, upstream, go):
     contents = api.read_text()
     if contents.count("conn.NewStdNetBind()") != 1:
         raise ValueError("unexpected client bind factory")
+    if stages:
+        shutil.copyfile(HERE / "trace.go", bridge / "trace.go")
+        # Wrapping the TUN preserves all its methods, including the worker policy.
+        contents = contents.replace("device.NewDevice(flow, conn.NewStdNetBind(),",
+                                    "device.NewDevice(tracingTUN{flow,0,7}, tracingBind{conn.Bind(clientBind),1,6},")
+        peers = bridge / "peers.go"
+        server = peers.read_text().replace("device.NewDevice(f, binds[1],",
+                                           "device.NewDevice(tracingTUN{f,4,3}, tracingBind{binds[1],5,2},")
+        if "conn.NewStdNetBind()" in contents or "tracingTUN" not in server or server.count("server.Close()") != 1:
+            raise ValueError("unexpected trace fixture")
+        peers.write_text(server.replace("server.Close()", "server.Close()\n\twriteTrace()"))
     api.write_text(contents.replace("conn.NewStdNetBind()", "conn.Bind(clientBind)"))
 
     def run(*args, cwd=work):
         subprocess.run(args, env=env, cwd=cwd, check=True, timeout=180)
 
     run(go, "mod", "verify", cwd=core)
+    if source == ROOT:
+        shutil.copyfile(HERE / "workers_test.go", bridge / "workers_test.go")
+        run(go, "test", "-mod=readonly", "-race", "-count=1", "-timeout=30s",
+            "-run", "^TestPacketFlowWorkerLifecycle$", "./splitterbridge", cwd=core)
     if env.get("PAIR_NETWORK") in {"udp4", "udp6"}:
         shutil.copyfile(HERE / "conn/udp_test.go", core / "conn/splitter_udp_test.go")
+        checks = "^TestSplitter(LoopbackDatagrams|EndpointReuse)$" if source == ROOT else "^TestSplitterLoopbackDatagrams$"
         run(go, "test", "-mod=readonly", "-race", "-count=1", "-timeout=30s",
-            "-run", "^TestSplitterLoopbackDatagrams$", "./conn", cwd=core)
+            "-run", checks, "./conn", cwd=core)
         run(go, "test", "-mod=readonly", "-run", "^$", "-bench", "^BenchmarkSplitterDatagram$",
             "-benchtime=250ms", "-count=3", "./conn", cwd=core)
     run(go, "build", "-mod=readonly", "-buildmode=c-archive", "-o", work / "libflow.a", "./splitterbridge", cwd=core)
@@ -103,17 +128,38 @@ def compile_pair(source, work, env, lock, upstream, go):
     run(*swift, "-parse-as-library", "-lWireGuardKit", "-lNetwork", "-lNetworkExtension", HERE / "Bench.swift", "-o", "bench")
 
 
-def measure(work, env):
-    proc = subprocess.run(["/usr/bin/time", "-l", "./bench"], cwd=work, env=env,
+def stage_intervals(starts, echoes, checkpoints):
+    if len(checkpoints) != len(STAGES) - 1 or any(len(series) != len(starts) for series in [echoes, *checkpoints]):
+        raise ValueError("missing packet checkpoint")
+    timeline = [starts, *checkpoints, [start + echo for start, echo in zip(starts, echoes)]]
+    result = {}
+    for name, before, after in zip(STAGES, timeline, timeline[1:]):
+        intervals = [b - a for a, b in zip(before, after)]
+        if min(intervals) < 0:
+            raise ValueError(f"out-of-order packet checkpoint at {name}")
+        result[name] = intervals
+    return result
+
+
+def measure(work, env, tail=False, stages=False):
+    args = ["./bench", "--tail"] if tail else ["./bench"]
+    proc = subprocess.run(["/usr/bin/time", "-l", *args], cwd=work, env=env,
                           capture_output=True, text=True, timeout=90, check=True)
     rows = {}
     for line in proc.stdout.splitlines()[:-1]:
         size, width, arrays = line.split(" ", 2)
         values = json.loads("[" + arrays.replace("] [", "],[") + "]")
-        if list(map(len, values)) != [320, 320, 4]:
+        if list(map(len, values)) != ([TAIL_ROUNDS] * 3 if tail else [320, 320, 4]):
             raise ValueError("incomplete measurement")
+        if tail:
+            starts = values.pop()
+            if stages:
+                checkpoints = [json.loads(s) for s in proc.stderr.splitlines() if s.startswith("[")]
+                rows["stages"] = stage_intervals(starts, values[1], checkpoints)
         rows[size + "/" + width] = values
-    if len(rows) != 6 or proc.stdout.splitlines()[-1] != "verified 94358656":
+    expected = (TAIL_ROUNDS + 32) * 8 * 1420 if tail else 94358656
+    if (len(rows) != (1 + int(stages) if tail else 6) or (tail and "1420/8" not in rows)
+            or proc.stdout.splitlines()[-1] != f"verified {expected}"):
         raise ValueError("unexpected packet totals")
     rows["resource"] = [line.strip() for line in proc.stderr.splitlines() if any(item in line for item in
                         [" real ", "peak memory", "maximum resident", "instructions retired", "context switches"])]
@@ -124,6 +170,18 @@ def measure(work, env):
     return rows
 
 
+def report_tail(samples, sources, stages):
+    print("source interval count p50_us p95_us p99_us max_us")
+    for source in sorted(sources):
+        runs = [r for name, r in samples if name == source]
+        columns = {"read": [r["1420/8"][0] for r in runs], "echo": [r["1420/8"][1] for r in runs]}
+        if stages:
+            columns.update({f"stage.{stage}": [r["stages"][stage] for r in runs] for stage in STAGES})
+        for name, series in columns.items():
+            xs = sorted(x for row in series for x in row)
+            print(source, name, len(xs), *(f"{xs[ceil(len(xs)*q)-1]/1000:.3f}" for q in (.5, .95, .99, 1)))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--compare", action="store_true", help="three interleaved old/new/new/old rounds")
@@ -131,8 +189,13 @@ def main():
     parser.add_argument("--transport", choices=["memory", "udp4", "udp6"], default="memory",
                         help="use only memory (default), 127.0.0.1 or ::1")
     parser.add_argument("--gomaxprocs", type=int, help="set the same explicit Go limit for both peers during measurement")
+    parser.add_argument("--tail", action="store_true", help="16,384 batches of eight 1,420-byte packets, no stream")
+    parser.add_argument("--stages", action="store_true", help="trace last-packet milestones in a separate UDP tail run")
     parser.add_argument("--raw", type=Path, help="write per-process samples in ns to a new JSON file")
     args = parser.parse_args()
+    if args.stages and args.transport == "memory":
+        parser.error("--stages requires --transport udp4 or udp6")
+    tail = args.tail or args.stages
     if args.gomaxprocs is not None and args.gomaxprocs < 1:
         parser.error("--gomaxprocs must be positive")
     env = build.clean_environment()
@@ -150,14 +213,17 @@ def main():
             sources["base"] = previous(work / "base-src", BASELINES[args.baseline])
         for name, source in sources.items():
             print(f"Building {name} ({args.transport})", flush=True)
-            compile_pair(source, work / name, env, lock, upstream, go)
+            compile_pair(source, work / name, env, lock, upstream, go, args.stages)
         if args.gomaxprocs is not None:
             env["GOMAXPROCS"] = str(args.gomaxprocs)
         order = ["base", "current", "current", "base"] * 3 if args.compare else ["current"]
-        samples = [(name, measure(work / name, env)) for name in order]
+        samples = [(name, measure(work / name, env, tail, args.stages)) for name in order]
     if args.raw:
         with args.raw.open("x") as output:
             json.dump(samples, output)
+    if tail:
+        report_tail(samples, sources, args.stages)
+        return
     print(f"two peers, {args.transport}, 94,358,656 bytes each direction per process")
     print("source Go_total_alloc_bytes Go_mallocs Go_gc_cycles")
     for source in sorted(sources):

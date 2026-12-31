@@ -40,7 +40,7 @@ public final class NEPacketTunnelFlow: @unchecked Sendable {
 
     /// Only the test driver waits here. One batch for latency, or a stream
     /// with up to one pattern (32 packets) waiting for their echoes.
-    public func measure(_ groups: [[Data]], _ protocols: [NSNumber], _ reply: [Data], total: Int) -> (Int, Int, Int) {
+    public func measure(_ groups: [[Data]], _ protocols: [NSNumber], _ reply: [Data], total: Int) -> (Int, Int, Int, UInt64) {
         let deadline = Date().addingTimeInterval(10)
         lock.lock(); defer { lock.unlock() }
         while reader == nil { precondition(lock.wait(until: deadline)) }
@@ -62,6 +62,6 @@ public final class NEPacketTunnelFlow: @unchecked Sendable {
             lock.lock()
         }
         while reader == nil || returned != total { precondition(lock.wait(until: deadline), "incomplete") }
-        return (Int(requested - start), Int(echoed - start), Int(DispatchTime.now().uptimeNanoseconds - start))
+        return (Int(requested - start), Int(echoed - start), Int(DispatchTime.now().uptimeNanoseconds - start), start)
     }
 }

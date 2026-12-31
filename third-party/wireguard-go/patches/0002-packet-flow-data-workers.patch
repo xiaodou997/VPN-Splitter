@@ -1,0 +1,16 @@
+--- a/device/device.go
++++ b/device/device.go
+@@ -311,0 +312,6 @@
++	workers := cpus
++	if cfg, ok := tunDevice.(interface{ PacketFlowDataWorkers() int }); ok {
++		if n := cfg.PacketFlowDataWorkers(); n > 0 && n < cpus {
++			workers = n
++		}
++	}
+@@ -315,2 +321,4 @@
+-		go device.RoutineEncryption(i + 1)
+-		go device.RoutineDecryption(i + 1)
++		if i < workers {
++			go device.RoutineEncryption(i + 1)
++			go device.RoutineDecryption(i + 1)
++		}
