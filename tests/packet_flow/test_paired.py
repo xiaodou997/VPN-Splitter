@@ -1,10 +1,12 @@
 # SPDX-License-Identifier: MIT
 """Timing accounting only. No Go build, socket, or native code is run here."""
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 import importlib.util
 from io import StringIO
 from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 spec = importlib.util.spec_from_file_location("paired_bench", Path(__file__).parent / "paired/benchmark.py")
 bench = importlib.util.module_from_spec(spec)
@@ -107,3 +109,119 @@ class SocketTimingTests(unittest.TestCase):
         for source in ("no match", "hook hook"):
             with self.subTest(source=source), self.assertRaises(ValueError):
                 bench.socket_timing.replace_once(source, "hook", "changed")
+
+
+class StallTests(unittest.TestCase):
+    # Only the input reader is ready at the left boundary. Another reader
+    # becomes runnable during a GC pause. Neither gets CPU until time 18.
+    peak = {"echo": 10, "batch": 2, "stages": {"input_to_tun": 6, "delivery": 4}}
+    output = 'M=1 P=0 G=8 Log Time=19 Task=0 Category="splitter.io" Message="output"'
+    events = [
+        f'M=1 P=0 G=1 StateTransition Time=0 GoID={i} Undetermined->Waiting Reason="network"'
+        for i in (2, 3, 4, 5, 6, 8)
+    ] + SocketTimingTests.events[:5] + [output.replace("Time=19", "Time=3")] * 33 + [
+        'M=1 P=0 G=7 StateTransition Time=5 GoID=6 Waiting->Runnable Reason=""',
+        'M=1 P=0 G=7 RangeBegin Time=12 Name="stop-the-world (GC sweep termination)"',
+        'M=1 P=0 G=7 StateTransition Time=13 GoID=2 Waiting->Runnable Reason=""',
+        'M=1 P=0 G=7 RangeEnd Time=15 Name="stop-the-world (GC sweep termination)"',
+        'M=1 P=0 G=6 StateTransition Time=18 GoID=6 Runnable->Running Reason=""',
+        'M=1 P=0 G=6 StateTransition Time=19 GoID=6 Running->Syscall Reason=""',
+        output,
+        SocketTimingTests.events[-1],
+    ]
+
+    def test_clip_union_and_exclude_gc_from_unserved_time(self):
+        summary = bench.stall.summarize(self.events, 10, self.peak, 2)
+        self.assertEqual(summary["runtime"], {
+            "any_runnable": 10, "runnable_without_running": 6, "longest_runnable": 8,
+            "no_running": 9, "stop_the_world": 3, "gc_pause": 3, "longest_transition_gap": 5})
+        self.assertEqual(summary["workers"]["input"], {"runnable": 8, "running": 1, "syscall": 1})
+        self.assertEqual(summary["workers"]["out"], {"network_wait": 3, "runnable": 7})
+        self.assertEqual(summary["slowest_stage"]["name"], "input_to_tun")
+        self.assertEqual(summary["slowest_stage"]["workers"]["input"], {"runnable": 6})
+        self.assertEqual(summary["delivery_after_read_marker"], 1)
+        for row in summary["workers"].values():
+            self.assertEqual(sum(row.values()), 10)
+
+    def test_reject_missing_or_inconsistent_events(self):
+        for dropped in (0, 6, -8, -7, -5, -2, -1):
+            bad = self.events.copy()
+            bad.pop(dropped)
+            with self.subTest(dropped=dropped), self.assertRaises(ValueError):
+                bench.stall.summarize(bad, 10, self.peak, 2)
+        for before, after in [("Time=13", "Time=11"), ("Time=200", "Time=19"),
+                              ("Runnable->Running", "Runnable->NotExist"), ("Time=2 ", "Time=21 "),
+                              (self.output, self.output.replace("G=8", "G=9")),
+                              (self.output, self.output.replace("Time=19", "Time=15"))]:
+            with self.subTest(before=before), self.assertRaises(ValueError):
+                bench.stall.summarize([e.replace(before, after) for e in self.events], 10, self.peak, 2)
+
+    def test_select_trace_and_batch_together_and_stop_at_threshold(self):
+        for threshold, attempts in [(10, 2), (12, 3)]:
+            with self.subTest(threshold=threshold), TemporaryDirectory() as directory:
+                work = Path(directory)
+                trace = work / "scheduler.trace"
+                lengths = iter([8, 10, 9])
+
+                def run_once():
+                    length = next(lengths)
+                    trace.write_text(str(length))
+                    return {"1420/8": [[2, 3], [4, length]], "starts": [1, 10],
+                            "stages": {"input_to_tun": [1, length - 4], "delivery": [3, 4]},
+                            "sockets": {"out": {"send_call": [5, 6]}}}
+
+                def decode(folder, env, analyze):
+                    self.assertEqual(trace.read_text(), "10")
+                    return analyze(self.events)
+
+                with patch.object(bench.socket_timing, "analyze_trace", decode):
+                    result = bench.stall.capture(work, {}, threshold, 3, run_once)
+                self.assertEqual(result["selected_run"], 2)
+                self.assertEqual(result["triggered"], threshold == 10)
+                self.assertEqual(len(result["peaks"]), attempts)
+                self.assertEqual(result["peaks"][1], {
+                    "run": 2, "batch": 2, "echo": 10, "read": 3,
+                    "stages": self.peak["stages"], "sockets": {"out": {"send_call": 6}}})
+                self.assertEqual(result["workers"]["input"]["runnable"], 8)
+                self.assertEqual(list(work.iterdir()), [])
+
+    def test_failed_run_cleans_both_traces(self):
+        with TemporaryDirectory() as directory:
+            work = Path(directory)
+
+            def run_once():
+                (work / "scheduler.trace").write_text("private")
+                if (work / "selected.trace").exists():
+                    raise ValueError("failed measurement")
+                return {"1420/8": [[2], [4]], "starts": [1], "stages": {}, "sockets": {}}
+
+            with self.assertRaisesRegex(ValueError, "failed measurement"):
+                bench.stall.capture(work, {}, 100, 2, run_once)
+            self.assertEqual(list(work.iterdir()), [])
+
+    def test_decode_failure_cleans_capture_and_existing_files_are_never_reused(self):
+        with TemporaryDirectory() as directory:
+            work = Path(directory)
+            trace = work / "scheduler.trace"
+
+            def run_once():
+                trace.write_text("private")
+                return {"1420/8": [[2], [4]], "starts": [1], "stages": {"delivery": [4]}, "sockets": {}}
+
+            with patch.object(bench.socket_timing, "analyze_trace", side_effect=ValueError("bad trace")):
+                with self.assertRaisesRegex(ValueError, "bad trace"):
+                    bench.stall.capture(work, {}, 4, 1, run_once)
+            self.assertEqual(list(work.iterdir()), [])
+            trace.write_text("existing")
+            with self.assertRaises(FileExistsError):
+                bench.stall.capture(work, {}, 4, 1, run_once)
+            self.assertEqual(trace.read_text(), "existing")
+
+    def test_invalid_or_unbounded_capture_rejected_before_build(self):
+        for args in ("--capture-ms 1", "--runs 1", "--capture-ms 0 --transport udp4",
+                     "--capture-ms 10000 --transport udp4", "--capture-ms 2 --transport udp4 --runs 65",
+                     "--capture-ms 2 --transport udp6 --runs 0", "--capture-ms 3 --transport udp4 --compare"):
+            with self.subTest(args=args), patch("sys.argv", ["benchmark", *args.split()]), redirect_stderr(StringIO()):
+                with self.assertRaises(SystemExit) as error:
+                    bench.main()
+                self.assertEqual(error.exception.code, 2)

@@ -16,6 +16,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 sys.path.insert(0, str(HERE))
 import socket_timing  # noqa: E402
+import stall  # noqa: E402
 
 sys.path.insert(0, str(ROOT / "tools/wireguard"))
 import build  # noqa: E402
@@ -47,7 +48,7 @@ def previous(folder, revision):
     return folder
 
 
-def compile_pair(source, work, env, lock, upstream, go, stages=False, sockets=False, scheduler=False):
+def compile_pair(source, work, env, lock, upstream, go, stages=False, sockets=False, scheduler=False, *, capture=False):
     pinned = json.loads((source / assets.LOCK).read_text())
     if source == ROOT:
         assets.checked_packet_flow(source, lock)
@@ -108,7 +109,7 @@ def compile_pair(source, work, env, lock, upstream, go, stages=False, sockets=Fa
             "-benchtime=250ms", "-count=3", "./conn", cwd=core)
     # Keep ordinary datagram tests and allocation baselines uninstrumented.
     if sockets:
-        socket_timing.instrument(core, scheduler)
+        socket_timing.instrument(core, scheduler, capture=capture)
         shutil.copyfile(HERE / "conn/socket_timing_test.go", core / "conn/socket_timing_test.go")
         run(go, "test", "-mod=readonly", "-race", "-count=1", "-timeout=30s",
             "-run", "^TestSocketTiming", "./conn", cwd=core)
@@ -150,7 +151,9 @@ def stage_intervals(starts, echoes, checkpoints):
     return result
 
 
-def measure(work, env, tail=False, stages=False, sockets=False, scheduler=False):
+def measure(work, env, tail=False, stages=False, sockets=False, scheduler=False, *, include_starts=False):
+    if include_starts and not tail:
+        raise ValueError("batch start times require tail mode")
     args = ["./bench", "--tail"] if tail else ["./bench"]
     proc = subprocess.run(["/usr/bin/time", "-l", *args], cwd=work, env=env,
                           capture_output=True, text=True, timeout=90, check=True)
@@ -182,6 +185,8 @@ def measure(work, env, tail=False, stages=False, sockets=False, scheduler=False)
     if len(stats) != 1:
         raise ValueError("missing Go allocation counts")
     rows["resource"].extend(stats)
+    if include_starts:
+        rows["starts"] = starts
     return rows
 
 
@@ -221,8 +226,18 @@ def main():
     parser.add_argument("--stages", action="store_true", help="trace last-packet milestones in a separate UDP tail run")
     parser.add_argument("--sockets", action="store_true", help="add macOS loopback socket timings to --stages")
     parser.add_argument("--scheduler", action="store_true", help="trace Go receive scheduling for the entire --sockets run")
+    parser.add_argument("--capture-ms", type=int, help="trace the slowest batch, stopping at this echo latency in ms")
+    parser.add_argument("--runs", type=int, help="maximum processes for --capture-ms (1 to 64, default 1)")
     parser.add_argument("--raw", type=Path, help="write per-process samples in ns to a new JSON file")
     args = parser.parse_args()
+    if args.capture_ms is not None:
+        if args.compare or not 1 <= args.capture_ms < 10000:
+            parser.error("--capture-ms requires 1 to 9999 ms and the current source alone")
+        if args.runs is not None and not 1 <= args.runs <= 64:
+            parser.error("--runs must be between 1 and 64")
+        args.scheduler = True
+    elif args.runs is not None:
+        parser.error("--runs requires --capture-ms")
     args.sockets = args.sockets or args.scheduler
     args.stages = args.stages or args.sockets
     if args.sockets and args.compare and args.baseline not in ("pre-workers", "pre-queue"):
@@ -247,14 +262,26 @@ def main():
             sources["base"] = previous(work / "base-src", BASELINES[args.baseline])
         for name, source in sources.items():
             print(f"Building {name} ({args.transport})", flush=True)
-            compile_pair(source, work / name, env, lock, upstream, go, args.stages, args.sockets, args.scheduler)
+            compile_pair(source, work / name, env, lock, upstream, go, args.stages, args.sockets, args.scheduler,
+                         capture=args.capture_ms is not None)
         if args.gomaxprocs is not None:
             env["GOMAXPROCS"] = str(args.gomaxprocs)
-        order = ["base", "current", "current", "base"] * 3 if args.compare else ["current"]
-        samples = [(name, measure(work / name, env, tail, args.stages, args.sockets, args.scheduler)) for name in order]
+        if args.capture_ms is not None:
+            current = work / "current"
+            # Defer the expensive decoder until a complete run is selected.
+            def run_once():
+                return measure(current, env, tail=True, stages=True, sockets=True, include_starts=True)
+
+            samples = stall.capture(current, env, args.capture_ms * 1_000_000, args.runs or 1, run_once)
+        else:
+            order = ["base", "current", "current", "base"] * 3 if args.compare else ["current"]
+            samples = [(name, measure(work / name, env, tail, args.stages, args.sockets, args.scheduler)) for name in order]
     if args.raw:
         with args.raw.open("x") as output:
             json.dump(samples, output)
+    if args.capture_ms is not None:
+        print("capture_ns", json.dumps(samples, sort_keys=True))
+        return
     if tail:
         report_tail(samples, sources, args.stages)
         return

@@ -15,7 +15,7 @@ def replace_once(source, old, new):
     return source.replace(old, new)
 
 
-def instrument(core, scheduler):
+def instrument(core, scheduler, *, capture=False):
     # Only in a disposable export, after both the source and patch are verified.
     bind = core / "conn/bind_std.go"
     peers = core / "splitterbridge/peers.go"
@@ -33,6 +33,10 @@ def instrument(core, scheduler):
         trace = core / "splitterbridge/trace.go"
         trace.write_text(replace_once(trace.read_text(), "n := s.count.Add(1)",
                                       "n := s.count.Add(1)\n\tif stage == 0 && n == 1 { conn.MarkInputReader() }"))
+    if capture:
+        api = core / "splitterbridge/packet-flow-api.go"
+        hook = "unsafe.Slice((*uint16)(unsafe.Pointer(sizes)), int(limit)))"
+        api.write_text(replace_once(api.read_text(), hook, hook + "\n\tif n == 1 && err == nil { conn.MarkOutputRead() }"))
     bind.write_text(sender)
     peers.write_text(setup)
 
@@ -64,7 +68,7 @@ def socket_intervals(checkpoints, stamps):
 
 # Go 1.26/1.27 parsed trace transitions identify the target by GoID, not
 # by G (which may be the goroutine making a receiver runnable).
-MARK = re.compile(r' G=(\d+) Log Time=(\d+).* Category="splitter\.io" Message="(out|back|send_out|send_back|input|stop)"')
+MARK = re.compile(r' G=(\d+) Log Time=(\d+).* Category="splitter\.io" Message="(out|back|send_out|send_back|input|output|stop)"')
 STATE = re.compile(r'StateTransition Time=(\d+) GoID=(\d+) (\w+)->(\w+) Reason="([^"]*)"')
 
 
@@ -141,11 +145,15 @@ def schedule_windows(lines, stamps, input_span):
 
 
 def read_schedule(work, env, stamps, starts, tun_read):
+    return analyze_trace(work, env, lambda lines: schedule_windows(lines, stamps, (starts, tun_read)))
+
+
+def analyze_trace(work, env, analyze):
     path = work / "scheduler.trace"
     try:
         with subprocess.Popen(["go", "tool", "trace", "-d=parsed", path], cwd=work, env=env,
                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True) as proc:
-            result = schedule_windows(proc.stdout, stamps, (starts, tun_read))
+            result = analyze(proc.stdout)
         if proc.returncode:
             raise ValueError("Go trace analysis failed")
         return result

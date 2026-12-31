@@ -87,6 +87,16 @@ func MarkInputReader() {
 	trace.Log(context.Background(), "splitter.io", "input")
 }
 
+// Only the capture fixture calls this. A full-MTU echo occupies one whole
+// read buffer. The synchronous Swift loop returns to Go on the same thread.
+var outputPackets atomic.Uint32
+
+func MarkOutputRead() {
+	if outputPackets.Add(1)%width == 0 {
+		trace.Log(context.Background(), "splitter.io", "output")
+	}
+}
+
 func observedSend(c *net.UDPConn, p []byte, addr netip.AddrPort) error {
 	if len(p) != wireSize {
 		_, _, err := c.WriteMsgUDPAddrPort(p, nil, addr)
