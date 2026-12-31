@@ -14,6 +14,9 @@ import tempfile
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
+sys.path.insert(0, str(HERE))
+import socket_timing  # noqa: E402
+
 sys.path.insert(0, str(ROOT / "tools/wireguard"))
 import build  # noqa: E402
 import packet_flow_assets as assets  # noqa: E402
@@ -44,7 +47,7 @@ def previous(folder, revision):
     return folder
 
 
-def compile_pair(source, work, env, lock, upstream, go, stages=False):
+def compile_pair(source, work, env, lock, upstream, go, stages=False, sockets=False, scheduler=False):
     pinned = json.loads((source / assets.LOCK).read_text())
     if source == ROOT:
         assets.checked_packet_flow(source, lock)
@@ -103,6 +106,12 @@ def compile_pair(source, work, env, lock, upstream, go, stages=False):
             "-run", checks, "./conn", cwd=core)
         run(go, "test", "-mod=readonly", "-run", "^$", "-bench", "^BenchmarkSplitterDatagram$",
             "-benchtime=250ms", "-count=3", "./conn", cwd=core)
+    # Keep ordinary datagram tests and allocation baselines uninstrumented.
+    if sockets:
+        socket_timing.instrument(core, scheduler)
+        shutil.copyfile(HERE / "conn/socket_timing_test.go", core / "conn/socket_timing_test.go")
+        run(go, "test", "-mod=readonly", "-race", "-count=1", "-timeout=30s",
+            "-run", "^TestSocketTiming", "./conn", cwd=core)
     run(go, "build", "-mod=readonly", "-buildmode=c-archive", "-o", work / "libflow.a", "./splitterbridge", cwd=core)
     module = work / "WireGuardKitGo"
     module.mkdir()
@@ -141,7 +150,7 @@ def stage_intervals(starts, echoes, checkpoints):
     return result
 
 
-def measure(work, env, tail=False, stages=False):
+def measure(work, env, tail=False, stages=False, sockets=False, scheduler=False):
     args = ["./bench", "--tail"] if tail else ["./bench"]
     proc = subprocess.run(["/usr/bin/time", "-l", *args], cwd=work, env=env,
                           capture_output=True, text=True, timeout=90, check=True)
@@ -155,10 +164,16 @@ def measure(work, env, tail=False, stages=False):
             starts = values.pop()
             if stages:
                 checkpoints = [json.loads(s) for s in proc.stderr.splitlines() if s.startswith("[")]
+                if sockets:
+                    checkpoints, stamps = checkpoints[:8], checkpoints[8:]
+                    rows["sockets"] = socket_timing.socket_intervals(checkpoints, stamps)
+                    if scheduler:
+                        rows["scheduler"] = socket_timing.read_schedule(work, env, stamps, starts, checkpoints[0])
                 rows["stages"] = stage_intervals(starts, values[1], checkpoints)
         rows[size + "/" + width] = values
     expected = (TAIL_ROUNDS + 32) * 8 * 1420 if tail else 94358656
-    if (len(rows) != (1 + int(stages) if tail else 6) or (tail and "1420/8" not in rows)
+    expected_rows = 1 + sum((stages, sockets, scheduler)) if tail else 6
+    if (len(rows) != expected_rows or (tail and "1420/8" not in rows)
             or proc.stdout.splitlines()[-1] != f"verified {expected}"):
         raise ValueError("unexpected packet totals")
     rows["resource"] = [line.strip() for line in proc.stderr.splitlines() if any(item in line for item in
@@ -177,9 +192,22 @@ def report_tail(samples, sources, stages):
         columns = {"read": [r["1420/8"][0] for r in runs], "echo": [r["1420/8"][1] for r in runs]}
         if stages:
             columns.update({f"stage.{stage}": [r["stages"][stage] for r in runs] for stage in STAGES})
+        for section in ("sockets", "scheduler"):
+            for direction, data in runs[0].get(section, {}).items():
+                for key in data:
+                    columns[f"{section}.{direction}.{key}"] = [r[section][direction][key] for r in runs]
         for name, series in columns.items():
             xs = sorted(x for row in series for x in row)
             print(source, name, len(xs), *(f"{xs[ceil(len(xs)*q)-1]/1000:.3f}" for q in (.5, .95, .99, 1)))
+        if "sockets" in runs[0]:
+            # Keep the context of one real event together. Marginal maxima in
+            # the columns above can belong to completely different batches.
+            run, batch = max(((i, j) for i, r in enumerate(runs) for j in range(len(r["1420/8"][1]))),
+                             key=lambda ij: runs[ij[0]]["1420/8"][1][ij[1]])
+            print(source, "slowest_ns", json.dumps({
+                "run_for_source": run + 1, "batch": batch + 1,
+                "timings": {name: series[run][batch] for name, series in columns.items()},
+            }))
 
 
 def main():
@@ -191,8 +219,14 @@ def main():
     parser.add_argument("--gomaxprocs", type=int, help="set the same explicit Go limit for both peers during measurement")
     parser.add_argument("--tail", action="store_true", help="16,384 batches of eight 1,420-byte packets, no stream")
     parser.add_argument("--stages", action="store_true", help="trace last-packet milestones in a separate UDP tail run")
+    parser.add_argument("--sockets", action="store_true", help="add macOS loopback socket timings to --stages")
+    parser.add_argument("--scheduler", action="store_true", help="trace Go receive scheduling for the entire --sockets run")
     parser.add_argument("--raw", type=Path, help="write per-process samples in ns to a new JSON file")
     args = parser.parse_args()
+    args.sockets = args.sockets or args.scheduler
+    args.stages = args.stages or args.sockets
+    if args.sockets and args.compare and args.baseline not in ("pre-workers", "pre-queue"):
+        parser.error("socket timing requires a single-datagram baseline (pre-queue or pre-workers)")
     if args.stages and args.transport == "memory":
         parser.error("--stages requires --transport udp4 or udp6")
     tail = args.tail or args.stages
@@ -213,11 +247,11 @@ def main():
             sources["base"] = previous(work / "base-src", BASELINES[args.baseline])
         for name, source in sources.items():
             print(f"Building {name} ({args.transport})", flush=True)
-            compile_pair(source, work / name, env, lock, upstream, go, args.stages)
+            compile_pair(source, work / name, env, lock, upstream, go, args.stages, args.sockets, args.scheduler)
         if args.gomaxprocs is not None:
             env["GOMAXPROCS"] = str(args.gomaxprocs)
         order = ["base", "current", "current", "base"] * 3 if args.compare else ["current"]
-        samples = [(name, measure(work / name, env, tail, args.stages)) for name in order]
+        samples = [(name, measure(work / name, env, tail, args.stages, args.sockets, args.scheduler)) for name in order]
     if args.raw:
         with args.raw.open("x") as output:
             json.dump(samples, output)
