@@ -224,6 +224,37 @@ final class ApplicationFlowTests: XCTestCase {
     }
 
     #if os(macOS)
+    func testSingleAddressReleaseKeepsOtherOwnersAndPendingRequests() throws {
+        let queue = ApplicationRouteQueue(), now = ContinuousClock.now
+        let shared = UUID(), other = UUID(), pending = UUID()
+        XCTAssertFalse(try queue.submit(1, flow: shared, now: now))
+        XCTAssertFalse(try queue.submit(1, flow: other, now: now))
+        XCTAssertFalse(try queue.submit(2, flow: other, now: now))
+        XCTAssertEqual(try queue.advance(granted: [], now: now).requested, [1, 2])
+        _ = try queue.advance(granted: [1, 2], now: now)
+        XCTAssertFalse(try queue.submit(3, flow: pending, now: now))
+        queue.finished(pending, address: 3, now: now)
+        queue.finished(other, address: 1, now: now)
+        queue.finished(other, address: 1, now: now)
+        XCTAssertTrue(try queue.advance(granted: [], now: now + .seconds(16)).isEmpty)
+        queue.finished(shared, address: 1, now: now + .seconds(17))
+        XCTAssertEqual(try queue.advance(granted: [], now: now + .seconds(33)).released, [1])
+        queue.finished(other, now: now + .seconds(34))
+        XCTAssertEqual(try queue.advance(granted: [], now: now + .seconds(50)).released, [2])
+    }
+
+    func testLocalAndUnusableAddressesDoNotRequestGrants() async throws {
+        let queue = ApplicationRouteQueue()
+        try await queue.require(.hostPort(host: "192.168.1.1", port: 443), flow: UUID())
+        for ip in ["127.0.0.1", "198.18.0.1", "224.0.0.1"] {
+            do {
+                try await queue.require(.hostPort(host: NWEndpoint.Host(ip), port: 443), flow: UUID())
+                XCTFail("Unroutable address accepted")
+            } catch ApplicationFlowError.unavailable {}
+        }
+        XCTAssertTrue(try queue.advance(granted: []).isEmpty)
+    }
+
     func testApplicationScopeBatchesAreOrderedDeduplicatedAndBounded() throws {
         let queue = ApplicationRouteQueue()
         for i in 1...10 { XCTAssertFalse(try queue.submit(UInt32(i))) }

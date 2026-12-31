@@ -4,7 +4,7 @@
 import Foundation
 import PolicyCore
 import ExternalCore
-import ExternalControl
+import ExternalFlowWire
 import ExternalFlowCore
 
 private enum BenchmarkError: Error { case arguments, unexpectedResult }
@@ -25,6 +25,10 @@ private struct Samples {
 }
 
 private func synthetic() throws {
+    try applicationHosts()
+    #if os(macOS)
+    try webRenewal()
+    #endif
     for kind: ExternalSavedRuleKind in [.application, .ipCIDR, .domain, .domainSuffix, .domainKeyword] {
         let rules = (0..<64).map { index in
             ExternalSavedRule(kind: kind, target: kind == .ipCIDR ? "10.0.1.\(index)/32" : "h\(index).example.org",
@@ -75,20 +79,59 @@ private func synthetic() throws {
     samples.report("wireguard_plan_512_rules_2048_prefixes_256_requirements")
 }
 
-private final class ObservationOnlyLease: ExternalControlledLease {
-    var result = ExternalControlResult(.prepared)
-    let proposals = [ExternalControlProposal(destination: "198.51.100.7/32", gateway: "192.0.2.1",
-                                            interface: "en7", disposition: "wouldAdd")]
-    func start() { result = .init(.active, owned: 1) } // In-memory test state only.
-    func stop() { result = .init(.closed) }
-    func poll() {
-        do { _ = try ExternalSystemSnapshotReader().capture() }
-        catch { result = .init(.closed) }
+// Include both usable and protected addresses. Consume every result and
+// check the count outside the timer so a faster failure cannot win.
+private func applicationHosts() throws {
+    let ips = (0..<8192).map { IPv4Address(rawValue: UInt32($0) &* 2_654_435_761) }
+    var samples = Samples(), total = 0
+    for i in 0..<110 {
+        let start = DispatchTime.now().uptimeNanoseconds
+        for j in 0..<512 where ExternalPlanner.publicApplicationHost(ips[(i * 512 + j) % ips.count]) {
+            total += 1
+        }
+        samples.record(since: start, iteration: i, batch: 512)
     }
+    guard total == 48_562 else { throw BenchmarkError.unexpectedResult }
+    samples.report("application_host batch=512")
 }
 
-private func observe() async throws {
-    var capture = Samples(), status = Samples()
+#if os(macOS)
+// Request side only, including the IPv4 eligibility pass made by the extension.
+// No NE message, path probe or real destination.
+private func webRenewal() throws {
+    let session = UUID()
+    let order = try OrderedRules.encode([
+        .init(kind: .domainSuffix, target: "example.org", routing: .init(.direct)),
+        .init(target: "11.22.33.44/32", routing: .init(.vpn))
+    ], way: .except, owners: [])
+    let plan = ApplicationFlowPlan(applications: [], interfaceIndex: 4, scoped: true, order: order)
+    let until = WebCandidates.now + WebCandidates.lifetime
+    let entries = try (0..<WebCandidates.limit).map { i -> WebCandidates.Entry in
+        guard let key = OrderedRules.names("h\(i / 8).example.org")?.first else { throw BenchmarkError.unexpectedResult }
+        return .init(UInt32(0x08080000 + i), key: key, until: until)
+    }
+    var lease = ApplicationFlowLease(session: session, now: .now)
+    try lease.accept(.init(session: session, sequence: 0, plan: plan,
+                           web: .init(tunnel: 7, revision: 0, entries: [])), now: .now)
+    let web = WebCandidates(tunnel: 7, revision: 1, entries: entries)
+    var samples = Samples()
+    for i in 0..<110 {
+        let request = ApplicationFlowRequest(session: session, sequence: UInt64(i + 1), hold: 250, web: web)
+        let start = DispatchTime.now().uptimeNanoseconds
+        let decoded = try ApplicationFlowRequest.read(JSONEncoder().encode(request))
+        try lease.accept(decoded, now: .now)
+        guard let current = lease.web, current.entries.allSatisfy({ entry in
+            guard case .v4(let raw) = entry.address else { return false }
+            return ExternalPlanner.publicApplicationHost(.init(rawValue: raw))
+        }) else { throw BenchmarkError.unexpectedResult }
+        samples.record(since: start, iteration: i)
+        guard current == web else { throw BenchmarkError.unexpectedResult }
+    }
+    samples.report("web_renewal_v4_\(entries.count)")
+}
+
+private func observe() throws {
+    var capture = Samples()
     let reader = ExternalSystemSnapshotReader()
     for i in 0..<110 {
         let start = DispatchTime.now().uptimeNanoseconds
@@ -96,40 +139,17 @@ private func observe() async throws {
         capture.record(since: start, iteration: i)
     }
     capture.report("read_only_snapshot")
-
-    let peer = ExternalControlPeer(uid: 501)
-    let service = ExternalControlService(allowApply: true, sustained: true,
-        now: { ProcessInfo.processInfo.systemUptime }, authorize: { $0 == 501 }, factory: { _, _ in ObservationOnlyLease() })
-    var hello = ExternalControlRequest(.hello)
-    hello.sequence = 1
-    _ = await service.handle(hello, peer: peer)
-    var prepare = ExternalControlRequest(.prepare, instance: service.instance, profile: UUID(), revision: UUID(),
-                                         rules: "198.51.100.7/32")
-    prepare.sequence = 2
-    let prepared = await service.handle(prepare, peer: peer)
-    var activate = ExternalControlRequest(.apply, instance: service.instance, profile: prepare.profile,
-                                         revision: prepare.revision, ticket: prepared.ticket)
-    activate.sequence = 3
-    let active = await service.handle(activate, peer: peer)
-    guard active.result.state == .active else { throw BenchmarkError.unexpectedResult }
-    for i in 0..<110 {
-        var request = ExternalControlRequest(.status, instance: service.instance)
-        request.sequence = UInt64(i + 4)
-        let start = DispatchTime.now().uptimeNanoseconds
-        let reply = await service.handle(request, peer: peer)
-        status.record(since: start, iteration: i)
-        guard reply.result.state == .active else { throw BenchmarkError.unexpectedResult }
-    }
-    await service.shutdown()
-    status.report("in_process_status_synthetic_lease_real_read_only_snapshot")
 }
+#endif
 
 @main private enum Benchmark {
     static func main() async {
         do {
             switch Array(CommandLine.arguments.dropFirst()) {
             case []: try synthetic()
-            case ["--snapshot"]: try await Task.detached { try await observe() }.value
+            #if os(macOS)
+            case ["--snapshot"]: try await Task.detached { try observe() }.value
+            #endif
             default: throw BenchmarkError.arguments
             }
         } catch {

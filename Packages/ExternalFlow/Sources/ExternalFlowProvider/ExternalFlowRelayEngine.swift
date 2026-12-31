@@ -502,6 +502,8 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
         }
         counters.recordRelayStarted(id: id)
         let local = TCPFlowPipe(flow: flow)
+        // This flow only acquires a route for this exact endpoint.
+        let endpoint = flow.remoteFlowEndpoint
         var outcome = ExternalFlowRelayOutcome.failed
         var needsDecision = ticket.check != nil
         defer {
@@ -509,7 +511,7 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
                 counters.webDecision(.unavailable)
                 counters.aside(id)
             }
-            ticket.routes?.finished(id)
+            ticket.routes?.finished(id, address: ApplicationRouteQueue.address(of: endpoint))
             counters.recordRelayEnded(outcome, id: id)
             settle(counters, ticket, interface)
             state.withLock {
@@ -521,7 +523,6 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
             local.shut()
         }
         do {
-            let endpoint = flow.remoteFlowEndpoint
             let parameters = NWParameters(tls: nil, tcp: Self.tcpOptions())
             if let check = ticket.check {
                 guard let original = ticket.original else { throw ApplicationFlowError.unavailable }
@@ -937,6 +938,7 @@ private struct UDPLinkFactory: ExternalFlowUDPLinkFactory {
     func makeLink(endpoint: ExternalFlowUDPEndpoint) async throws -> any ExternalFlowUDPLink {
         let remote = endpoint.network
         let id = UUID()
+        let address = routes == nil ? nil : ApplicationRouteQueue.address(of: remote)
         do {
             let parameters = NWParameters.udp
             switch path?(remote) ?? .selected {
@@ -949,9 +951,9 @@ private struct UDPLinkFactory: ExternalFlowUDPLinkFactory {
             try Task.checkCancellation()
             let connection = NWConnection(to: remote, using: parameters)
             try await ExternalFlowRelayEngine.established(connection)
-            return UDPLink(connection: connection) { [routes] in routes?.finished(id) }
+            return UDPLink(connection: connection) { [routes] in routes?.finished(id, address: address) }
         } catch {
-            routes?.finished(id)
+            routes?.finished(id, address: address)
             if error is ApplicationRouteQueue.Busy { busy.withLock { $0 = true } }
             if error is ApplicationRouteQueue.Refused { refused.withLock { $0 = true } }
             throw error

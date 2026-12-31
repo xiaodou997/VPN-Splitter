@@ -82,6 +82,42 @@ final class ExternalTests: XCTestCase {
             rejects(.protectedRange) { _ = try preview(target, snapshot: observed) }
         }
     }
+    func testApplicationHostClassificationAtEveryBoundary() throws {
+        let reserved = try ["0.0.0.0/8", "127.0.0.0/8", "169.254.0.0/16", "224.0.0.0/3"].map(IPv4CIDR.init)
+        let fake = try IPv4CIDR("198.18.0.0/15")
+        let local = try ["10.0.0.0/8", "100.64.0.0/10", "172.16.0.0/12", "192.168.0.0/16",
+            "192.0.0.0/24", "192.0.2.0/24", "192.88.99.0/24", "198.51.100.0/24", "203.0.113.0/24"].map(IPv4CIDR.init)
+        for range in reserved + [fake] + local {
+            let first = range.networkAddress.rawValue, last = first + UInt32(range.addressCount - 1)
+            for raw in [first &- 1, first, first + 1, last - 1, last, last &+ 1] {
+                let ip = IPv4Address(rawValue: raw)
+                let special = reserved.contains { $0.contains(ip) }
+                let excluded = special || fake.contains(ip)
+                let expected: ExternalPlanner.ApplicationHost = excluded ? .unroutable :
+                    local.contains { $0.contains(ip) } ? .nonPublic : .publicHost
+                XCTAssertEqual(ExternalPlanner.isReserved(ip), special)
+                XCTAssertEqual(ExternalPlanner.isUnroutableForDirect(ip), excluded)
+                XCTAssertEqual(ExternalPlanner.applicationHost(ip), expected)
+                XCTAssertEqual(ExternalPlanner.publicApplicationHost(ip), expected == .publicHost)
+            }
+        }
+    }
+
+    func testBatchUsesItsOwnDNSAndPreservesIndependentVerdicts() throws {
+        let targets = try ["8.8.8.8/32", "198.18.0.1/32", "1.1.1.1/32", "8.8.8.8/32"].map(IPv4CIDR.init)
+        for dns in [0, 2] {
+            let observed = try snapshot(dns: [targets[dns].networkAddress])
+            let results = try ExternalPlanner.reviewEach(targets, observation: observed, now: 101)
+            XCTAssertEqual(results.count, targets.count)
+            for (target, result) in zip(targets, results) {
+                if target == targets[dns] || target == targets[1] {
+                    rejects(.protectedRange) { _ = try result.get() }
+                } else {
+                    XCTAssertEqual(try result.get().destination, target)
+                }
+            }
+        }
+    }
     func testExistingVPNHostRouteIsConflict() throws {
         rejects(.existingRouteConflict) { _ = try preview(snapshot: snapshot(base + "\n203.0.113.7 10.20.0.1 UGHS utun42")) }
     }

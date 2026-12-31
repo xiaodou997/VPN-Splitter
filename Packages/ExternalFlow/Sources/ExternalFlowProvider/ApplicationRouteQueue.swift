@@ -187,9 +187,11 @@ final class ApplicationRouteQueue: @unchecked Sendable {
         let address = PolicyCore.IPv4Address(rawValue: raw)
         // No privilege request for local destinations. Non-routable and
         // fake-IP destinations must never acquire a public route.
-        guard !ExternalPlanner.isUnroutableForDirect(address) else { throw ApplicationFlowError.unavailable }
-        guard ExternalPlanner.publicApplicationHost(address) else { return }
-        try await acquire(raw, flow: flow, within: limit)
+        switch ExternalPlanner.applicationHost(address) {
+        case .unroutable: throw ApplicationFlowError.unavailable
+        case .nonPublic: return
+        case .publicHost: try await acquire(raw, flow: flow, within: limit)
+        }
     }
 
     /// False for a region that this address gets no direct route for, or not soon. Then the
