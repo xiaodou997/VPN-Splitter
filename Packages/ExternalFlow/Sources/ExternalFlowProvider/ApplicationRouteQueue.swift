@@ -85,7 +85,7 @@ final class ApplicationRouteQueue: @unchecked Sendable {
 
     func advance(granted: [UInt32], refused: [UInt32] = [], now: ContinuousClock.Instant = .now) throws -> Update {
         let (update, ready, ended, previous) = try lock.withLock {
-            guard !closed, granted == issued.filter({ !refused.contains($0) }),
+            guard !closed, granted == (refused.isEmpty ? issued : issued.filter { !refused.contains($0) }),
                   granted.count + refused.count == issued.count else { throw ApplicationFlowError.wrongOrder }
             approved.formUnion(granted)
             refusals = refusals.filter { now - $0.value < Self.memory }
@@ -94,11 +94,20 @@ final class ApplicationRouteQueue: @unchecked Sendable {
                 owners[address] = nil
                 idle[address] = nil
             }
-            let ready = waiters.filter { approved.contains($0.value.address) }
-            let ended = waiters.filter { refused.contains($0.value.address) }
-            for id in Array(ready.keys) + ended.keys { waiters[id] = nil }
+            var ready = [CheckedContinuation<Void, any Error>]()
+            var ended = [CheckedContinuation<Void, any Error>]()
+            if !issued.isEmpty {
+                var completed = [UUID]()
+                for (id, waiter) in waiters {
+                    if approved.contains(waiter.address) { ready.append(waiter.continuation) }
+                    else if refused.contains(waiter.address) { ended.append(waiter.continuation) }
+                    else { continue }
+                    completed.append(id)
+                }
+                for id in completed { waiters[id] = nil }
+            }
             defer { held = nil }
-            return (collect(now: now), ready.values.map(\.continuation), ended.values.map(\.continuation), held?.answer)
+            return (collect(now: now), ready, ended, held?.answer)
         }
         for flow in ready { flow.resume() }
         for flow in ended { flow.resume(throwing: Refused()) }
@@ -117,16 +126,16 @@ final class ApplicationRouteQueue: @unchecked Sendable {
         }
         // The caller completes withdrawals before returning any grants.
         // A new flow for a retired address must re-enter the queue.
-        var room = Self.capacity - approved.subtracting([Self.handshake]).count
-        issued = []
-        for address in pending where issued.count < 8 {
-            if address != Self.handshake {
-                guard room > 0 else { continue }
-                room -= 1
-            }
-            issued.append(address)
+        let room = Self.capacity - approved.count + (approved.contains(Self.handshake) ? 1 : 0)
+        let count = min(8, pending.count, room)
+        issued = Array(pending.prefix(count))
+        pending.removeFirst(count)
+        // The handshake doesn't consume a slot. If it was in the prefix we
+        // can take one more host. At capacity it alone can skip the queue.
+        if issued.count < 8, !pending.isEmpty {
+            if issued.contains(Self.handshake) { issued.append(pending.removeFirst()) }
+            else if let i = pending.firstIndex(of: Self.handshake) { issued.append(pending.remove(at: i)) }
         }
-        pending.removeAll(where: issued.contains)
         return Update(requested: issued, released: retired)
     }
 
@@ -162,7 +171,11 @@ final class ApplicationRouteQueue: @unchecked Sendable {
     func submit(_ address: UInt32, flow: UUID? = nil, now: ContinuousClock.Instant = .now) throws -> Bool {
         let (granted, added) = try lock.withLock {
             guard !closed else { throw ApplicationFlowError.expired }
-            if let last = refusals[address], now - last < Self.memory { throw Refused() }
+            if let last = refusals[address] {
+                guard now - last >= Self.memory else { throw Refused() }
+                // acquire() must only see a refusal that arrived after this submission.
+                refusals[address] = nil
+            }
             let known = approved.contains(address) || issued.contains(address) || pending.contains(address)
             guard known || pending.count + issued.count < Self.waitingLimit else { throw Busy() }
             if let flow {

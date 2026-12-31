@@ -298,6 +298,38 @@ final class ApplicationFlowTests: XCTestCase {
         return queue
     }
 
+    func testPinnedAddressCanUseTheLastBatchWithoutDisplacingAnotherHost() throws {
+        let pinned: UInt32 = 0xdf050505
+        for position in 0...5 {
+            let flows = Dictionary(uniqueKeysWithValues: (1...(capacity - 2)).map { ($0, UUID()) })
+            let queue = try fullQueue(flows)
+            var pending = Array((extra + 1)...(extra + 5))
+            pending.insert(pinned, at: position)
+            for ip in pending { XCTAssertFalse(try queue.submit(ip, flow: UUID())) }
+            let batch = try queue.advance(granted: [])
+            XCTAssertEqual(batch.requested, pending.filter { $0 == pinned || $0 <= extra + 2 })
+            XCTAssertTrue(try queue.advance(granted: batch.requested).isEmpty)
+            for ip in 1...3 { queue.finished(try XCTUnwrap(flows[UInt32(ip)]), address: UInt32(ip)) }
+            let next = try queue.advance(granted: [])
+            XCTAssertEqual(next.requested, [extra + 3, extra + 4, extra + 5])
+            XCTAssertEqual(Set(next.released), [1, 2, 3])
+        }
+    }
+
+    func testExpiredRefusalDoesNotRejectTheNextWaiterBeforeAReply() async throws {
+        let queue = ApplicationRouteQueue(), old = ContinuousClock.now - .seconds(61)
+        _ = try queue.submit(7, now: old)
+        XCTAssertEqual(try queue.advance(granted: [], now: old).requested, [7])
+        _ = try queue.advance(granted: [], refused: [7], now: old)
+        let answers = Answers()
+        queue.hold(for: .seconds(1)) { answers.add($0) }
+        let flow = Task { try await queue.acquire(7, flow: UUID(), within: .seconds(2)) }
+        let requests = await answers.wait(1)
+        XCTAssertEqual(requests.compactMap { $0?.requested }, [[7]])
+        _ = try queue.advance(granted: [7])
+        try await flow.value
+    }
+
     func testFullTableMakesOnlyTheNewFlowWait() throws {
         let flows = Dictionary(uniqueKeysWithValues: (1...capacity).map { ($0, UUID()) })
         let queue = try fullQueue(flows)
