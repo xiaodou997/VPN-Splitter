@@ -273,7 +273,7 @@ typealias SiteLookup6 = AddressLookup<IPv6Address>
     }
 
     /// Checks that nothing of a previous session is left and then clears its record.
-    func recover() {
+    func recover(then checked: @escaping @MainActor () -> Void = {}) {
         guard phase == .recovery else { return }
         phase = .stopping
         job = Task {
@@ -282,6 +282,7 @@ typealias SiteLookup6 = AddressLookup<IPv6Address>
                 failed = false
                 feedback = L("已确认没有残留的临时路由。")
                 phase = .idle
+                checked()
             } catch {
                 feedback = Self.message(error)
                 phase = .recovery

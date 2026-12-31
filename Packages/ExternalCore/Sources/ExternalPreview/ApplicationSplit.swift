@@ -369,6 +369,14 @@ final class ApplicationSplit: ObservableObject {
         }
     }
 
+    static var isOnlyInstance: Bool {
+        let base = "io.github.xiaodou997.VPNSplitter"
+        return [base, base + ".ExternalControl", base + ".FlowProbe"].allSatisfy({ identifier in
+            NSRunningApplication.runningApplications(withBundleIdentifier: identifier)
+                .allSatisfy { $0.processIdentifier == ProcessInfo.processInfo.processIdentifier }
+        })
+    }
+
     convenience init() {
         #if VPN_APPLICATION_HOST
         let driver: (any ApplicationProxyPort)? = Self.available ? NativeApplicationProxy() : nil
@@ -378,11 +386,7 @@ final class ApplicationSplit: ObservableObject {
         let reader = ExternalSystemReader()
         let changes = driver == nil ? nil : ExternalNetworkChanges()
         self.init(port: driver, defaults: .standard, changes: changes, routes: RouteSession(.system {
-            let base = "io.github.xiaodou997.VPNSplitter"
-            guard [base, base + ".ExternalControl", base + ".FlowProbe"].allSatisfy({ identifier in
-                NSRunningApplication.runningApplications(withBundleIdentifier: identifier)
-                    .allSatisfy { $0.processIdentifier == ProcessInfo.processInfo.processIdentifier }
-            }) else { throw ApplicationSplitFailure.conflict }
+            guard Self.isOnlyInstance else { throw ApplicationSplitFailure.conflict }
             var info = stat()
             guard lstat("/private/var/run/io.github.xiaodou997.VPNSplitter.ExternalLease/active", &info) == -1,
                   errno == ENOENT else { throw ApplicationSplitFailure.conflict }
@@ -733,9 +737,9 @@ final class ApplicationSplit: ObservableObject {
         job?.cancel()
     }
 
-    func recover() {
+    func recover(audit: Bool = true) {
         guard phase == .recovery || phase == .idle, port != nil else { return }
-        finish(failure: nil, audit: true)
+        finish(failure: nil, audit: audit)
     }
 
     // MARK: Uninstall. The caller has ended everything before (ADR-DIST-UNINST-01).
@@ -814,7 +818,7 @@ final class ApplicationSplit: ObservableObject {
                     joined = false
                     do { try await routes.leave(.applications) } catch { cleanupError = error }
                 }
-                if audit && Self.available { try await routes.audit() }
+                if audit { try await routes.audit() }
                 if let cleanupError { throw cleanupError }
                 guard routes.markerAsExpected else { throw ApplicationSplitFailure.scopeRecovery }
                 guard try await port.inspect() == nil else { throw ApplicationSplitFailure.ownership }

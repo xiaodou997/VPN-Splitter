@@ -119,11 +119,39 @@ final class LoginStartTests: XCTestCase {
         try await again.until { product.power.state == .on }
         XCTAssertEqual(again.base.port.starts, 1); XCTAssertEqual(product.summary.tone, .on)
 
-        // A start after a crash. What it left comes first, and nothing goes on by itself.
+        // A start after a crash. Clean up before opening the interrupted split once.
         let third = try House(after: again)
         try await third.saved()
-        third.product.resume(); XCTAssertEqual(third.product.power.state, .recovery)
-        product.turn(.off); try await again.until { product.current == nil }
+        third.base.port.owner = again.base.port.owner
+        third.product.resume()
+        try await third.until { third.product.power.state == .on }
+        XCTAssertEqual(third.base.port.stops, 1)
+        XCTAssertEqual(third.base.port.starts, 1)
+        third.product.turn(.off); try await third.until { third.product.power.state == .off }
+        // Both fixtures share preferences, but each has a separate fake system proxy.
+        again.base.port.owner = nil
+        product.turn(.off); try await again.until { product.power.state == .off }
+    }
+
+    func testClosingDuringCrashRecoveryCancelsTheRestart() async throws {
+        let house = try House(); defer { house.cleanup() }
+        try await house.saved()
+        try house.product.editor.add([ApplicationFixture.app]); try await house.saved()
+        house.product.turn(.except)
+        try await house.until { house.product.power.state == .on }
+        let next = try House(after: house)
+        try await next.saved()
+        next.base.port.owner = house.base.port.owner
+        house.base.port.owner = nil
+        next.base.port.stuck = true
+        next.product.resume()
+        try await next.until { next.base.port.cleanupAttempts == 1 }
+        next.product.turn(.off)
+        next.base.port.stuck = false
+        try await next.until { next.product.power.state == .off }
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(next.base.port.starts, 0)
+        house.product.turn(.off); try await house.until { house.product.power.state == .off }
     }
 
     func testACleanupThatHangsDoesNotStopTheLogout() async throws {
@@ -139,9 +167,10 @@ final class LoginStartTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(50)); XCTAssertFalse(left)
         try await house.until { left }
         XCTAssertEqual(house.product.power.state, .closing)
-        // The next start says so, and the user decides.
+        // The next start retries once, but cannot ignore a refusal.
         let next = try House(after: house)
-        try await next.saved(); next.product.resume()
+        try await next.saved(); next.base.port.failCleanup = true; next.product.resume()
+        try await next.until { next.product.power.state == .recovery }
         XCTAssertEqual(next.product.power.state, .recovery); XCTAssertEqual(next.base.port.starts, 0)
         house.base.port.stuck = false
         try await house.until { house.product.power.state == .off }
@@ -180,10 +209,13 @@ final class LoginStartTests: XCTestCase {
         // Another VPN is chosen than the one that was on.
         house.base.defaults.set("wireGuard except " + UUID().uuidString, forKey: "splitWasOnAtLogout"); try await start()
 
-        // What the last run left has to be cleaned up first, which the user starts.
+        // A login request also waits for cleanup.
         house.base.defaults.set("app except ", forKey: "splitWasOnAtLogout")
         house.base.defaults.set(UUID().uuidString, forKey: "applicationSplitPendingV1")
-        try await start(.recovery)
+        let restored = try House(after: house)
+        restored.product.resume()
+        try await restored.until { restored.product.power.state == .on }
+        restored.product.turn(.off); try await restored.until { restored.product.power.state == .off }
     }
 
     func testAConnectionGoesOnWhenThereIsANetwork() async throws {

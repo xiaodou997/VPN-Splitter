@@ -153,6 +153,25 @@ final class SplitSwitchTests: XCTestCase {
         XCTAssertEqual(desk.base.port.checks.count - checks, 2)
     }
 
+    @MainActor func testOneCleanupRetryPerPress() async throws {
+        let desk = Desk(); defer { desk.base.cleanup() }
+        try await desk.on()
+        let port = desk.base.port
+        port.failNextCleanup = true
+        desk.power.sleeps(true)
+        try await desk.wait(.paused(.sleep))
+        XCTAssertEqual(port.cleanupAttempts, 2)
+        XCTAssertNil(port.owner)
+        desk.power.sleeps(false)
+        try await desk.wait(.on)
+        XCTAssertEqual(port.starts, 2)
+        port.failNextCleanup = true
+        desk.power.sleeps(true)
+        try await desk.wait(.recovery)
+        XCTAssertEqual(port.cleanupAttempts, 3)
+        desk.power.recover(); try await desk.wait(.off)
+    }
+
     @MainActor func testUnconfirmedCleanupIsNeverStartedOver() async throws {
         let desk = Desk([ApplicationFixture.rule]); defer { desk.base.cleanup() }
         try await desk.on()

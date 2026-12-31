@@ -46,8 +46,13 @@ struct SplitParts {
         if sites.canStop { sites.stop() }
     }
     func recover() {
-        if sites.phase == .recovery { sites.recover() }
-        if apps.phase == .recovery || !sites.locked { apps.recover() }
+        if sites.phase == .recovery {
+            sites.recover {
+                if apps.phase == .recovery { apps.recover(audit: false) }
+            }
+        } else if !sites.locked {
+            apps.recover()
+        }
     }
 }
 
@@ -84,7 +89,10 @@ final class SplitSwitch: ObservableObject {
 
     @Published private var stage = State.off
     @Published private(set) var problem: Problem?
-    var state: State { parts.recovery ? .recovery : stage == .off && parts.stopping ? .closing : stage }
+    var state: State {
+        if stage == .off && parts.stopping { return .closing }
+        return parts.recovery && job == nil ? .recovery : stage
+    }
     var isOn: Bool { wanted }
     var parts: SplitParts { .init(apps: split, sites: sites) }
 
@@ -107,6 +115,7 @@ final class SplitSwitch: ObservableObject {
     private var allowedApps = false, allowedService = false
     private var job: Task<Void, Never>?
     private var whenOff: (() -> Void)?
+    var clearResume: (() -> Void)?
     /// It works, or works again after a pause.
     var onRun: (() -> Void)?
     /// Something that worked ended without a press, and does not come back by itself.
@@ -163,7 +172,8 @@ final class SplitSwitch: ObservableObject {
             split.routes.ipv6.clear()
             if wanted, !ran.isEmpty { onStop?(.recovery) } // Nobody turned it off, but it could not go on.
             watch(nil)
-            wanted = false; stage = .off; job = nil
+            clearResume?()
+            wanted = false; job = nil; stage = .off
             let next = whenOff
             whenOff = nil
             next?()
@@ -172,6 +182,7 @@ final class SplitSwitch: ObservableObject {
 
     func turnOff() {
         guard wanted else { return }
+        clearResume?()
         wanted = false
         stage = .closing
         if split.phase == .authorizing { split.stop() }
@@ -228,9 +239,17 @@ final class SplitSwitch: ObservableObject {
     private enum Outcome { case again, retry(any Error), ended(Problem) }
 
     private func run() async {
-        var failures = 0
+        var failures = 0, retriedCleanup = false
         while wanted {
-            guard await quiet() else { return } // Needs the recovery check first.
+            let stopped = await quiet()
+            if !stopped || !split.routes.isClean {
+                guard wanted, !retriedCleanup else { return }
+                retriedCleanup = true
+                stage = .opening
+                clearResume?()
+                parts.recover()
+                guard await quiet(), split.routes.isClean else { return }
+            }
             guard wanted else { return }
             guard !asleep else {
                 stage = .paused(.sleep)
@@ -270,6 +289,7 @@ final class SplitSwitch: ObservableObject {
             case .again: failures = 0
             case .ended(let problem): return end(problem)
             case .retry(let reason):
+                if parts.recovery { continue }
                 if ContinuousClock.now - began >= pace.proven { failures = 0 }
                 guard failures < pace.retries.count, ranBefore || failures < 1 else { return end(Self.explain(reason)) }
                 guard wanted else { return }
@@ -290,7 +310,8 @@ final class SplitSwitch: ObservableObject {
 
     /// Both parts have ended and cleaned up. False when one of them could not.
     private func quiet() async -> Bool {
-        while parts.locked && !parts.recovery {
+        // A failed half must not leave the other one running during the audit.
+        while parts.canStop || parts.stopping {
             if parts.canStop { parts.stop() }
             await signal.wait()
         }

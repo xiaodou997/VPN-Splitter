@@ -13,6 +13,8 @@ final class FakeApplicationPort: ApplicationProxyPort {
     /// The configuration that stays between sessions.
     private(set) var configured = false
     var failCleanup = false
+    var failNextCleanup = false
+    var cleanupAttempts = 0
     /// The system does not answer when the session ends.
     var stuck = false
     var wrongReply = false
@@ -101,6 +103,8 @@ final class FakeApplicationPort: ApplicationProxyPort {
                      webCounts: webCounts)
     }
     func end(_ id: UUID) async throws {
+        cleanupAttempts += 1
+        if failNextCleanup { failNextCleanup = false; throw ApplicationSplitFailure.ownership }
         while stuck { try await Task.sleep(for: .milliseconds(5)) }
         guard !failCleanup else { throw ApplicationSplitFailure.ownership }
         guard let owner else { return }

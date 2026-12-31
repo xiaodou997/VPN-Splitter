@@ -275,6 +275,7 @@ import PolicyCore
             // The service has just tried. Another press would end the same way.
             do { try await self.environment.audit() }
             catch RouteServiceError.cleanup { throw ApplicationSplitFailure.leftover }
+            guard self.environment.markerAbsent() else { throw ApplicationSplitFailure.scopeRecovery }
         }
     }
 

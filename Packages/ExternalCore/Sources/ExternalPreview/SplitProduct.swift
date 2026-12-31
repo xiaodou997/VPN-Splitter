@@ -264,7 +264,14 @@ final class SplitProduct: ObservableObject {
     // MARK: When it ends by itself (ADR-EX-UI-06)
 
     private func followStops() {
-        power.onRun = { [alerts] in alerts.prepare() }
+        power.clearResume = { [applicationDefaults] in applicationDefaults.removeObject(forKey: Self.interrupted) }
+        power.onRun = { [weak self] in
+            guard let self else { return }
+            if !tryIPv6, let boot = Self.boot {
+                applicationDefaults.set(boot, forKey: Self.interrupted)
+            }
+            alerts.prepare()
+        }
         tunnel.onRun = { [alerts] in alerts.prepare() }
         power.onStop = { [weak self] stop in
             switch stop {
@@ -291,6 +298,14 @@ final class SplitProduct: ObservableObject {
 
     // MARK: After a login (ADR-EX-UI-04)
 
+    private static let interrupted = "splitRunningAtBootID"
+    private static let boot: String? = {
+        var bytes = [CChar](repeating: 0, count: 37)
+        var size = bytes.count
+        guard sysctlbyname("kern.bootsessionuuid", &bytes, &size, nil, 0) == 0, size == bytes.count else { return nil }
+        return UUID(uuidString: String(decoding: bytes.dropLast().map { UInt8(bitPattern: $0) }, as: UTF8.self))?.uuidString
+    }()
+
     private var name: String? {
         current.map { [$0.source.rawValue, $0.way.rawValue, $0.source.kind.flatMap(connections.current)?.id.uuidString ?? ""].joined(separator: " ") }
     }
@@ -298,8 +313,14 @@ final class SplitProduct: ObservableObject {
     /// does, with every check. Only the network may take its time: after a login, neither it
     /// nor the VPN of another application has to be there yet.
     func resume() {
-        guard job == nil, let parts = login.take()?.components(separatedBy: " "), parts.count == 3,
-              let source = SplitSource(rawValue: parts[0]), let way = SplitWay(rawValue: parts[1]), sources.contains(source), works else { return }
+        guard job == nil, works, !tunnel.locked, power.state == .off || power.state == .recovery,
+              !ApplicationSplit.available || ApplicationSplit.isOnlyInstance else { return }
+        let interrupted = Self.boot.map { applicationDefaults.string(forKey: Self.interrupted) == $0 } ?? false
+        power.clearResume?()
+        let restore = login.take() ?? (interrupted ? "app except " : nil)
+        if power.state == .recovery || !split.routes.isClean { power.audit() }
+        guard let parts = restore?.components(separatedBy: " "), parts.count == 3,
+              let source = SplitSource(rawValue: parts[0]), let way = SplitWay(rawValue: parts[1]), sources.contains(source) else { return }
         let use = Use(source: source, way: way)
         look(at: source)
         resuming = true; wish = use

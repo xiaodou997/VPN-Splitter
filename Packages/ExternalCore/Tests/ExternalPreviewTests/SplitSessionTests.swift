@@ -220,6 +220,20 @@ final class RouteSessionTests: XCTestCase {
         }
     }
 
+    @MainActor func testLaunchAuditsOrphanRoutesWithoutInventingAnOnRequest() async throws {
+        let house = try House(); defer { house.cleanup() }
+        try await house.saved()
+        let network = house.base.network
+        try network.open()
+        _ = try network.update([1], [], nil)
+        network.keepsRowsAtTheEnd = true
+        network.closed()
+        house.product.resume()
+        try await house.until { house.product.power.state == .off && !network.marker }
+        XCTAssertEqual(network.messages.filter { $0 == "audit" }.count, 1)
+        XCTAssertNil(house.product.current)
+    }
+
     @MainActor func testRowsLeftBehindAreReportedAndAudited() async throws {
         let network = FakeNetwork(), routes = RouteSession(network.environment)
         try await routes.join(.sites)
