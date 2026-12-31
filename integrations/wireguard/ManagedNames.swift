@@ -28,9 +28,13 @@ final class ManagedNameTap: @unchecked Sendable {
     func takes(_ packet: Data) -> Bool {
         guard !wildcards.isEmpty, packet.count >= 20 else { return false }
         let (servers, mtu, here) = lock.withLock { (self.servers, self.mtu, self.here) }
-        guard let question = TunnelNameQuery(packet, servers: servers) else {
-            return here && packet.dropFirst(16).prefix(4).elementsEqual(withUnsafeBytes(of: TunnelNameServer.address.rawValue.bigEndian, Array.init))
+        if here {
+            // Only the local resolver's address is ours. Check the IPv4
+            // destination before attempting DNS parsing, even for non-UDP.
+            let destination = packet.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: 16, as: UInt32.self) }
+            guard destination == TunnelNameServer.address.rawValue.bigEndian else { return false }
         }
+        guard let question = TunnelNameQuery(packet, servers: servers) else { return here }
         if !here {
             // Mail servers and the like go to the VPN's resolver as usual, and so does what this program asks it.
             guard question.query.kind != .other, Wildcard.base(of: question.query.name, in: wildcards) != nil, !own.contains(question.query) else { return false }

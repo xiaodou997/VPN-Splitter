@@ -258,6 +258,14 @@ private func applied6() -> String { String(Trace.shared.read().last { $0.hasPref
             ManagedSiteLookup.become(vpn: ["www.e.invalid": ["198.51.100.66"]], system: ["www.e.invalid": ["198.51.100.20"], "fake.e.invalid": ["198.18.0.9"]])
             run = try Run(rules: "*.e.invalid", scope: scope, dns: "192.168.1.1"); await run.connected()
             precondition(applied() == first, applied())
+            // Non-DNS packets addressed to our fake server must never escape.
+            // Use a slice whose address and start index are not aligned.
+            var other = Data([0, 0x45] + [UInt8](repeating: 0, count: 15) + [192, 0, 2, 53])
+            other[10] = 6
+            precondition(SplitterPacketFlowBackend.refuses!(other.dropFirst()))
+            other[20] = 54
+            precondition(!SplitterPacketFlowBackend.refuses!(other.dropFirst()))
+            precondition(!ask("www.e.invalid", to: "192.0.2.54"))
             precondition(ask("fake.e.invalid", to: "192.0.2.53", id: 80)); await wait { sites(run) == [.unusable] }
             await wait { Asking.replies(run.provider, "fake.e.invalid", id: 80) == ["198.18.0.9"] }
             precondition(ask("www.e.invalid", to: "192.0.2.53")); await wait { run.provider.packetFlow.received.count == 2 }
