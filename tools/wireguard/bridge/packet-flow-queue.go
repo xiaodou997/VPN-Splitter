@@ -31,14 +31,15 @@ func validPacketFlowIP(packet []byte, mtu int) bool {
 }
 
 type packetFlowQueue struct {
-	mu      sync.Mutex
-	changed *sync.Cond
-	packets [packetFlowQueueCapacity][]byte
-	head    int
-	count   int
-	spares  int // cleared slots immediately following the count live packets
-	mtu     int
-	closed  bool
+	mu       sync.Mutex
+	changed  *sync.Cond
+	packets  [packetFlowQueueCapacity][]byte
+	head     int
+	count    int
+	spares   int // cleared slots immediately following the count live packets
+	mtu      int
+	closed   bool
+	reserved bool // head belongs to an in-progress readTUN, never to the spare list
 }
 
 func newPacketFlowQueue(mtu int) (*packetFlowQueue, error) {
@@ -71,7 +72,17 @@ func (q *packetFlowQueue) put(packet []byte) error {
 // Only accept the group if it fits in full. On backpressure the caller can
 // retry on its worker without repeating any successful writes.
 func (q *packetFlowQueue) tryPutBatch(packets [][]byte) (int, error) {
-	if !q.mu.TryLock() {
+	if len(packets) > packetFlowBatchLimit {
+		return 0, io.ErrShortWrite
+	}
+	// A reader can finish removing the previous group while we validate this
+	// one. The MTU is immutable. Never spin or wait on the system callback.
+	locked := q.mu.TryLock()
+	var valid [packetFlowBatchLimit]bool
+	for i, packet := range packets {
+		valid[i] = validPacketFlowIP(packet, q.mtu)
+	}
+	if !locked && !q.mu.TryLock() {
 		return 0, io.ErrShortWrite
 	}
 	defer q.mu.Unlock()
@@ -82,8 +93,8 @@ func (q *packetFlowQueue) tryPutBatch(packets [][]byte) (int, error) {
 		return 0, io.ErrShortWrite
 	}
 	sent := 0
-	for _, p := range packets {
-		if validPacketFlowIP(p, q.mtu) {
+	for i, p := range packets {
+		if valid[i] {
 			q.appendLocked(p)
 			sent += len(p)
 		}
@@ -117,6 +128,40 @@ func (q *packetFlowQueue) read(destination []byte) (int, error) {
 	return int(size[0]), err
 }
 
+// Only the Go TUN reader may lend its destination. On an empty queue there
+// are no spares. The next append fits in this slot without allocating, and
+// counts toward capacity until this reader removes it. No native pointer
+// is stored here, and the slot is never available to another reader.
+func (q *packetFlowQueue) readTUN(destination []byte) (int, error) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.count != 0 || q.reserved || len(destination) < q.mtu {
+		var size [1]uint16
+		_, err := q.readLocked(destination, size[:])
+		return int(size[0]), err
+	}
+	if q.closed {
+		return 0, io.EOF
+	}
+	q.reserved = true
+	q.packets[q.head] = destination[:0:q.mtu]
+	for !q.closed && q.count == 0 {
+		q.changed.Wait()
+	}
+	q.reserved = false
+	if q.closed {
+		return 0, io.EOF // close already removed the slot
+	}
+	n := len(q.packets[q.head])
+	q.packets[q.head] = nil
+	q.head = (q.head + 1) % len(q.packets)
+	q.count--
+	if q.count != 0 {
+		q.changed.Broadcast() // other readers, or writers if the ring was full
+	}
+	return n, nil
+}
+
 // Wait only for the first packet. Copy whole packets in FIFO order and leave
 // the next one pending if either the byte buffer or the size table is full.
 func (q *packetFlowQueue) readBatch(destination []byte, sizes []uint16) (int, error) {
@@ -125,7 +170,11 @@ func (q *packetFlowQueue) readBatch(destination []byte, sizes []uint16) (int, er
 	}
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	for !q.closed && q.count == 0 {
+	return q.readLocked(destination, sizes)
+}
+
+func (q *packetFlowQueue) readLocked(destination []byte, sizes []uint16) (int, error) {
+	for !q.closed && (q.count == 0 || q.reserved) {
 		q.changed.Wait()
 	}
 	if q.closed {
@@ -174,6 +223,7 @@ func (q *packetFlowQueue) close() {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	q.closed = true
+	q.reserved = false
 	q.spares = 0
 	for index := range q.packets {
 		q.packets[index] = nil

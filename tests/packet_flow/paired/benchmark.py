@@ -19,14 +19,17 @@ import packet_flow_assets as assets  # noqa: E402
 
 BASE = "197b4859618dd16b6070d024588a7f020be86ad7"
 PRE_UDP = "8f24b8fd3e667b495c90e8c24d61a5419fee86b5"
+PRE_QUEUE = "56b338e5110d4045908c6a10aa06d98ad40afd59"
+BASELINES = {"pre-input": BASE, "pre-udp": PRE_UDP, "pre-queue": PRE_QUEUE}
 CACHE = ROOT / ".local/wireguard-engine"
 
 
 def previous(folder, revision):
-    # Both historical locks predate the two scheduler files. Only read known
-    # source paths from these revisions. Never execute a historical installer.
-    names = [s for s in assets.SOURCES if not Path(s).name.startswith('packet-flow-scheduler')]
-    for name in [*names, assets.LOCK]:
+    # Only read known source paths. Never execute a historical installer.
+    names = [s for s in assets.SOURCES if revision == PRE_QUEUE or
+             not Path(s).name.startswith("packet-flow-scheduler")]
+    patches = [assets.UDP_PATCH] if revision == PRE_QUEUE else []
+    for name in [*names, *patches, assets.LOCK]:
         dest = folder / name
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_bytes(subprocess.check_output(["git", "show", f"{revision}:{name}"], cwd=ROOT))
@@ -37,19 +40,19 @@ def previous(folder, revision):
 
 
 def compile_pair(source, work, env, lock, upstream, go):
-    if source == ROOT:
+    pinned = json.loads((source / assets.LOCK).read_text())
+    if source == ROOT or "darwin_udp" in pinned:
         assets.checked_packet_flow(source, lock)
     work.mkdir()
     core = work / "core"
     shutil.copytree(upstream, core)
-    if source == ROOT:
+    if "darwin_udp" in pinned:
         assets.prepare_darwin_udp(source, core)
     shutil.copyfile(HERE / "conn/loopback.go", core / "conn/test_loopback.go")
     bridge = core / "splitterbridge"
     bridge.mkdir()
     for name, content in build.checked_bridge(ROOT, lock).items():
         (bridge / name).write_bytes(content)
-    pinned = json.loads((source / assets.LOCK).read_text())
     if pinned["engine_revision"] != lock["engine"]["revision"]:
         raise ValueError("cannot compare different upstream revisions")
     for name in assets.GO_FILES:
@@ -114,13 +117,17 @@ def measure(work, env):
         raise ValueError("unexpected packet totals")
     rows["resource"] = [line.strip() for line in proc.stderr.splitlines() if any(item in line for item in
                         [" real ", "peak memory", "maximum resident", "instructions retired", "context switches"])]
+    stats = [line for line in proc.stderr.splitlines() if line.startswith("go_heap ")]
+    if len(stats) != 1:
+        raise ValueError("missing Go allocation counts")
+    rows["resource"].extend(stats)
     return rows
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--compare", action="store_true", help="three interleaved old/new/new/old rounds")
-    parser.add_argument("--baseline", choices=["pre-input", "pre-udp"], default="pre-input")
+    parser.add_argument("--baseline", choices=BASELINES, default="pre-input")
     parser.add_argument("--transport", choices=["memory", "udp4", "udp6"], default="memory",
                         help="use only memory (default), 127.0.0.1 or ::1")
     parser.add_argument("--gomaxprocs", type=int, help="set the same explicit Go limit for both peers during measurement")
@@ -140,7 +147,7 @@ def main():
         build.export_source(commands, repo, lock["engine"], upstream)
         sources = {"current": ROOT}
         if args.compare:
-            sources["base"] = previous(work / "base-src", PRE_UDP if args.baseline == "pre-udp" else BASE)
+            sources["base"] = previous(work / "base-src", BASELINES[args.baseline])
         for name, source in sources.items():
             print(f"Building {name} ({args.transport})", flush=True)
             compile_pair(source, work / name, env, lock, upstream, go)
@@ -152,6 +159,10 @@ def main():
         with args.raw.open("x") as output:
             json.dump(samples, output)
     print(f"two peers, {args.transport}, 94,358,656 bytes each direction per process")
+    print("source Go_total_alloc_bytes Go_mallocs Go_gc_cycles")
+    for source in sorted(sources):
+        counts = [map(int, row["resource"][-1].split()[1:]) for name, row in samples if name == source]
+        print(source, *(median(column) for column in zip(*counts)))
     print("source size/width  read_us  read_p95  echo_us  echo_p95  stream_us_per_packet")
     for key in samples[0][1]:
         if key == "resource":

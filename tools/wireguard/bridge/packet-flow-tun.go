@@ -48,7 +48,7 @@ func (t *packetFlowTUN) Read(bufs [][]byte, sizes []int, offset int) (int, error
 		return 0, errPacketFlowInput
 	}
 	sizes[0] = 0
-	n, err := t.input.read(bufs[0][offset:])
+	n, err := t.input.readTUN(bufs[0][offset:])
 	if err != nil {
 		return 0, err
 	}

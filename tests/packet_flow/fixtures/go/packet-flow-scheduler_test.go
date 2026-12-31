@@ -47,7 +47,11 @@ func TestSchedulerRestoresDefaultOnlyWhileOwned(t *testing.T) {
 			t.Fatal(err)
 		}
 		flow.restoreScheduler = configurePacketFlowScheduler("public_key=one\n")
-		if runtime.GOMAXPROCS(0) != min(initial, singlePeerParallelism) {
+		live := initial
+		if initial > unmodifiedParallelismLimit && initial == runtime.NumCPU() {
+			live = singlePeerParallelism
+		}
+		if runtime.GOMAXPROCS(0) != live {
 			t.Fatal("unexpected live limit")
 		}
 		want := initial

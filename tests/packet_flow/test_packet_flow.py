@@ -61,7 +61,7 @@ class PacketFlowTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix='vpn-flow-go-') as directory:
             root = self.fixture_engine(directory)
             output = self.run_checked(['go', 'test', '-race', '-count=1', '-timeout=30s', '-v', './splitterbridge'], cwd=root, env=self.go_environment())
-            self.assertEqual(output.count('--- PASS: TestFlow'), 25)
+            self.assertEqual(output.count('--- PASS: TestFlow'), 29)
             print(output.strip())
 
     def test_swift_c_go_packet_pump_and_conversion(self):

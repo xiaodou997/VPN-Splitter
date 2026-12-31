@@ -92,4 +92,8 @@ func benchStop(handle int32) {
 	if runtime.GOMAXPROCS(0) != originalLimit {
 		panic("scheduler not restored")
 	}
+	// One process per run. Collect Go totals only after both peers stop.
+	var stats runtime.MemStats
+	runtime.ReadMemStats(&stats)
+	fmt.Fprintf(os.Stderr, "go_heap %d %d %d\n", stats.TotalAlloc, stats.Mallocs, stats.NumGC)
 }

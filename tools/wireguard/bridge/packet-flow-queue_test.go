@@ -415,3 +415,105 @@ func TestFlowTryBatchRefusesWithoutPartialWrites(t *testing.T) {
 		t.Fatal("closed queue accepted a batch")
 	}
 }
+
+// Wait for the reader to release the mutex, without guessing at scheduling.
+func waitForTUNSlot(t *testing.T, q *packetFlowQueue, destination []byte) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		q.mu.Lock()
+		p, reserved := q.packets[q.head], q.reserved
+		q.mu.Unlock()
+		if reserved {
+			if len(p) != 0 || cap(p) != q.mtu || &p[:1][0] != &destination[0] {
+				t.Fatal("head is not the reader's bounded slot")
+			}
+			return
+		}
+		time.Sleep(time.Millisecond)
+	}
+	t.Fatal("reader never reserved the head")
+}
+
+func TestFlowReservedFirstValidPacket(t *testing.T) {
+	q := flowQueue(t)
+	dst := bytes.Repeat([]byte{99}, q.mtu+17)
+	done := make(chan error, 1)
+	go func() {
+		n, err := q.readTUN(dst[16:])
+		if err == nil && n != q.mtu {
+			err = io.ErrUnexpectedEOF
+		}
+		done <- err
+	}()
+	waitForTUNSlot(t, q, dst[16:])
+	bad := flowPacket(64, 1)
+	bad[3]++
+	if n, err := q.tryPutBatch([][]byte{bad}); err != nil || n != 0 {
+		t.Fatal("bad packet accepted")
+	}
+	waitForTUNSlot(t, q, dst[16:])
+	p, next := flowPacket(q.mtu, 2), flowPacket(64, 3)
+	if n, err := q.tryPutBatch([][]byte{bad, p, next}); err != nil || n != len(p)+len(next) {
+		t.Fatal("wrong batch result")
+	}
+	clear(p)
+	if err := waitFlow(t, done); err != nil || !bytes.Equal(dst[16:16+q.mtu], flowPacket(q.mtu, 2)) ||
+		dst[15] != 99 || dst[16+q.mtu] != 99 || q.reserved || q.spares != 0 || q.count != 1 || q.packets[0] != nil {
+		t.Fatal("first packet changed, crossed a boundary, or was retained")
+	}
+	clear(dst)
+	if n, err := q.readTUN(dst[:63]); err != io.ErrShortBuffer || n != 0 || q.count != 1 {
+		t.Fatal("short TUN buffer consumed the next packet")
+	}
+	if n, err := q.readTUN(dst); err != nil || n != len(next) || !bytes.Equal(dst[:n], next) {
+		t.Fatal("next packet lost")
+	}
+}
+
+func TestFlowReservedHeadCannotBeStolen(t *testing.T) {
+	q := flowQueue(t)
+	first, second := make([]byte, q.mtu), make([]byte, q.mtu)
+	a, b := make(chan error, 1), make(chan error, 1)
+	go func() { _, err := q.readTUN(first); a <- err }()
+	waitForTUNSlot(t, q, first)
+	go func() { _, err := q.read(second); b <- err }()
+	// The entire ring can fill before the original reader runs again.
+	q.mu.Lock()
+	for i := 0; i < len(q.packets); i++ {
+		q.appendLocked(flowPacket(64, byte(i+1)))
+	}
+	ok := q.count == len(q.packets) && &q.packets[q.head][0] == &first[0]
+	q.mu.Unlock()
+	if !ok || waitFlow(t, a) != nil || waitFlow(t, b) != nil || first[20] != 1 || second[20] != 2 {
+		t.Fatal("reservation lost, overwritten, or did not count toward capacity")
+	}
+	for i := 3; i <= len(q.packets); i++ {
+		if _, err := q.readTUN(second); err != nil || second[20] != byte(i) {
+			t.Fatal("order changed at full capacity")
+		}
+	}
+	for i := 0; i < len(q.packets)+1; i++ {
+		if q.put(flowPacket(64, 88)) != nil {
+			t.Fatal("write after wrap")
+		}
+		if _, err := q.readTUN(second); err != nil || first[20] != 1 {
+			t.Fatal("returned storage was reused")
+		}
+	}
+}
+
+func TestFlowCloseRemovesTUNSlot(t *testing.T) {
+	q := flowQueue(t)
+	dst := make([]byte, q.mtu)
+	done := make(chan error, 1)
+	go func() { _, err := q.readTUN(dst); done <- err }()
+	waitForTUNSlot(t, q, dst)
+	q.close()
+	if waitFlow(t, done) != io.EOF || q.reserved || q.count != 0 || q.packets[q.head] != nil {
+		t.Fatal("closed queue retained a TUN slot")
+	}
+	if _, err := q.readTUN(dst); err != io.EOF || q.packets[q.head] != nil {
+		t.Fatal("closed queue accepted a new reservation")
+	}
+}

@@ -3,9 +3,11 @@ package main
 
 import (
 	"bytes"
-	"golang.zx2c4.com/wireguard/tun"
+	"encoding/binary"
 	"io"
 	"testing"
+
+	"golang.zx2c4.com/wireguard/tun"
 )
 
 func TestFlowTUNUsesNoDescriptor(t *testing.T) {
@@ -138,5 +140,55 @@ func TestAnyPeerHandshake(t *testing.T) {
 		if !anyPeerHandshake(input) {
 			t.Fatal("missing observed handshake")
 		}
+	}
+}
+
+// Reuse both ends immediately. A slot retained after Read or a partial
+// commit before falling back to individual writes would corrupt the sequence.
+func TestFlowTUNSequenceUnderContention(t *testing.T) {
+	f, err := newPacketFlowTUN(1420)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	const batches = 8192
+	lengths := [...]int{64, 1420, 512, 1420, 64, 40, 1420, 128}
+	var packets [len(lengths)][]byte
+	for i := range packets {
+		packets[i] = flowPacket(lengths[i], byte(i))
+	}
+	done := make(chan error, 1)
+	go func() {
+		for j := 0; j < batches; j++ {
+			for i, p := range packets {
+				binary.BigEndian.PutUint32(p[20:24], uint32(len(packets)*j+i))
+			}
+			_, e := f.input.tryPutBatch(packets[:])
+			if e == io.ErrShortWrite {
+				for _, p := range packets {
+					if e = f.input.put(p); e != nil {
+						break
+					}
+				}
+			}
+			if e != nil {
+				done <- e
+				return
+			}
+		}
+		done <- nil
+	}()
+	dst := bytes.Repeat([]byte{255}, 1436)
+	sizes := make([]int, 1)
+	for i := 0; i < batches*len(packets); i++ {
+		n, err := f.Read([][]byte{dst}, sizes, 16)
+		if n != 1 || err != nil || sizes[0] != lengths[i%len(lengths)] || dst[15] != 255 ||
+			binary.BigEndian.Uint32(dst[36:40]) != uint32(i) || dst[40] != byte(i%len(lengths)) {
+			t.Fatalf("invalid sequence at %d", i)
+		}
+		clear(dst[16:])
+	}
+	if e := <-done; e != nil {
+		t.Fatal(e)
 	}
 }
