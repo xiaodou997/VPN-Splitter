@@ -581,6 +581,7 @@ final class ApplicationSplit: ObservableObject {
                 try await start(id, with: port, dual: selection.dual, ordered: checked.order != nil)
                 var sequence: UInt64 = 0
                 var batch: [UInt32] = [], refused: [UInt32] = []
+                var rearmAfterReceipt = false
                 var reviews = ExternalReviewSchedule(interval: .seconds(1))
                 while true {
                     try Task.checkCancellation()
@@ -607,9 +608,14 @@ final class ApplicationSplit: ObservableObject {
                     guard generation == routes.ipv6.generation else { throw ApplicationSplitFailure.changed }
                     if sequence > 0 { try await web?.tick(routes) }
                     let snapshot = selection.dual ? routes.ipv6.snapshot : nil
+                    // Don't keep a DNS answer waiting for an unrelated route request.
+                    // Always rearm the normal hold before another immediate receipt.
+                    let canHold = plan.scoped && sequence > 0
+                    let immediate = canHold && !rearmAfterReceipt && web?.needsReceipt == true
+                    let hold: UInt32 = web != nil ? 250 : watchesWildcards ? 400 : Self.hold
                     let request = ApplicationFlowRequest(session: id, sequence: sequence, plan: sequence == 0 ? plan : nil,
                                                          granted: batch, refused: refused,
-                                                         hold: plan.scoped && sequence > 0 ? (web != nil ? 250 : watchesWildcards ? 400 : Self.hold) : nil,
+                                                         hold: canHold && !immediate ? hold : nil,
                                                          ipv6: snapshot, web: web?.snapshot)
                     let asked = ContinuousClock.now
                     let response: ApplicationFlowReply
@@ -634,7 +640,8 @@ final class ApplicationSplit: ObservableObject {
                     if response.stoppedForFailures { throw ApplicationSplitFailure.repeatedFailures }
                     batch = response.requested
                     refused = []
-                    if plan.scoped {
+                    let empty = batch.isEmpty && response.released.isEmpty
+                    if plan.scoped && !(immediate && empty) {
                         guard batch.allSatisfy({ ExternalPlanner.publicApplicationHost(IPv4Address(rawValue: $0)) }),
                               routes.hosts.isSuperset(of: response.released) else { throw RouteServiceError.rejected }
                         // Also with nothing to change: every round keeps the session alive.
@@ -645,7 +652,10 @@ final class ApplicationSplit: ObservableObject {
                     try Task.checkCancellation()
                     if phase != .running && (web?.ready ?? true) { phase = .running }
                     sequence += 1
-                    if response.requested.isEmpty && response.released.isEmpty {
+                    // The extra empty receipt has no route work. The web listener
+                    // renewed the service if due in tick(), and the next hold starts now.
+                    rearmAfterReceipt = immediate
+                    if empty && !immediate {
                         // Only an answer that came back early leaves anything to wait for.
                         let pause = (web != nil || plan.scoped ? .milliseconds(180) : watchesWildcards ? .milliseconds(400) : .seconds(2)) - (ContinuousClock.now - asked)
                         if pause > .zero { try await Task.sleep(for: pause) }

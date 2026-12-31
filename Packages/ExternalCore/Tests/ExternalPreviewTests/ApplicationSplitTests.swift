@@ -36,6 +36,7 @@ final class FakeApplicationPort: ApplicationProxyPort {
     var starts = 0
     var stops = 0
     var calls = 0
+    var afterAccept: ((ApplicationFlowRequest) async throws -> Void)?
     var beforeStartReturns: (() -> Void)?
     /// The system asks the user while this runs.
     var question: (() async throws -> Void)?
@@ -72,6 +73,7 @@ final class FakeApplicationPort: ApplicationProxyPort {
     func exchange(_ request: ApplicationFlowRequest) async throws -> ApplicationFlowReply {
         calls += 1
         try lease?.accept(request, now: .now)
+        try await afterAccept?(request)
         if !request.granted.isEmpty { granted.append(request.granted) }
         if !request.refused.isEmpty { refused.append(request.refused) }
         var report = ExternalFlowProbeReport()

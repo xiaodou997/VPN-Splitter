@@ -36,6 +36,69 @@ private final class WebSocketFixture: NameListening, @unchecked Sendable {
         return row
     }
 
+    func testWaitingDNSGetsOneImmediateReceiptThenRearmsTheAddressQueue() async throws {
+        let f = ApplicationFixture(); defer { f.cleanup() }
+        f.network.tunnelIndex = 42
+        f.network.needsService = true
+        let split = f.make(), socket = WebSocketFixture()
+        split.webServices = socket.services
+        try await f.authorize(split)
+        var holds = [UInt32?](), revisions = [UInt64?]()
+        f.port.afterAccept = { request in
+            holds.append(request.hold)
+            revisions.append(request.web?.revision)
+            if let hold = request.hold { try await Task.sleep(for: .milliseconds(hold)) }
+        }
+        let list = ApplicationFixture.saved([site, vpn])
+        split.start(list) { try ApplicationSelection(list) }
+        try await f.wait(split, .running)
+        for _ in 0..<200 where holds.count < 2 { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertEqual(holds, [nil, 250])
+        let q = try XCTUnwrap(NameQuery(ManagedDNSMessage.question("a.example.org", .ipv4, id: 1)))
+        let answer = await socket.ask(q)
+        XCTAssertEqual(answer, q.answer(.init(ipv4: [.init(rawValue: 0x02030405)])))
+        for _ in 0..<200 where holds.count < 4 { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertEqual(Array(holds.prefix(4)), [nil, 250, nil, 250])
+        XCTAssertEqual(Array(revisions.prefix(4)), [0, 0, 1, 1])
+        XCTAssertTrue(f.network.sites.isEmpty)
+        split.stop()
+        try await f.wait(split, .idle)
+        XCTAssertTrue(f.routes.isClean)
+    }
+
+    func testOnlyTheRightWebRevisionWakesEachAnswerAndStopReleasesTheRest() async throws {
+        let f = ApplicationFixture(); defer { f.cleanup() }
+        let socket = WebSocketFixture()
+        let selection = try ApplicationSelection(ApplicationFixture.saved([site, vpn]))
+        let web = try XCTUnwrap(OrderedWebSession(selection, tunnel: 42, services: socket.services))
+        web.acknowledge(web.snapshot)
+        try await web.start(f.routes, baseline: ApplicationFixture.path())
+        func ask(_ label: String) async throws -> Task<Data?, Never> {
+            let query = try XCTUnwrap(NameQuery(ManagedDNSMessage.question("\(label).example.org", .ipv4, id: 3)))
+            let before = web.snapshot.revision
+            let task = Task { await socket.ask(query) }
+            for _ in 0..<100 where web.snapshot.revision == before { try await Task.sleep(for: .milliseconds(2)) }
+            XCTAssertTrue(web.needsReceipt)
+            return task
+        }
+        let first = try await ask("first"), old = web.snapshot
+        let second = try await ask("second")
+        web.acknowledge(old)
+        let reply = await first.value
+        XCTAssertNotNil(reply)
+        XCTAssertTrue(web.needsReceipt)
+        second.cancel()
+        _ = await second.value
+        XCTAssertFalse(web.needsReceipt)
+        let last = try await ask("last")
+        try await web.stop(f.routes)
+        _ = await last.value
+        web.acknowledge(old)
+        XCTAssertFalse(web.needsReceipt)
+        XCTAssertTrue(web.snapshot.entries.isEmpty)
+        XCTAssertFalse(socket.works)
+    }
+
     func testDNSAcknowledgementAndCleanupWithoutGlobalWebsiteRoutes() async throws {
         for scoped in [false, true] {
             let f = ApplicationFixture(); defer { f.cleanup() }

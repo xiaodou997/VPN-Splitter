@@ -22,7 +22,10 @@ import ProviderConfiguration
     private var nextLookup: UInt64 = 0
     private(set) var snapshot: WebCandidates
     private(set) var queries = 0
-    private var acknowledged: WebCandidates?
+    private var acknowledged: UInt64?
+    // One cancellable sleep per pending answer, bounded by NameListener's open questions.
+    private var waiting: [UUID: (revision: UInt64, timeout: Task<Void, Never>)] = [:]
+    var needsReceipt: Bool { waiting.values.contains { $0.revision > (acknowledged ?? 0) } }
     private var firstLookupDeadline: ContinuousClock.Instant?
     private var firstLookupRevision: UInt64?
 
@@ -31,7 +34,7 @@ import ProviderConfiguration
     var ready: Bool {
         guard let deadline = firstLookupDeadline, .now < deadline else { return true }
         guard let revision = firstLookupRevision, let acknowledged else { return false }
-        return acknowledged.revision >= revision
+        return acknowledged >= revision
     }
 
     init?(_ selection: ApplicationSelection, tunnel: UInt32?, services: NameServices = .system,
@@ -53,7 +56,7 @@ import ProviderConfiguration
 
     /// This runs only after an extension acknowledged the empty first snapshot.
     func start(_ routes: RouteSession, baseline: ApplicationPath) async throws {
-        guard !closed, acknowledged == snapshot else { throw ApplicationSplitFailure.web }
+        guard !closed, acknowledged == snapshot.revision else { throw ApplicationSplitFailure.web }
         if !domains.isEmpty { firstLookupDeadline = .now + .seconds(2) }
         refresh()
         guard !bases.isEmpty else { return }
@@ -84,17 +87,28 @@ import ProviderConfiguration
         queries = min(10_000_000, queries + 1)
         if family == .ipv4 { remember(query.name, Array(found.ipv4)) }
         else { rememberIPv6(query.name, Array(found.ipv6)) }
-        let revision = snapshot.revision
-        // One bounded wait for the existing lease exchange. If it stalls, the
-        // original DNS answer is still usable on the old path.
-        for _ in 0..<60 {
-            if closed || (acknowledged?.revision ?? 0) >= revision || Task.isCancelled { break }
-            try? await Task.sleep(for: .milliseconds(10))
-        }
+        await waitForReceipt(snapshot.revision)
         return reply
     }
 
-    func acknowledge(_ sent: WebCandidates) { if !closed { acknowledged = sent } }
+    private func waitForReceipt(_ revision: UInt64) async {
+        guard revision > (acknowledged ?? 0), !Task.isCancelled else { return }
+        let id = UUID(), deadline = ContinuousClock.now + .milliseconds(600)
+        let timeout = Task<Void, Never> { try? await Task.sleep(until: deadline, clock: .continuous) }
+        waiting[id] = (revision, timeout)
+        defer { waiting[id] = nil }
+        await withTaskCancellationHandler {
+            await timeout.value
+        } onCancel: { timeout.cancel() }
+    }
+
+    /// Only called after verification of the response to this exact request.
+    func acknowledge(_ sent: WebCandidates) {
+        guard !closed, sent.tunnel == snapshot.tunnel, sent.revision <= snapshot.revision,
+              sent.revision >= (acknowledged ?? 0) else { return }
+        acknowledged = sent.revision
+        for item in waiting.values where item.revision <= sent.revision { item.timeout.cancel() }
+    }
 
     func tick(_ routes: RouteSession) async throws {
         if joined {
@@ -163,6 +177,8 @@ import ProviderConfiguration
 
     func stop(_ routes: RouteSession) async throws {
         closed = true
+        for item in waiting.values { item.timeout.cancel() }
+        waiting = [:]
         lookup = nil
         lookup6 = nil
         acknowledged = nil
