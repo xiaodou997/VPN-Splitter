@@ -41,24 +41,54 @@ extension ExternalSavedRule {
     }
     public var condition: [String] { [sourceApp?.identifier ?? "", kind.rawValue, kind == .application ? "" : target] }
     public func covers(_ other: Self) -> Bool {
-        if let sourceApp, sourceApp.identifier != other.sourceApp?.identifier { return false }
-        switch kind {
-        case .application: return true
-        case .domainSuffix:
-            return (other.kind == .domain || other.kind == .domainSuffix) &&
-                (other.target == target || other.target.hasSuffix("." + target))
-        case .ipCIDR:
-            guard other.kind == kind, let a = try? IPv4CIDR(target), let b = try? IPv4CIDR(other.target) else { return false }
-            return a.prefixLength <= b.prefixLength && a.contains(b.networkAddress)
-        case .ipCIDR6:
-            guard other.kind == kind, let a = try? IPv6CIDR(target), let b = try? IPv6CIDR(other.target) else { return false }
-            return a.prefixLength <= b.prefixLength && a.contains(b.networkAddress)
-        default: return kind == other.kind && target == other.target
+        Coverage(self).covers(Coverage(other))
+    }
+}
+
+/// Static row hints only. An earlier rule for one app never covers a shared target.
+private struct Coverage {
+    private enum Target {
+        case app, v4(IPv4CIDR?), v6(IPv6CIDR?), suffix(String, String), exact(ExternalSavedRuleKind, String)
+    }
+    private let owner: String?
+    private let target: Target
+
+    init(_ rule: ExternalSavedRule) {
+        owner = rule.sourceApp?.identifier
+        switch rule.kind {
+        case .application: target = .app
+        case .ipCIDR: target = .v4(try? IPv4CIDR(rule.target))
+        case .ipCIDR6: target = .v6(try? IPv6CIDR(rule.target))
+        case .domainSuffix: target = .suffix(rule.target, "." + rule.target)
+        default: target = .exact(rule.kind, rule.target)
+        }
+    }
+
+    func covers(_ other: Self) -> Bool {
+        if let owner, owner != other.owner { return false }
+        switch (target, other.target) {
+        case (.app, _): return true
+        case let (.v4(a?), .v4(b?)): return a.prefixLength <= b.prefixLength && a.contains(b.networkAddress)
+        case let (.v6(a?), .v6(b?)): return a.prefixLength <= b.prefixLength && a.contains(b.networkAddress)
+        case let (.suffix(base, suffix), .suffix(name, _)), let (.suffix(base, suffix), .exact(.domain, name)):
+            return name == base || name.hasSuffix(suffix)
+        case let (.exact(a, left), .exact(b, right)): return a == b && left == right
+        default: return false
         }
     }
 }
 
 extension SplitList {
+    /// Only earlier rules can cover a row. Parse each enabled target once per
+    /// requested prefix and preserve table positions, including disabled gaps.
+    public func coveringRows(first count: Int = maximumRules) -> [Int?] {
+        let conditions = rules.prefix(max(0, count)).map { $0.enabled ? Coverage($0) : nil }
+        return conditions.indices.map { i in
+            guard let target = conditions[i] else { return nil }
+            return conditions[..<i].firstIndex { $0?.covers(target) == true }
+        }
+    }
+
     public func needsOrdering(_ way: SplitWay) -> Bool {
         rules.contains { $0.enabled && ($0.routing?.application != nil || $0.path(way) != way.exception) }
     }

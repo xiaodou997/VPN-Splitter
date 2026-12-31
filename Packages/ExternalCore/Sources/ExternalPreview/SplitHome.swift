@@ -53,10 +53,11 @@ struct SplitHome: View {
 
     private var editor: RuleListEditor { product.editor }
     private var editable: Bool { product.editable && !transferring && pending == nil }
-    private var shown: [ExternalSavedRule] {
+    private func shown(_ rules: [ExternalSavedRule]) -> [ExternalSavedRule] {
         let key = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        return displayed.filter {
-            key.isEmpty || $0.sourceApp?.label.localizedCaseInsensitiveContains(key) == true || $0.text.localizedCaseInsensitiveContains(key) || $0.target.localizedCaseInsensitiveContains(key)
+        guard !key.isEmpty else { return rules }
+        return rules.filter {
+            $0.sourceApp?.label.localizedCaseInsensitiveContains(key) == true || $0.text.localizedCaseInsensitiveContains(key) || $0.target.localizedCaseInsensitiveContains(key)
                 || $0.sourceApp?.name.localizedCaseInsensitiveContains(key) == true
         }
     }
@@ -291,7 +292,7 @@ struct SplitHome: View {
     private var list: some View {
         let rules = displayed
         let hits = showCounts && pending == nil && batchList == nil ? product.countsByRule : [:]
-        let visible = shown
+        let visible = shown(rules)
         let ranks = Dictionary(uniqueKeysWithValues: rules.enumerated().map { ($0.element.id, $0.offset) })
         return ScrollView {
             LazyVStack(spacing: 0) {
@@ -317,7 +318,7 @@ struct SplitHome: View {
                 }
                 ForEach(visible) { rule in
                     if let i = ranks[rule.id] {
-                        OrderedRuleRow(rule: rule, index: i, way: product.way, status: pending == nil ? product.status(rule) : RuleRowStatus(),
+                        OrderedRuleRow(rule: rule, index: i, way: product.way, status: pending == nil ? product.status(rule, at: i) : RuleRowStatus(),
                             canMove: query.isEmpty && batchList == nil, count: rules.count, hits: hits[rule.id],
                             selected: batchList == nil ? nil : selection.contains(rule.id),
                             edit: {

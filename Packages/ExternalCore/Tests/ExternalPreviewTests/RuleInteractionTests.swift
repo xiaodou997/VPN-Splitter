@@ -5,6 +5,41 @@ import XCTest
 @testable import ExternalPreview
 
 @MainActor final class RuleInteractionTests: XCTestCase {
+    func testCoverageFollowsUnsavedEditsReorderingUndoAndPlanSelection() async throws {
+        let house = try House(); defer { house.cleanup() }
+        try await house.saved()
+        let p = house.product
+        let block = ExternalSavedRule(target: "8.8.8.0/24"), ip = ExternalSavedRule(target: "8.8.8.8/32")
+        try p.editor.add([block, ip])
+        XCTAssertTrue(p.status(ip).text.contains("第 1 条覆盖"))
+        try p.editor.set(.off, for: block)
+        XCTAssertFalse(p.status(ip).text.contains("覆盖"))
+        try p.lists.undo(.except, source: .app)
+        XCTAssertTrue(p.status(ip).text.contains("第 1 条覆盖"))
+        try p.editor.move(ip.id, to: block.id)
+        XCTAssertFalse(p.status(ip).text.contains("覆盖"))
+        try await house.saved()
+        try p.lists.edit(.only) { $0 = [block, ip] }
+        try await house.saved()
+        XCTAssertEqual(p.lists.coveringRow(for: ip.id, way: .only, source: .wireGuard), 0)
+        XCTAssertNil(p.lists.coveringRow(for: ip.id, way: .except, source: .app))
+    }
+
+    func testCoverageExpandsFromFirstPageToFilteredLastRow() async throws {
+        let house = try House(); defer { house.cleanup() }
+        try await house.saved()
+        let p = house.product
+        var rows = (0..<SplitList.maximumRules).map { ExternalSavedRule(target: "11.22.33.\($0)/32") }
+        rows[17] = .init(target: "11.22.33.128/25")
+        try p.lists.edit(.except) { $0 = rows }
+        XCTAssertFalse(p.status(rows[0], at: 0).text.contains("覆盖"))
+        XCTAssertTrue(p.status(rows[255], at: 255).text.contains("第 18 条覆盖"))
+        XCTAssertTrue(p.status(rows[255], at: 0).text.contains("第 18 条覆盖"))
+        try p.editor.set(.off, for: rows[17])
+        XCTAssertFalse(p.status(rows[255], at: 255).text.contains("覆盖"))
+        try await house.saved()
+    }
+
     func testPolicySkipsDisabledMatchAndPreservesScopeRankAndUndo() async throws {
         let house = try House(); defer { house.cleanup() }
         try await house.saved()

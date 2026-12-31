@@ -408,7 +408,7 @@ final class SplitProduct: ObservableObject {
         return Dictionary(uniqueKeysWithValues: zip(active.map(\.id), values))
     }
 
-    func status(_ rule: ExternalSavedRule) -> RuleRowStatus {
+    func status(_ rule: ExternalSavedRule, at position: Int? = nil) -> RuleRowStatus {
         if let issue = appIssues.first(where: { $0.id == rule.id }) {
             return .init(text: issue.detail, tone: .invalid)
         }
@@ -417,8 +417,7 @@ final class SplitProduct: ObservableObject {
            let family = audit.families[owner.identifier], family.multiple {
             return .init(text: L("已核验 \(family.builds.count) 个版本"))
         }
-        if rule.enabled, let stop = rules.firstIndex(where: { $0.id == rule.id }),
-           let earlier = rules[..<stop].firstIndex(where: { $0.enabled && $0.covers(rule) }) {
+        if rule.enabled, let earlier = lists.coveringRow(for: rule.id, at: position, way: way, source: source) {
             return .init(text: L("已被第 \(earlier + 1) 条覆盖，可上移"), tone: .attention)
         }
         if rule.kind == .ipCIDR6, rule.enabled {
@@ -428,7 +427,8 @@ final class SplitProduct: ObservableObject {
         if source == .app, current == nil, rules.canReviewDefaultApp(rule) {
             return .init(text: L("与默认走法相同"))
         }
-        if effect.ordered || (source != .app && tunnel.run?.effect.ordered == true && shownIsOn) {
+        if lists.currentList(way, source: source)?.needsOrdering(way) == true ||
+            (source != .app && tunnel.run?.effect.ordered == true && shownIsOn) {
             if !rule.enabled { return .init(text: L("已停用")) }
             if needsReconnection { return .init(text: L("重新连接后生效"), tone: .attention) }
             guard shownIsOn && runs else { return .init() }

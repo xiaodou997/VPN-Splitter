@@ -9,6 +9,36 @@ import Glibc
 #endif
 
 final class SplitListsTests: XCTestCase {
+    func testCoveringRowsKeepScopeFamilyAndFirstOriginalIndex() throws {
+        let app = RuleApplication(name: "Chat", identifier: "org.example.chat")
+        let scoped = RuleRouting(.vpn, application: app)
+        let rows: [ExternalSavedRule] = [
+            .init(kind: .domainSuffix, target: "example.org", enabled: false),
+            .init(kind: .domainSuffix, target: "example.org", routing: scoped),
+            .init(kind: .domain, target: "a.example.org"),
+            .init(kind: .domain, target: "a.example.org", routing: scoped),
+            .init(kind: .domainSuffix, target: "a.example.org"),
+            .init(kind: .domain, target: "notexample.org", routing: scoped),
+            .init(target: "8.8.0.0/16", routing: scoped),
+            .init(target: "8.8.8.0/24"),
+            .init(target: "8.8.8.8/32", routing: scoped),
+            .init(target: "8.8.8.8/32"),
+            .init(kind: .ipCIDR6, target: "2400::/64"),
+            .init(kind: .ipCIDR6, target: "2400::1/128", routing: scoped),
+            app.rule(UUID()),
+            .init(kind: .region, target: "CN", routing: scoped),
+            .init(kind: .region, target: "CN"),
+            .init(kind: .region, target: "CN", enabled: false)
+        ]
+        let list = try SplitList(rules: rows).validated()
+        let expected: [Int?] = [nil, nil, nil, 1, nil, nil, nil, nil, 6, 7, nil, 10, nil, 12, nil, nil]
+        for length in 0...rows.count {
+            XCTAssertEqual(list.coveringRows(first: length), Array(expected.prefix(length)))
+        }
+        XCTAssertFalse(rows[7].covers(rows[6]))
+        XCTAssertFalse(rows[10].covers(rows[9]))
+    }
+
     func testOnlyWhatCanRunIsAList() throws {
         let app = ExternalSavedRule(kind: .application, target: "Chat", applicationIdentifier: "org.example.chat")
         XCTAssertNoThrow(try SplitList(rules: [app, .init(kind: .domain, target: "example.org"), .init(kind: .ipCIDR, target: "192.0.2.0/24")]).validated())

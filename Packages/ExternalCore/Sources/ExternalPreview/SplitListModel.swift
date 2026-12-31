@@ -9,7 +9,12 @@ import ExternalCore
 @MainActor
 final class SplitListModel: ObservableObject {
     /// Nil until they were read.
-    @Published private(set) var lists: SplitLists?
+    @Published private(set) var lists: SplitLists? {
+        // An edit is visible before its revision changes on disk. Rollbacks and reloads
+        // also replace the document, even when the list identifier stays the same.
+        didSet { coverage = nil }
+    }
+    private var coverage: (list: UUID, rows: [Int?])?
     @Published private(set) var busy = false
     @Published private(set) var failure: String?
     /// Something new is on disk.
@@ -27,6 +32,24 @@ final class SplitListModel: ObservableObject {
     func currentList(_ way: SplitWay, source: SplitSource) -> SplitList? {
         guard let lists else { return nil }
         return lists.selected(source.rawValue, way)?.list ?? lists[way]
+    }
+
+    func coveringRow(for id: UUID, at position: Int? = nil, way: SplitWay, source: SplitSource) -> Int? {
+        guard let list = currentList(way, source: source) else { return nil }
+        let index: Int
+        if let position, list.rules.indices.contains(position), list.rules[position].id == id {
+            index = position
+        } else if let found = list.rules.firstIndex(where: { $0.id == id }) {
+            index = found
+        } else { return nil }
+        if let coverage, coverage.list == list.id, coverage.rows.indices.contains(index) {
+            return coverage.rows[index]
+        }
+        // The first screen doesn't need the whole table. Double the prefix while
+        // scrolling, or jump straight to a distant search result.
+        let rows = list.coveringRows(first: max(16, 2 * (index + 1)))
+        coverage = (list.id, rows)
+        return rows[index]
     }
 
     func canUndo(_ way: SplitWay, source: SplitSource) -> Bool {
