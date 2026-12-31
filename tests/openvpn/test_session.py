@@ -74,6 +74,10 @@ class Session(unittest.TestCase):
             with self.subTest(**server):
                 _, driver = run(server)
                 self.assertTrue(driver.until("CONNECTED", 30).startswith("CONNECTED handshake=true 198.51.100.0"))
+                driver.say("send 1 1420")
+                self.assertEqual(driver.until("RECEIVED"), "RECEIVED 1 same=true")
+                driver.say("mixed")
+                self.assertEqual(driver.until("MIXED"), "MIXED ok")
                 driver.say("send 3 84")
                 self.assertEqual(driver.until("RECEIVED"), "RECEIVED 3 same=true")
                 driver.say("send 60 1300")
@@ -87,7 +91,7 @@ class Session(unittest.TestCase):
                 driver.say("six 4")
                 self.assertEqual(driver.until("RECEIVED"), "RECEIVED 4 refused=4 same=0")
                 # ADR-MG-INFO-01: whole packets that passed, and the place of the server in the file.
-                passed = 3 * 84 + 60 * 1300 + (5 * 200 if server["transport"] == "udp" else 0)
+                passed = 1420 + (83 + 1311 + 83) + 3 * 84 + 60 * 1300 + (5 * 200 if server["transport"] == "udp" else 0)
                 driver.say("traffic")
                 self.assertEqual(driver.until("TRAFFIC"), f"TRAFFIC server=0 sent={passed} received={passed}")
                 driver.say("stop")

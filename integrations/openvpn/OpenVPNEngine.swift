@@ -103,23 +103,37 @@ final class OpenVPNEngine: @unchecked Sendable {
             guard let self else { return }
             self.input.async {
                 lazy var stopped: Bool = { self.lock.lock(); defer { self.lock.unlock() }; return self.ended }()
-                self.send(zip(packets, protocols).compactMap { packet, family in
-                    switch family.int32Value {
-                    case AF_INET: return self.takes(packet) ? nil : packet
-                    case AF_INET6: return self.admit(packet)
-                    default: return nil
-                    }
-                })
+                self.send(self.admitted(packets, protocols))
                 if !stopped { self.read() }
             }
         }
     }
+    /// The common case keeps the original batch. Only copy the prefix when
+    /// a packet is answered here or dropped, without running any check twice.
+    private func admitted(_ packets: [Data], _ protocols: [NSNumber]) -> [Data] {
+        var filtered: [Data]?
+        let paired = min(packets.count, protocols.count)
+        for index in 0..<paired {
+            let packet = packets[index]
+            let keep = switch protocols[index].int32Value {
+            case AF_INET: !takes(packet)
+            case AF_INET6: admit(packet)
+            default: false
+            }
+            if keep && !packet.isEmpty {
+                filtered?.append(packet)
+            } else if filtered == nil {
+                filtered = Array(packets.prefix(index))
+            }
+        }
+        return filtered ?? (paired == packets.count ? packets : Array(packets.prefix(paired)))
+    }
     /// Also between two sessions a program that uses IPv6 in vain learns it at once.
-    private func admit(_ packet: Data) -> Data? {
+    private func admit(_ packet: Data) -> Bool {
         lock.lock(); let gate = gate, ended = ended; lock.unlock()
-        guard let answer = gate.refusal(packet) else { return packet }
+        guard let answer = gate.refusal(packet) else { return true }
         if !answer.isEmpty, !ended { _ = flow.writePackets([answer], withProtocols: [NSNumber(value: AF_INET6)]) }
-        return nil
+        return false
     }
     private func send(_ packets: [Data]) {
         guard !packets.isEmpty else { return }
@@ -128,6 +142,15 @@ final class OpenVPNEngine: @unchecked Sendable {
         sending.enter()
         lock.unlock()
         defer { sending.leave() }
+        if packets.count == 1 {
+            // The bridge waits for the core to finish reading both borrowed
+            // pointers. Neither may be saved for a later asynchronous send.
+            let packet = packets[0]
+            var length = Int32(packet.count)
+            count(packet.count, 0)
+            packet.withUnsafeBytes { splitter_ovpn_send(core.handle, $0.bindMemory(to: UInt8.self).baseAddress!, &length, 1) }
+            return
+        }
         var bytes = Data(capacity: packets.reduce(0) { $0 + $1.count })
         for packet in packets { bytes.append(packet) }
         let lengths = packets.map { Int32($0.count) }

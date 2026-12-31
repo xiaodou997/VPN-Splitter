@@ -50,6 +50,21 @@ private let packet6 = Data([0x60, 0, 0, 0, 0, 24, 17, 64, 0xFD, 0, 0, 8] + [UInt
                 // The refusal is ICMPv6 and holds the packet. The server's echo swaps the two addresses.
                 let echo = packet6.prefix(8) + packet6[24..<40] + packet6[8..<24] + packet6[40...]
                 say("RECEIVED \(new.count) refused=\(new.filter { $0[6] == 58 && $0[40] == 1 && $0.suffix(packet6.count) == packet6 }.count) same=\(new.filter { $0 == echo }.count)")
+            case "mixed": // No IPv6 assigned. Check the bytes and order around local refusals.
+                let flow = run.provider.packetFlow
+                let before = flow.received.count
+                let first = packet(83), last = packet(1311)
+                flow.send([first, packet6, Data(), last, packet6])
+                await wait { flow.received.count >= before + 4 }
+                let batch = flow.received.dropFirst(before)
+                let expected = [first, last].map { $0.prefix(12) + $0[16..<20] + $0[12..<16] + $0[20...] }
+                precondition(batch.filter { $0[0] >> 4 == 4 } == expected)
+                precondition(batch.filter { $0[6] == 58 && $0.suffix(packet6.count) == packet6 }.count == 2)
+                let next = flow.received.count
+                flow.send([packet6, first, packet6])
+                await wait { flow.received.count >= next + 3 }
+                precondition(flow.received.dropFirst(next).filter { $0[0] >> 4 == 4 } == [expected[0]])
+                say("MIXED ok")
             case "traffic": say("TRAFFIC " + traffic())
             case "network":
                 let resumed = count("resumed")
