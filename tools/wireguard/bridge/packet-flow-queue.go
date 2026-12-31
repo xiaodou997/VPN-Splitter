@@ -64,6 +64,34 @@ func (q *packetFlowQueue) put(packet []byte) error {
 	if q.closed {
 		return io.ErrClosedPipe
 	}
+	q.appendLocked(packet)
+	return nil
+}
+
+// Only accept the group if it fits in full. On backpressure the caller can
+// retry on its worker without repeating any successful writes.
+func (q *packetFlowQueue) tryPutBatch(packets [][]byte) (int, error) {
+	if !q.mu.TryLock() {
+		return 0, io.ErrShortWrite
+	}
+	defer q.mu.Unlock()
+	if q.closed {
+		return 0, io.ErrClosedPipe
+	}
+	if len(packets) > len(q.packets)-q.count {
+		return 0, io.ErrShortWrite
+	}
+	sent := 0
+	for _, p := range packets {
+		if validPacketFlowIP(p, q.mtu) {
+			q.appendLocked(p)
+			sent += len(p)
+		}
+	}
+	return sent, nil
+}
+
+func (q *packetFlowQueue) appendLocked(packet []byte) {
 	tail := (q.head + q.count) % len(q.packets)
 	storage := q.packets[tail]
 	if q.spares > 0 {
@@ -80,7 +108,6 @@ func (q *packetFlowQueue) put(packet []byte) error {
 	if q.count == 1 {
 		q.changed.Broadcast() // readers only wait on an empty queue
 	}
-	return nil
 }
 
 // A too-small destination does not consume the pending packet.

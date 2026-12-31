@@ -2,9 +2,11 @@
 package main
 
 // #include <stdint.h>
+// #include <sys/uio.h>
 import "C"
 
 import (
+	"io"
 	"strconv"
 	"strings"
 	"sync"
@@ -172,6 +174,33 @@ func wgWritePacketFlow(handle int32, buffer *C.uint8_t, length int32) int32 {
 		return length
 	case errPacketFlowInput:
 		return 0 // not one whole IP packet: dropped, the flow stays usable
+	default:
+		return -1
+	}
+}
+
+// The vector and its contents are borrowed through this call only.
+// Check all native extents before permitting the first queue mutation.
+//
+//export wgTryWritePacketFlowBatch
+func wgTryWritePacketFlowBatch(handle int32, vector *C.struct_iovec, count int32) int32 {
+	flow := findPacketFlow(handle)
+	if flow == nil || vector == nil || count < 1 || count > packetFlowBatchLimit {
+		return -1
+	}
+	var packets [packetFlowBatchLimit][]byte
+	for i, view := range unsafe.Slice(vector, int(count)) {
+		if view.iov_base == nil || view.iov_len < 20 || uint64(view.iov_len) > uint64(flow.mtu) {
+			return -1
+		}
+		packets[i] = unsafe.Slice((*byte)(view.iov_base), int(view.iov_len))
+	}
+	n, err := flow.input.tryPutBatch(packets[:count])
+	switch err {
+	case nil:
+		return int32(n)
+	case io.ErrShortWrite:
+		return -2
 	default:
 		return -1
 	}

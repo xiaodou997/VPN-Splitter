@@ -354,3 +354,64 @@ func TestFlowBatchMaximumMTUAndClose(t *testing.T) {
 		}
 	}
 }
+
+func TestFlowTryBatchCopiesOnlyValidPackets(t *testing.T) {
+	q := flowQueue(t)
+	bad := flowPacket(64, 3)
+	bad[3]++
+	v6 := make([]byte, 60)
+	v6[0], v6[5] = 0x60, 20
+	packets := [][]byte{flowPacket(1420, 1), bad, v6, flowPacket(20, 0)}
+	want := bytes.Join([][]byte{packets[0], v6, packets[3]}, nil)
+	n, err := q.tryPutBatch(packets)
+	if err != nil || n != len(want) || q.count != 3 {
+		t.Fatal("incorrect admission or byte count")
+	}
+	for _, p := range packets {
+		clear(p)
+	}
+	out := make([]byte, len(want))
+	var sizes [3]uint16
+	if n, err := q.readBatch(out, sizes[:]); n != 3 || err != nil || sizes != [3]uint16{1420, 60, 20} || !bytes.Equal(out, want) {
+		t.Fatal("borrowed storage, order or framing changed")
+	}
+}
+
+func TestFlowTryBatchRefusesWithoutPartialWrites(t *testing.T) {
+	q := flowQueue(t)
+	batch := [][]byte{flowPacket(64, 100), flowPacket(64, 101)}
+	q.mu.Lock()
+	n, err := q.tryPutBatch(batch)
+	q.mu.Unlock()
+	if n != 0 || err != io.ErrShortWrite || q.count != 0 {
+		t.Fatal("contended queue took a packet")
+	}
+	for i := 0; i < packetFlowQueueCapacity-1; i++ {
+		if err := q.put(flowPacket(64, byte(i))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n, err := q.tryPutBatch(batch); n != 0 || err != io.ErrShortWrite || q.count != packetFlowQueueCapacity-1 {
+		t.Fatal("capacity failure left a partial batch")
+	}
+	dst := make([]byte, 64)
+	if _, err := q.read(dst); err != nil || dst[20] != 0 {
+		t.Fatal("lost head")
+	}
+	if n, err := q.tryPutBatch(batch); n != 128 || err != nil {
+		t.Fatal("exact fit failed")
+	}
+	for i := 1; i < packetFlowQueueCapacity+1; i++ {
+		want := i
+		if i >= packetFlowQueueCapacity-1 {
+			want = 100 + i - (packetFlowQueueCapacity - 1)
+		}
+		if n, err := q.read(dst); err != nil || n != 64 || int(dst[20]) != want {
+			t.Fatal("retry changed FIFO across wrap")
+		}
+	}
+	q.close()
+	if n, err := q.tryPutBatch(batch); err != io.ErrClosedPipe || n != 0 {
+		t.Fatal("closed queue accepted a batch")
+	}
+}

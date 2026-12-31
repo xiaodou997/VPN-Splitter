@@ -8,6 +8,11 @@ import ProviderConfiguration
 import PolicyCore
 import WireGuardKit
 import WireGuardKitGo
+#if canImport(Darwin)
+import Darwin
+#else
+import Glibc
+#endif
 
 final class Flag: @unchecked Sendable {
     private let lock = NSLock(); private var flag = true
@@ -262,7 +267,70 @@ struct PacketFlowHarness {
             wgTurnOffPacketFlow(handle)
             precondition(wgReadPacketFlowBatch(handle, &out, 1420, &sizes, 8) == -1)
         }
-        precondition(scenarios == 25)
-        print("packet-flow-harness=PASS scenarios=25 queue_tun_cabi=ACTUAL upstream_parser=ACTUAL admission=ACTUAL framework_models_engine=TEST_DOUBLES network=NOT_APPLIED")
+        try scenario("inline-reads-do-not-recurse") {
+            let p = NEPacketTunnelProvider(), traffic = Traffic()
+            let packets = (0..<2048).map { packet(UInt8(truncatingIfNeeded: $0)) }
+            p.packetFlow.preload(packets)
+            let b = try start(p, traffic: traffic)
+            let bytes = packets.count * 64
+            wait { p.packetFlow.readIsPending && traffic.values == [bytes, bytes] }
+            b.stop()
+            precondition(p.packetFlow.packets == packets)
+        }
+        try scenario("local-answer-does-not-repeat-admission") {
+            let p = NEPacketTunnelProvider(), traffic = Traffic(), visits = Traffic()
+            let answer = packet(255)
+            let b = try start(p, traffic: traffic, refuse: { data in
+                visits.add(1, 0)
+                return data[20] == 10 ? answer : data[20] == 19 ? Data() : nil
+            })
+            let packets = (0..<32).map { packet(UInt8($0)) }
+            wait { p.packetFlow.readIsPending }
+            p.packetFlow.inject(packets, duplicate: true)
+            wait { p.packetFlow.readIsPending && traffic.values == [30 * 64, 30 * 64] }
+            b.stop()
+            precondition(visits.values == [32, 0])
+            precondition(p.packetFlow.packets.count == 31)
+            precondition(p.packetFlow.packets.filter { $0 != answer } == packets.filter { $0[20] != 10 && $0[20] != 19 })
+        }
+        try scenario("revoke-during-input-admission") {
+            let p = NEPacketTunnelProvider(), live = Flag(), errors = Failures(), traffic = Traffic()
+            let b = try start(p, live: live, failure: errors, traffic: traffic, refuse: { data in
+                if data[20] == 7 { live.revoke() }
+                return nil
+            })
+            wait { p.packetFlow.readIsPending }
+            p.packetFlow.inject((0..<8).map { packet(UInt8($0)) })
+            wait { errors.values == [.stale] }; b.stop()
+            precondition(traffic.values == [0, 0] && p.packetFlow.packets.isEmpty)
+        }
+        try scenario("input-vector-bounds-full-and-closed") {
+            let handle = wgTurnOnPacketFlow("fixture", 1420)
+            precondition(handle >= 0)
+            packet().withUnsafeBytes { raw in
+                let view = iovec(iov_base: UnsafeMutableRawPointer(mutating: raw.baseAddress), iov_len: raw.count)
+                var vector = [iovec](repeating: view, count: 9)
+                precondition(wgTryWritePacketFlowBatch(handle, nil, 1) == -1)
+                precondition(wgTryWritePacketFlowBatch(handle, &vector, 0) == -1)
+                precondition(wgTryWritePacketFlowBatch(handle, &vector, 9) == -1)
+                for bad in [19, 1421, Int.max] {
+                    vector[1].iov_len = bad
+                    precondition(wgTryWritePacketFlowBatch(handle, &vector, 2) == -1)
+                }
+                vector[1] = iovec(iov_base: nil, iov_len: raw.count)
+                precondition(wgTryWritePacketFlowBatch(handle, &vector, 2) == -1)
+                vector[1] = view
+                wait { wgTryWritePacketFlowBatch(handle, &vector, 8) == 8 * 64 }
+                // With no output reader: 32 echoed, one echo blocked, 32 queued.
+                for _ in 8..<65 {
+                    precondition(wgWritePacketFlow(handle, raw.bindMemory(to: UInt8.self).baseAddress, 64) == 64)
+                }
+                precondition(wgTryWritePacketFlowBatch(handle, &vector, 1) == -2)
+                wgTurnOffPacketFlow(handle)
+                precondition(wgTryWritePacketFlowBatch(handle, &vector, 1) == -1)
+            }
+        }
+        precondition(scenarios == 29)
+        print("packet-flow-harness=PASS scenarios=29 queue_tun_cabi=ACTUAL upstream_parser=ACTUAL admission=ACTUAL framework_models_engine=TEST_DOUBLES network=NOT_APPLIED")
     }
 }

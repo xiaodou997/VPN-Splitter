@@ -98,6 +98,7 @@ private final class PacketPump: @unchecked Sendable {
     private var handle: Int32?
     private var readSequence: UInt64 = 0
     private var pendingRead: UInt64?
+    private var registering: UInt64?
     private let input = DispatchQueue(label: "vpnsplitter.packet-flow.input")
     private let output = DispatchQueue(label: "vpnsplitter.packet-flow.output")
     private let shutdown = DispatchQueue(label: "vpnsplitter.packet-flow.shutdown")
@@ -136,38 +137,118 @@ private final class PacketPump: @unchecked Sendable {
         readSequence += 1
         let token = readSequence
         pendingRead = token
+        registering = token
         lock.unlock()
         flow.readPackets { [weak self] packets, protocols in
             guard let self else { return }
             self.lock.lock()
             let accept = self.handle == expected && self.pendingRead == token
+            let inline = self.registering == token
             if accept { self.pendingRead = nil }
             self.lock.unlock()
             guard accept else { return }
-            // The framework has already allocated the batch, whatever its size. The next
-            // one is requested only after this one is written. A packet this tunnel cannot
-            // carry is lost like on any other link; it must not end the connection.
-            self.input.async {
-                var sent = 0
-                for index in 0..<min(packets.count, protocols.count) {
-                    let packet = packets[index], family = protocols[index].int32Value
-                    guard family == AF_INET || family == AF_INET6, (20...self.mtu).contains(packet.count) else { continue }
-                    guard self.active() == expected else { return }
-                    if let answer = self.refuse(packet) {
-                        if !answer.isEmpty { _ = self.deliver(answer, family, expected) }
-                        continue
-                    }
-                    let written = packet.withUnsafeBytes { raw -> Int32 in
-                        wgWritePacketFlow(expected, raw.bindMemory(to: UInt8.self).baseAddress, Int32(raw.count))
-                    }
-                    guard written >= 0 else { self.fail(.packetWrite); return } // 0: not a valid packet, dropped
-                    if written > 0 { sent += packet.count }
-                }
-                if sent > 0 { self.count(sent, 0) }
-                self.readNext()
+            let batch = Input(packets: packets, protocols: protocols, handle: expected)
+            // A synchronous completion must never recurse into readPackets.
+            // Keep IPv6 refusals and large reads off the system callback.
+            if !inline, packets.count <= 32, packets.count == protocols.count,
+               protocols.allSatisfy({ $0.int32Value == AF_INET }) {
+                self.forward(batch, worker: false)
+            } else {
+                self.input.async { self.forward(batch, worker: true) }
             }
         }
+        lock.lock()
+        if registering == token { registering = nil }
+        lock.unlock()
     }
+
+    private struct Input: Sendable {
+        let packets: [Data]
+        let protocols: [NSNumber]
+        let handle: Int32
+    }
+
+    private static let limit = 8
+
+    /// A consecutive run already admitted by Swift, optionally followed by
+    /// one local answer or drop. Never repeat a DNS lookup on backpressure.
+    private struct Group: Sendable {
+        let accepted: Range<Int>
+        let next: Int
+        let answer: Data?
+    }
+
+    private func prepare(_ batch: Input, from start: Int, until end: Int) -> Group? {
+        let stop = min(start + Self.limit, end)
+        for index in start..<stop {
+            let packet = batch.packets[index], family = batch.protocols[index].int32Value
+            guard family == AF_INET || family == AF_INET6, (20...mtu).contains(packet.count) else {
+                return Group(accepted: start..<index, next: index + 1, answer: nil)
+            }
+            guard active() == batch.handle else { return nil }
+            if let answer = refuse(packet) {
+                return Group(accepted: start..<index, next: index + 1, answer: answer.isEmpty ? nil : answer)
+            }
+        }
+        return Group(accepted: start..<stop, next: stop, answer: nil)
+    }
+
+    private func forward(_ batch: Input, worker: Bool, pending: Group? = nil, sent: Int = 0) {
+        let end = min(batch.packets.count, batch.protocols.count)
+        var next = pending?.accepted.lowerBound ?? 0, ready = pending, total = sent
+        while next < end {
+            guard let group = ready ?? prepare(batch, from: next, until: end) else { return }
+            ready = nil
+            guard active() == batch.handle else { return }
+            let deferAnswer = !worker && group.answer != nil
+            let written = deferAnswer || group.accepted.isEmpty ? 0 : tryWrite(batch, group.accepted)
+            // Neither a local write nor waiting for queue space belongs on
+            // the system callback. The whole group is still uncommitted.
+            if !worker && (deferAnswer || written == -2) {
+                input.async { [total] in self.forward(batch, worker: true, pending: group, sent: total) }
+                return
+            }
+            if written == -2 {
+                for index in group.accepted {
+                    guard active() == batch.handle else { return }
+                    let n = batch.packets[index].withUnsafeBytes { raw in
+                        wgWritePacketFlow(batch.handle, raw.bindMemory(to: UInt8.self).baseAddress, Int32(raw.count))
+                    }
+                    guard n >= 0 else { fail(.packetWrite); return }
+                    total += Int(n)
+                }
+            } else {
+                guard written >= 0 else { fail(.packetWrite); return }
+                total += Int(written)
+            }
+            if let answer = group.answer {
+                guard active() == batch.handle,
+                      deliver(answer, batch.protocols[group.next - 1].int32Value, batch.handle) else { return }
+            }
+            next = group.next
+        }
+        if total > 0 { count(total, 0) }
+        readNext()
+    }
+
+    /// The single call at the bottom is inside every packet's withUnsafeBytes
+    /// scope. Nesting is bounded by limit, including for very large NE reads.
+    private func tryWrite(_ batch: Input, _ range: Range<Int>) -> Int32 {
+        withUnsafeTemporaryAllocation(of: iovec.self, capacity: Self.limit) { views in
+            func borrow(_ index: Int) -> Int32 {
+                if index == range.upperBound {
+                    return wgTryWritePacketFlowBatch(batch.handle, views.baseAddress, Int32(range.count))
+                }
+                return batch.packets[index].withUnsafeBytes { raw in
+                    views[index - range.lowerBound] = iovec(iov_base: UnsafeMutableRawPointer(mutating: raw.baseAddress),
+                                                          iov_len: raw.count)
+                    return borrow(index + 1)
+                }
+            }
+            return borrow(range.lowerBound)
+        }
+    }
+
     private func writeLoop() {
         var buffer = [UInt8](repeating: 0, count: mtu)
         withUnsafeTemporaryAllocation(of: UInt16.self, capacity: 8) { sizes in

@@ -9,9 +9,20 @@ public final class NEPacketTunnelFlow: @unchecked Sendable {
     private var written: [Data] = []
     private var rejectWrites = false
     private var refused = 0
+    private var immediate: [Data] = []
     public init() {}
+    public func preload(_ packets: [Data]) {
+        lock.lock(); immediate = packets.reversed(); lock.unlock()
+    }
     public func readPackets(completionHandler: @escaping Reader) {
-        lock.lock(); precondition(reader == nil); reader = completionHandler; lock.unlock()
+        lock.lock(); precondition(reader == nil)
+        if let packet = immediate.popLast() {
+            lock.unlock()
+            completionHandler([packet], [NSNumber(value: 2)])
+        } else {
+            reader = completionHandler
+            lock.unlock()
+        }
     }
     public func writePackets(_ packets: [Data], withProtocols protocols: [NSNumber]) -> Bool {
         lock.lock(); defer { lock.unlock() }
