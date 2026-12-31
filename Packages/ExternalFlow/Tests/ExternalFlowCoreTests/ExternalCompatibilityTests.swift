@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 #if os(macOS)
 import ExternalCore
+import ExternalFlowCore
 import ExternalFlowWire
 @testable import ExternalFlowProvider
 import Network
@@ -11,6 +12,49 @@ import XCTest
 /// EX-IP6-01 / EX-INCLUDE-01. Experiments on fixtures and in-memory SDK objects only.
 /// Nothing here can install settings, choose a real interface or open a connection.
 final class ExternalCompatibilityTests: XCTestCase {
+    func testUDPKeysPreserveThePreviousNetworkRoundTripAndSize() throws {
+        let hosts: [NWEndpoint.Host] = [
+            "192.0.2.1", "203.0.113.250", "2001:db8:1::42", "2001:db8:2::42",
+            "2400:abc:1:2:3:4:5:6789", "::1", "example.org", .name("EXAMPLE.org", nil),
+            .name("192.0.2.123", nil), .name("2001:db8::12", nil), .name("3.example.test", nil),
+            .ipv4(try XCTUnwrap(Network.IPv4Address("192.0.2.1%lo0"))),
+            .ipv6(try XCTUnwrap(Network.IPv6Address("::ffff:192.0.2.1"))),
+            .name("::ffff:c000:201", nil),
+            .ipv6(try XCTUnwrap(Network.IPv6Address("::192.0.2.1"))),
+            .ipv6(try XCTUnwrap(Network.IPv6Address("fe80::1%lo0"))),
+            .ipv6(try XCTUnwrap(Network.IPv6Address("fe80::1")))
+        ]
+        var keys = Set<ExternalFlowUDPEndpoint>()
+        for host in hosts {
+            for port: NWEndpoint.Port in [443, 65535] {
+                let endpoint = NWEndpoint.hostPort(host: host, port: port)
+                let key = try XCTUnwrap(ExternalFlowUDPEndpoint(endpoint))
+                let text = "\(host)"
+                XCTAssertEqual(key.host, text)
+                XCTAssertEqual(key, .init(host: text, port: port.rawValue))
+                XCTAssertEqual(key.network, .hostPort(host: NWEndpoint.Host(text), port: port))
+                XCTAssertTrue(keys.insert(key).inserted)
+            }
+        }
+        XCTAssertNil(ExternalFlowUDPEndpoint(.unix(path: "/unused")))
+        XCTAssertLessThanOrEqual(MemoryLayout<ExternalFlowUDPEndpoint>.stride, MemoryLayout<(String, UInt16)>.stride)
+        XCTAssertLessThanOrEqual(MemoryLayout<ExternalFlowUDPDatagram>.stride, MemoryLayout<(String, UInt16, Data)>.stride)
+    }
+
+    func testBinaryUDPAddressesAgreeWithCanonicalTextAcrossBothFamilies() throws {
+        for i in 1...512 {
+            let four = PolicyCore.IPv4Address(rawValue: UInt32(i) &* 2_654_435_761)
+            let six = PolicyCore.IPv6Address(rawValue: UInt128(0x2400) << 112 | UInt128(i) << 72 | UInt128(four.rawValue))
+            for text in [four.description, six.description] {
+                let endpoint = NWEndpoint.hostPort(host: NWEndpoint.Host(text), port: 443)
+                let key = try XCTUnwrap(ExternalFlowUDPEndpoint(endpoint))
+                XCTAssertEqual(key.host, text)
+                XCTAssertEqual(key.network, endpoint)
+                XCTAssertEqual(key, .init(host: text, port: 443))
+            }
+        }
+    }
+
     func testIPv6ProxyRulesCanBeDescribedWithoutApplyingThem() throws {
         let settings = NETransparentProxyNetworkSettings(tunnelRemoteAddress: "127.0.0.1")
         let network = try XCTUnwrap(ApplicationFlowPlan.ipv6Networks.first)

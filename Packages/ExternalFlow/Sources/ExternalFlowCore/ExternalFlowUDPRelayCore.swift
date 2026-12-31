@@ -1,14 +1,49 @@
 // SPDX-License-Identifier: MIT
 import Foundation
+import PolicyCore
 
 /// A UDP flow's remote peer, used as the NAT table key. The provider derives
 /// it from each datagram's NWEndpoint; it is never logged or persisted.
 public struct ExternalFlowUDPEndpoint: Hashable, Sendable {
-    public let host: String
+    // Two 64-bit halves keep the same alignment as a String on arm64. No
+    // additional endpoint table or Network framework dependency in the relay.
+    package enum Address: Hashable, Sendable {
+        case v4(UInt32), v6(UInt64, UInt64), text(String)
+
+        package static func ipv6(_ raw: UInt128) -> Self? {
+            // Network can render the low 32 bits as dotted IPv4 or even
+            // reconstruct a mapped literal as IPv4. Keep those keys textual.
+            guard raw >> 32 != 0, raw >> 32 != 0xffff else { return nil }
+            return .v6(UInt64(raw >> 64), UInt64(truncatingIfNeeded: raw))
+        }
+    }
+    package let address: Address
     public let port: UInt16
-    public init(host: String, port: UInt16) {
-        self.host = host
+
+    package init(address: Address, port: UInt16) {
+        self.address = address
         self.port = port
+    }
+
+    public var host: String {
+        switch address {
+        case .v4(let raw): IPv4Address(rawValue: raw).description
+        case .v6(let high, let low): IPv6Address(rawValue: UInt128(high) << 64 | UInt128(low)).description
+        case .text(let name): name
+        }
+    }
+
+    public init(host: String, port: UInt16) {
+        // Preserve text spelling and equality, including noncanonical names.
+        if (7...15).contains(host.utf8.count), host.utf8.allSatisfy({ $0 == UInt8(ascii: ".") || (48...57).contains($0) }),
+           let ip = try? IPv4Address(host) {
+            self.init(address: .v4(ip.rawValue), port: port)
+        } else if host.utf8.count <= 39, host.utf8.contains(UInt8(ascii: ":")), let ip = try? IPv6Address(host),
+                  let binary = Address.ipv6(ip.rawValue), ip.description == host {
+            self.init(address: binary, port: port)
+        } else {
+            self.init(address: .text(host), port: port)
+        }
     }
 }
 
@@ -98,6 +133,23 @@ public actor ExternalFlowUDPRelay {
         /// Order is kept: nothing is sent directly before this is drained.
         var waiting: [Data] = []
         var waitingBytes = 0
+
+        mutating func outgoing(_ data: Data, at now: ContinuousClock.Instant, byteLimit: Int) -> (any ExternalFlowUDPLink)? {
+            lastActivity = now
+            if responses != nil { return link }
+            if waiting.count < ExternalFlowUDPRelay.maxWaiting, waitingBytes + data.count <= byteLimit {
+                waiting.append(data)
+                waitingBytes += data.count
+            }
+            return nil
+        }
+
+        mutating func dequeue() -> Data? {
+            guard !waiting.isEmpty else { return nil }
+            let data = waiting.removeFirst()
+            waitingBytes -= data.count
+            return data
+        }
     }
 
     private let source: any ExternalFlowUDPDatagramSource
@@ -168,7 +220,6 @@ public actor ExternalFlowUDPRelay {
                 for datagram in datagrams {
                     guard datagram.data.count <= limits.maxDatagramBytes else { return .failed }
                     guard !ended else { return .inboundEnded }
-                    noteActivity(datagram.endpoint)
                     if let link = route(datagram) { try await link.send(datagram.data) }
                 }
             }
@@ -182,16 +233,14 @@ public actor ExternalFlowUDPRelay {
     /// loop for another endpoint.
     private func route(_ datagram: ExternalFlowUDPDatagram) -> (any ExternalFlowUDPLink)? {
         let endpoint = datagram.endpoint
-        if let entry = links[endpoint], entry.responses != nil { return entry.link }
-        if links[endpoint] == nil {
-            guard links.count < limits.maxEndpointsPerFlow || retireQuietEndpoint() else { return nil }
-            links[endpoint] = LinkEntry(connect: Task { await self.connect(endpoint) }, lastActivity: lastActivity)
+        lastActivity = .now
+        if let index = links.index(forKey: endpoint) {
+            return links.values[index].outgoing(datagram.data, at: lastActivity, byteLimit: limits.maxDatagramBytes)
         }
-        if let entry = links[endpoint], entry.waiting.count < Self.maxWaiting,
-           entry.waitingBytes + datagram.data.count <= limits.maxDatagramBytes {
-            links[endpoint]?.waiting.append(datagram.data)
-            links[endpoint]?.waitingBytes += datagram.data.count
-        }
+        guard links.count < limits.maxEndpointsPerFlow || retireQuietEndpoint() else { return nil }
+        // inboundLoop already checked the size of this first datagram.
+        links[endpoint] = LinkEntry(connect: Task { await self.connect(endpoint) }, lastActivity: lastActivity,
+                                    waiting: [datagram.data], waitingBytes: datagram.data.count)
         return nil
     }
 
@@ -220,9 +269,7 @@ public actor ExternalFlowUDPRelay {
         guard !ended, links[endpoint] != nil else { await link.close(); return }
         links[endpoint]?.link = link
         do {
-            while let data = links[endpoint]?.waiting.first {
-                links[endpoint]?.waiting.removeFirst()
-                links[endpoint]?.waitingBytes -= data.count
+            while let data = links[endpoint]?.dequeue() {
                 try await link.send(data)
             }
             guard !ended, links[endpoint] != nil else { return }

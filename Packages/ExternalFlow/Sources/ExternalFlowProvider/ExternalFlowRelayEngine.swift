@@ -906,15 +906,35 @@ private final class UDPFlowSource: ExternalFlowUDPDatagramSource, @unchecked Sen
     }
 }
 
-/// The key keeps the textual address. `NWEndpoint.Host` turns an address
-/// literal back into the same address, never into a name to resolve.
+/// Use binary keys for plain IPs. Names, scoped addresses and IPv4-embedded
+/// literals keep the original Network framework text round trip.
 extension ExternalFlowUDPEndpoint {
     init?(_ endpoint: NWEndpoint) {
         guard case .hostPort(let host, let port) = endpoint else { return nil }
-        self.init(host: "\(host)", port: port.rawValue)
+        switch host {
+        case .ipv4(let ip) where ip.interface == nil:
+            let raw = ip.rawValue.withUnsafeBytes { $0.loadUnaligned(as: UInt32.self).bigEndian }
+            self.init(address: .v4(raw), port: port.rawValue)
+        case .ipv6(let ip) where ip.interface == nil && !ip.isIPv4Mapped:
+            let raw = ip.rawValue.withUnsafeBytes { $0.loadUnaligned(as: UInt128.self).bigEndian }
+            self.init(address: Address.ipv6(raw) ?? .text(host.debugDescription), port: port.rawValue)
+        case .name(let name, nil): self.init(host: name, port: port.rawValue)
+        default: self.init(address: .text(host.debugDescription), port: port.rawValue)
+        }
     }
     var network: NWEndpoint {
-        .hostPort(host: NWEndpoint.Host(host), port: NWEndpoint.Port(integerLiteral: port))
+        let port = NWEndpoint.Port(integerLiteral: port)
+        switch address {
+        case .v4(let raw):
+            let bytes = withUnsafeBytes(of: raw.bigEndian) { Data($0) }
+            if let ip = Network.IPv4Address(bytes) { return .hostPort(host: .ipv4(ip), port: port) }
+        case .v6(let high, let low):
+            let raw = UInt128(high) << 64 | UInt128(low)
+            let bytes = withUnsafeBytes(of: raw.bigEndian) { Data($0) }
+            if let ip = Network.IPv6Address(bytes) { return .hostPort(host: .ipv6(ip), port: port) }
+        case .text: break
+        }
+        return .hostPort(host: NWEndpoint.Host(host), port: port)
     }
 }
 
