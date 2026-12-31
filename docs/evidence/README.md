@@ -2,6 +2,7 @@
 
 先看[当前能力与验收状态](../acceptance-status.md)。每份记录只覆盖所列版本、环境和操作。
 
+- [EX-PERF-01 · 地址判定、网页确认、规则行与连接释放](ex-perf-01.md)
 - [1.4.0 签名、公证、本机升级与 GitHub Release](dist-01-v1.4.0.md)
 - [1.4.0 源码的规则策略与窗口验证](ex-ui-11-rule-policy.md)
 - [1.3.0 公开预览版与下载校验](dist-01-v1.3.0-prerelease.md)
