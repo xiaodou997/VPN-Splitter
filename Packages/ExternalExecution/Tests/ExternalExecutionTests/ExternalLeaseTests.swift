@@ -831,6 +831,48 @@ final class ExternalLeaseSessionTests: XCTestCase {
         XCTAssertEqual(t.state, .active)
     }
 
+    func testBrowserBurstRechecksEveryOwnedPathAndRestoresTheTable() throws {
+        let d = try Driver(), j = Journal(), t = try open(d, j)
+        d.capturedAt = 101 // Current at confirmPaths, within the 250 ms readback window.
+        let vpn = try host("10.8.0.2"), physical = try host("192.0.2.5")
+        try t.hold(hosts: [anchor], sites: [])
+        let reads = d.observeCount, records = j.events.count
+        var checks = 0
+        for offset in stride(from: 0, to: 125, by: 8) {
+            let batch = (offset..<min(offset + 8, 125)).map { UInt32(0x08080000 + $0) }
+            XCTAssertTrue(try t.requireHosts(batch.reversed()).isEmpty)
+            XCTAssertEqual(d.adds.suffix(batch.count).map(\.destination.networkAddress.rawValue), batch)
+            var seen = Set<UInt32>()
+            try t.confirmPaths { ip, index in
+                checks += 1
+                if index == nil { seen.insert(ip.rawValue) }
+                return index == nil ? vpn : physical
+            }
+            XCTAssertEqual(seen, t.hosts)
+        }
+        XCTAssertEqual(checks, 2202)
+        XCTAssertEqual(d.observeCount - reads, 32)
+        XCTAssertEqual(j.events.count - records, 375)
+        t.stop()
+        XCTAssertTrue(d.live.isEmpty)
+        XCTAssertEqual(d.rows, try snapshot().routes)
+    }
+
+    func testScopedAndWebsiteChangesInOneBatchDoNotLoseCoverage() throws {
+        let d = try Driver(), j = Journal(), t = try open(d, j)
+        let a = try host("8.8.8.1"), b = try host("8.8.8.2"), c = try host("9.9.9.1")
+        try t.hold(hosts: [anchor], sites: list("8.8.8.0/24"))
+        try t.requireHosts([a, b, c])
+        XCTAssertEqual(try held(t, d), ["223.5.5.5/32": true, "8.8.8.0/24": false, "9.9.9.1/32": true])
+        try t.hold(hosts: [anchor, b, c], sites: list("9.9.9.0/24"))
+        XCTAssertEqual(try held(t, d), ["223.5.5.5/32": true, "8.8.8.2/32": true, "9.9.9.0/24": false])
+        try t.updateHosts(release: [c], add: [a])
+        try t.hold(hosts: t.hosts, sites: [])
+        XCTAssertEqual(try held(t, d), ["223.5.5.5/32": true, "8.8.8.1/32": true, "8.8.8.2/32": true])
+        t.stop()
+        XCTAssertEqual(d.rows, try snapshot().routes)
+    }
+
     func testChangedAnswersOnlyTouchTheAddressesThatChanged() throws {
         let d = try Driver(), j = Journal(), t = try open(d, j)
         try t.hold(hosts: [], sites: list("8.8.8.1/32", "8.8.8.2/32"))
@@ -978,10 +1020,13 @@ final class ExternalLeaseSessionTests: XCTestCase {
         try t.confirmPaths { _, _ in nil } // Nothing held, nothing to ask.
         try t.hold(hosts: [anchor], sites: [])
         try t.hold(hosts: [anchor], sites: [site])
+        let reads = d.observeCount
         try t.confirmPaths { address, index in
             if let index { XCTAssertEqual(index, 2) }
             return index != nil || site.contains(address) ? lan : vpn
         }
+        // The default fixture is a second old. It must get a fresh observation.
+        XCTAssertEqual(d.observeCount, reads + 1)
         for wrong in [lan, vpn] {
             XCTAssertThrowsError(try t.confirmPaths { _, _ in wrong })
         }

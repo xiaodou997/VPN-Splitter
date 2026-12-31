@@ -320,7 +320,16 @@ static void refresh_cycles(void) {
     }
     er_spec next = specimen(); next.destination += 8;
     assert(er_add(c, next).status != 0 && add_calls == 8);
+    // Slot alone, the right sequence on a different live slot, unused slots
+    // and token high bits must never authorize a delete.
+    const uint64_t bad[] = {0, 3, tokens[3] ^ 1, tokens[3] | UINT32_MAX,
+                            tokens[3] ^ (UINT64_C(1) << 63), UINT64_MAX};
+    for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); ++i) {
+        assert(!er_owns(c, bad[i]));
+        assert(er_remove(c, bad[i]).status == 1 && !delete_calls);
+    }
     assert(er_remove(c, tokens[3]).status == 0);
+    assert(!er_owns(c, 3));
     er_result replacement = er_add(c, next);
     assert(replacement.status == 0 && !er_owns(c, tokens[3]));
     assert(er_remove(c, tokens[3]).status != 0 && table_count == 8);
@@ -384,9 +393,11 @@ static int mixed_session(void) {
     assert(er_add(c, wanted(0x08090000u, 32, 0)).status == 1);
     er_result last = {0, 0};
     for (uint32_t i = 0; i < ER_SCOPED_LIMIT; ++i) { last = er_add(c, wanted(0x09090000u + i, 32, 1)); assert(last.status == 0); }
+    assert(er_owns(c, last.token) && !er_owns(c, last.token ^ 1));
     assert(er_add(c, wanted(0x090a0000u, 32, 1)).status == 1 && table_count == ER_SESSION_LIMIT && add_calls == ER_SESSION_LIMIT);
     assert(er_remove(c, last.token).status == 0 && er_add(c, wanted(0x08090000u, 32, 0)).status == 1);
     assert(er_add(c, wanted(0x090a0000u, 32, 1)).status == 0 && table_count == ER_SESSION_LIMIT);
+    assert(!er_owns(c, last.token));
     er_close(c); scenarios++;
     return scenarios;
 }

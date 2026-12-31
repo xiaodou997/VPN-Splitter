@@ -372,12 +372,15 @@ er_context *er_open_application(void) {
 }
 er_context *er_open_query(void) { return open_context(0); }
 void er_close(er_context *c) { if (c) { close(c->fd); memset(c, 0, sizeof(*c)); free(c); } }
-/* Slots are reused, but an ADD request sequence never wraps on this socket.
- * A revoked receipt is zero. Only a confirmed DELETE also clears the spec. */
+/* Opaque, local to this socket. The slot is only an index: its nonzero
+ * request sequence must still match, including after slot reuse. */
+static uint64_t receipt_token(const er_context *c, int slot) {
+    return ((uint64_t)c->owned[slot].receipt << 32) | (uint32_t)slot;
+}
 static int receipt_slot(const er_context *c, uint64_t token) {
-    if (!c || c->poisoned || !token || token > INT_MAX) return -1;
-    for (int i = 0; i < c->used; ++i) if (c->owned[i].receipt == (int)token) return i;
-    return -1;
+    const uint32_t slot = (uint32_t)token;
+    if (!c || c->poisoned || slot >= (uint32_t)c->used) return -1;
+    return c->owned[slot].receipt > 0 && receipt_token(c, (int)slot) == token ? (int)slot : -1;
 }
 int32_t er_owns(er_context *c, uint64_t token) { return receipt_slot(c, token) >= 0; }
 static int preflight(er_context *c, er_spec s) {
@@ -444,7 +447,7 @@ er_result er_add(er_context *c, er_spec s) {
         if (c->mutation_attempts == before) return result(3, 0);
         return result(r == 1 ? 1 : 2, 0);
     }
-    return result(0, (uint64_t)c->owned[slot].receipt);
+    return result(0, receipt_token(c, slot));
 }
 /* A receipt for a row this product wrote on an earlier socket (ADR-EX-INT-20). The
  * caller takes the spec from the root-only marker; the kernel's own row must be the
@@ -472,7 +475,7 @@ er_result er_adopt(er_context *c, er_spec s) {
         c->owned[slot] = (struct er_owned){{0}, 0};
         return result(r == 2 ? 2 : 1, 0);
     }
-    return result(0, (uint64_t)c->owned[slot].receipt);
+    return result(0, receipt_token(c, slot));
 }
 er_result er_remove(er_context *c, uint64_t token) {
     if (!c) return result(1, 0);

@@ -11,7 +11,14 @@ public enum ExternalIPv4PathProbe {
     public enum Sample: String, CaseIterable, Sendable {
         case lower = "1.1.1.1"
         case upper = "223.5.5.5"
-        public var address: IPv4Address { try! IPv4Address(rawValue) }
+        public var address: IPv4Address {
+            switch self {
+            case .lower: Self.first
+            case .upper: Self.second
+            }
+        }
+        private static let first = try! IPv4Address(Sample.lower.rawValue)
+        private static let second = try! IPv4Address(Sample.upper.rawValue)
     }
 
     /// Samples that the user's own direct rules do not already send out directly.
@@ -41,12 +48,17 @@ public enum ExternalIPv4PathProbe {
         return fd
     }
 
-    private static func dial(_ fd: Int32, _ host: String) -> Int32 {
+    static func peer(_ host: IPv4Address) -> sockaddr_in {
         var peer = sockaddr_in()
         peer.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
         peer.sin_family = sa_family_t(AF_INET)
         peer.sin_port = UInt16(443).bigEndian
-        guard inet_pton(AF_INET, host, &peer.sin_addr) == 1 else { return EINVAL }
+        peer.sin_addr.s_addr = host.rawValue.bigEndian
+        return peer
+    }
+
+    private static func dial(_ fd: Int32, _ host: IPv4Address) -> Int32 {
+        var peer = peer(host)
         return withUnsafePointer(to: &peer) {
             $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
                 Darwin.connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) == 0 ? 0 : errno
@@ -65,7 +77,7 @@ public enum ExternalIPv4PathProbe {
     }
 
     public static func source(_ sample: Sample, _ index: UInt32?) -> Selection {
-        selectSource(sample.rawValue, index)
+        selectSource(sample.address, index)
     }
 
     /// Whether a connection bound to the interface finds no route of its own. With
@@ -76,7 +88,7 @@ public enum ExternalIPv4PathProbe {
     }
 
     public static func selection(_ address: IPv4Address, boundTo index: UInt32?) -> Selection {
-        selectSource(address.description, index)
+        selectSource(address, index)
     }
 
     /// Where the system would send a connection of an ordinary program, by interface name.
@@ -118,7 +130,7 @@ public enum ExternalIPv4PathProbe {
         return result
     }
 
-    private static func selectSource(_ host: String, _ index: UInt32?) -> Selection {
+    private static func selectSource(_ host: IPv4Address, _ index: UInt32?) -> Selection {
         guard index != 0, let fd = openSocket(SOCK_DGRAM, index) else { return .unknown }
         defer { close(fd) }
         let status = dial(fd, host)
@@ -137,7 +149,7 @@ public enum ExternalIPv4PathProbe {
         guard index != 0, !cancelled(), let fd = openSocket(SOCK_STREAM, index) else { return nil }
         defer { close(fd) }
         guard fcntl(fd, F_SETFL, O_NONBLOCK) == 0 else { return nil }
-        let result = dial(fd, sample.rawValue)
+        let result = dial(fd, sample.address)
         guard result == 0 || result == EINPROGRESS else { throw TCPError.socket(result) }
         let deadline = ContinuousClock.now + .seconds(4)
         while ContinuousClock.now < deadline && !cancelled() {

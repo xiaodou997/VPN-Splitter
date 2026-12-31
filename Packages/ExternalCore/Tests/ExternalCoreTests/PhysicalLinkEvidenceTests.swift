@@ -6,6 +6,22 @@ import PolicyCore
 
 /// Synthetic network input only. No live collector, route socket or network writes.
 final class PhysicalLinkEvidenceTests: XCTestCase {
+    #if os(macOS)
+    func testPathProbePreservesAddressAndPortInNetworkByteOrder() throws {
+        let samples = ExternalIPv4PathProbe.Sample.allCases
+        XCTAssertEqual(samples.map(\.address.description), samples.map(\.rawValue))
+        for text in samples.map(\.rawValue) + ["8.17.128.255", "203.0.113.1", "1.0.0.0", "255.255.255.255"] {
+            let peer = try ExternalIPv4PathProbe.peer(IPv4Address(text))
+            var parsed = in_addr()
+            XCTAssertEqual(inet_pton(AF_INET, text, &parsed), 1)
+            XCTAssertEqual(peer.sin_addr.s_addr, parsed.s_addr)
+            XCTAssertEqual(peer.sin_port, UInt16(443).bigEndian)
+            XCTAssertEqual(peer.sin_family, sa_family_t(AF_INET))
+            XCTAssertEqual(Int(peer.sin_len), MemoryLayout<sockaddr_in>.size)
+        }
+    }
+    #endif
+
     private let header = "Routing tables\n\nInternet:\nDestination Gateway Flags Netif Expire\n"
     private let base = """
     default 192.168.50.1 UGScg en7

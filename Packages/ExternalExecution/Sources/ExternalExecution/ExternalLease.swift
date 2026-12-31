@@ -302,8 +302,8 @@ public final class ExternalLeaseTransaction {
         try after.checkFresh(now: uptime())
         for position in first..<owned.count {
             let route = owned[position].route
-            let rows = after.routes.filter { $0.destination == route.destination }
-            guard rows.count == 1, let row = rows.first, route.matches(row) else {
+            var rows = after.routes.lazy.filter { $0.destination == route.destination }.makeIterator()
+            guard let row = rows.next(), rows.next() == nil, route.matches(row) else {
                 throw ExternalLeaseFailure.readbackFailed
             }
             owned[position].row = row
@@ -381,7 +381,10 @@ public final class ExternalLeaseTransaction {
     public func hold(hosts wanted: Set<UInt32>, sites next: Set<IPv4CIDR>) throws -> Set<UInt32> {
         guard state == .active, plan.session else { throw failure ?? ExternalLeaseFailure.invalidState }
         guard wanted != hosts || next != sites else { return [] }
-        let targets = next.sorted()
+        let sitesChanged = next != sites
+        // Only a changed set needs a new overlap check. The current set was
+        // validated before it was committed to this session.
+        let targets = sitesChanged ? next.sorted() : []
         guard targets.count <= Self.siteLimit, targets.allSatisfy({ (24...32).contains($0.prefixLength) }),
               zip(targets, targets.dropFirst()).allSatisfy({ !$0.contains($1.networkAddress) }) else {
             throw ExternalLeaseFailure.siteRejected
@@ -396,14 +399,23 @@ public final class ExternalLeaseTransaction {
             func route(_ cidr: IPv4CIDR, scoped: Bool) -> ExternalLeaseRoute {
                 .init(destination: cidr, gateway: topology.physical.gateway, interface: topology.physical.interface, scoped: scoped)
             }
-            let uncovered = try wanted.sorted().map(IPv4Address.init(rawValue:))
-                .filter { host in !targets.contains { $0.contains(host) } }
-                .map { route(try IPv4CIDR(address: $0, prefixLength: 32), scoped: true) }
-            let plannedSites = targets.map { route($0, scoped: false) }
-            let held = Set(owned.map(\.route)), planned = Set(plannedSites + uncovered)
-            let removals = owned.filter { !planned.contains($0.route) }
-            let newSites = plannedSites.filter { !held.contains($0) }
-            var newHosts = uncovered.filter { !held.contains($0) }
+            // A host covered by a site is still in hosts, but has no scoped row.
+            // Reconsider those hosts when site coverage changes. Ordinary browser
+            // batches only need to sort and expand the new addresses.
+            func covered(_ address: IPv4Address) -> Bool { next.contains { $0.contains(address) } }
+            let removals = owned.filter { item in
+                let block = item.route.destination
+                if !item.route.scoped { return !next.contains(block) }
+                return !wanted.contains(block.networkAddress.rawValue) || (sitesChanged && covered(block.networkAddress))
+            }
+            let newSites = targets.compactMap { sites.contains($0) ? nil : route($0, scoped: false) }
+            let candidates = sitesChanged ? wanted : wanted.subtracting(hosts)
+            var newHosts = try candidates.sorted().compactMap { raw -> ExternalLeaseRoute? in
+                let address = IPv4Address(rawValue: raw)
+                guard !covered(address) else { return nil }
+                if hosts.contains(raw), !sites.contains(where: { $0.contains(address) }) { return nil }
+                return route(try IPv4CIDR(address: address, prefixLength: 32), scoped: true)
+            }
             try checkLive()
             guard driver.drainEvents(), owned.allSatisfy({ driver.owns($0.token) }) else {
                 throw ExternalLeaseFailure.networkChanged
@@ -412,7 +424,7 @@ public final class ExternalLeaseTransaction {
             var snapshot = try driver.observe()
             try checkSnapshot(snapshot)
             // Judge every new row against the table as it will be after the removals.
-            let clear = snapshot.removing(Set(removals.compactMap(\.row)))
+            let clear = removals.isEmpty ? snapshot : snapshot.removing(Set(removals.compactMap(\.row)))
             guard try reviewed(newSites, observation: clear, else: .siteRejected) == newSites else {
                 throw ExternalLeaseFailure.siteRejected
             }
@@ -421,16 +433,24 @@ public final class ExternalLeaseTransaction {
                 throw ExternalLeaseFailure.routeRejected
             }
             let verdicts = try ExternalPlanner.reviewEach(newHosts.map(\.destination), observation: clear, now: uptime())
-            let refused = Set(zip(newHosts, verdicts).compactMap { item, verdict -> UInt32? in
+            guard verdicts.count == newHosts.count else { throw ExternalLeaseFailure.routeRejected }
+            var refused = Set<UInt32>()
+            for (item, verdict) in zip(newHosts, verdicts) {
                 let host = item.destination.networkAddress
-                let taken = clear.routes.contains { $0.destination.prefixLength > 1 && $0.destination.contains(host) }
-                if case .success = verdict, !taken { return nil }
-                return host.rawValue
-            })
+                guard case .success(let proposal) = verdict,
+                      !clear.routes.contains(where: { $0.destination.prefixLength > 1 && $0.destination.contains(host) }) else {
+                    refused.insert(host.rawValue)
+                    continue
+                }
+                // Check the verdict from this exact snapshot, without planning it
+                // a second time. install() still reviews the final pre-write table.
+                guard ExternalLeaseRoute(proposal, scoped: true) == item else { throw ExternalLeaseFailure.networkChanged }
+                guard proposal.disposition == .wouldAdd else { throw ExternalLeaseFailure.routeRejected }
+            }
             // One that the session already holds was fine before, so the network has changed.
             guard refused.isDisjoint(with: hosts) else { throw ExternalLeaseFailure.routeRejected }
             newHosts.removeAll { refused.contains($0.destination.networkAddress.rawValue) }
-            guard try reviewed(newHosts, observation: clear) == newHosts else { throw ExternalLeaseFailure.routeRejected }
+            if !newHosts.isEmpty { try clear.checkFresh(now: uptime()) }
             let kept = wanted.subtracting(refused)
             guard !removals.isEmpty || !newSites.isEmpty || !newHosts.isEmpty else {
                 hosts = kept; sites = next
