@@ -7,6 +7,7 @@ import NetworkExtension
 import ProviderConfiguration
 import PolicyCore
 import WireGuardKit
+import WireGuardKitGo
 
 final class Flag: @unchecked Sendable {
     private let lock = NSLock(); private var flag = true
@@ -214,7 +215,54 @@ struct PacketFlowHarness {
             let packets = (0..<300).map { packet(UInt8($0 & 255)) }; p.packetFlow.inject(packets)
             wait { p.packetFlow.packets.count == 300 }; b.stop(); precondition(p.packetFlow.packets == packets)
         }
-        precondition(scenarios == 21)
-        print("packet-flow-harness=PASS scenarios=21 queue_tun_cabi=ACTUAL upstream_parser=ACTUAL admission=ACTUAL framework_models_engine=TEST_DOUBLES network=NOT_APPLIED")
+        try scenario("old-callback-cannot-consume-next-read") {
+            let p = NEPacketTunnelProvider(), traffic = Traffic()
+            let b = try start(p, traffic: traffic)
+            wait { p.packetFlow.readIsPending }; p.packetFlow.inject([packet(1)])
+            wait { p.packetFlow.readIsPending && traffic.values == [64, 64] }
+            p.packetFlow.replayOld(packet(99))
+            p.packetFlow.inject([packet(2)])
+            wait { traffic.values == [128, 128] }; b.stop()
+            precondition(p.packetFlow.packets == [packet(1), packet(2)])
+        }
+        try scenario("mixed-sizes-and-drops-keep-order") {
+            let p = NEPacketTunnelProvider(), traffic = Traffic()
+            let b = try start(p, traffic: traffic)
+            let packets = (0..<160).map { index -> Data in
+                let size = [20, 1420, 83, 51, 576, 844, 513, 71][index % 8]
+                var data = Data(repeating: UInt8(index), count: size)
+                data[0] = 0x45; data[2] = UInt8(size >> 8); data[3] = UInt8(size & 255)
+                return data
+            }
+            let bytes = packets.reduce(0) { $0 + $1.count }
+            var bad = packet(); bad[3] = 63
+            wait { p.packetFlow.readIsPending }
+            p.packetFlow.inject(packets.flatMap { [$0, bad] })
+            wait { traffic.values == [bytes, bytes] }; b.stop()
+            precondition(p.packetFlow.packets == packets)
+        }
+        try scenario("revoke-on-first-delivery-stops-the-burst") {
+            let p = NEPacketTunnelProvider(), live = Flag(), errors = Failures()
+            let b = try SplitterPacketFlowBackend.start(provider: p, configuration: native().makeConfiguration(servers: [nil]),
+                mtu: 1420, isCurrent: { live.value }, refuse: { _ in nil },
+                count: { _, received in if received > 0 { live.revoke() } }, failure: { errors.add($0) })
+            wait { p.packetFlow.readIsPending }
+            p.packetFlow.inject((0..<128).map { packet(UInt8($0)) })
+            wait { !errors.values.isEmpty }; b.stop()
+            precondition(errors.values == [.stale] && p.packetFlow.packets == [packet(0)])
+        }
+        try scenario("batch-abi-rejects-invalid-bounds-and-stopped-handle") {
+            let handle = wgTurnOnPacketFlow("fixture", 1420)
+            precondition(handle >= 0)
+            var out = [UInt8](repeating: 0, count: 1420), sizes = [UInt16](repeating: 0, count: 9)
+            precondition(wgReadPacketFlowBatch(handle, &out, 1419, &sizes, 1) == -1)
+            precondition(wgReadPacketFlowBatch(handle, &out, 1420, &sizes, 0) == -1)
+            precondition(wgReadPacketFlowBatch(handle, &out, 1420, &sizes, 9) == -1)
+            precondition(wgReadPacketFlowBatch(handle, &out, 1420, nil, 1) == -1)
+            wgTurnOffPacketFlow(handle)
+            precondition(wgReadPacketFlowBatch(handle, &out, 1420, &sizes, 8) == -1)
+        }
+        precondition(scenarios == 25)
+        print("packet-flow-harness=PASS scenarios=25 queue_tun_cabi=ACTUAL upstream_parser=ACTUAL admission=ACTUAL framework_models_engine=TEST_DOUBLES network=NOT_APPLIED")
     }
 }

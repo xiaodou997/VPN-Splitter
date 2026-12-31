@@ -12,6 +12,7 @@ import (
 // owns at most one additional caller buffer; no per-packet goroutines are created.
 // Close discards queued plaintext and wakes all waiters. This is not zeroization.
 const packetFlowQueueCapacity = 32
+const packetFlowBatchLimit = 8
 
 var errPacketFlowInput = errors.New("invalid packet flow input")
 
@@ -35,6 +36,7 @@ type packetFlowQueue struct {
 	packets [packetFlowQueueCapacity][]byte
 	head    int
 	count   int
+	spares  int // cleared slots immediately following the count live packets
 	mtu     int
 	closed  bool
 }
@@ -62,14 +64,40 @@ func (q *packetFlowQueue) put(packet []byte) error {
 	if q.closed {
 		return io.ErrClosedPipe
 	}
-	q.packets[(q.head+q.count)%len(q.packets)] = append([]byte(nil), packet...)
+	tail := (q.head + q.count) % len(q.packets)
+	storage := q.packets[tail]
+	if q.spares > 0 {
+		q.spares--
+	}
+	if cap(storage) < len(packet) {
+		if storage != nil {
+			q.packets[tail] = nil // release the smaller slot before allocating its replacement
+		}
+		storage = make([]byte, len(packet))
+	}
+	storage = storage[:len(packet)]
+	copy(storage, packet)
+	q.packets[tail] = storage
 	q.count++
-	q.changed.Broadcast()
+	if q.count == 1 {
+		q.changed.Broadcast() // readers only wait on an empty queue
+	}
 	return nil
 }
 
 // A too-small destination does not consume the pending packet.
 func (q *packetFlowQueue) read(destination []byte) (int, error) {
+	var size [1]uint16
+	_, err := q.readBatch(destination, size[:])
+	return int(size[0]), err
+}
+
+// Wait only for the first packet. Copy whole packets in FIFO order and leave
+// the next one pending if either the byte buffer or the size table is full.
+func (q *packetFlowQueue) readBatch(destination []byte, sizes []uint16) (int, error) {
+	if len(sizes) == 0 {
+		return 0, io.ErrShortBuffer
+	}
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	for !q.closed && q.count == 0 {
@@ -78,22 +106,50 @@ func (q *packetFlowQueue) read(destination []byte) (int, error) {
 	if q.closed {
 		return 0, io.EOF
 	}
-	packet := q.packets[q.head]
-	if len(destination) < len(packet) {
+	if len(destination) < len(q.packets[q.head]) {
 		return 0, io.ErrShortBuffer
 	}
-	n := copy(destination, packet)
-	q.packets[q.head] = nil
-	q.head = (q.head + 1) % len(q.packets)
-	q.count--
-	q.changed.Broadcast()
+	wasFull := q.count == len(q.packets)
+	n := 0
+	for q.count > 0 && n < len(sizes) {
+		packet := q.packets[q.head]
+		if len(packet) > len(destination) {
+			break
+		}
+		copy(destination, packet)
+		destination = destination[len(packet):]
+		sizes[n] = uint16(len(packet))
+		n++
+		q.packets[q.head] = nil
+		q.head = (q.head + 1) % len(q.packets)
+		q.count--
+		q.recycle(packet)
+	}
+	if wasFull {
+		q.changed.Broadcast() // producers only wait on a full queue
+	}
 	return n, nil
+}
+
+// Reuse at most one batch, and never more slots than the remaining backlog.
+// Each read frees one slot, so at most one spare needs to be dropped per read.
+func (q *packetFlowQueue) recycle(packet []byte) {
+	end := q.head + q.count + q.spares
+	if q.spares > q.count {
+		q.packets[(end-1)%len(q.packets)] = nil
+		q.spares--
+	} else if q.spares < q.count && q.spares < packetFlowBatchLimit {
+		clear(packet)
+		q.packets[end%len(q.packets)] = packet[:0]
+		q.spares++
+	}
 }
 
 func (q *packetFlowQueue) close() {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	q.closed = true
+	q.spares = 0
 	for index := range q.packets {
 		q.packets[index] = nil
 	}

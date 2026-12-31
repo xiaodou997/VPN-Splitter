@@ -144,6 +144,23 @@ func wgReadPacketFlow(handle int32, buffer *C.uint8_t, capacity int32) int32 {
 	return int32(n)
 }
 
+// Returns the number of lengths written. Their sum fits in the caller's
+// single packet buffer. Neither the bytes nor the length table escape.
+//
+//export wgReadPacketFlowBatch
+func wgReadPacketFlowBatch(handle int32, buffer *C.uint8_t, capacity int32, sizes *C.uint16_t, limit int32) int32 {
+	flow := findPacketFlow(handle)
+	if flow == nil || buffer == nil || capacity != int32(flow.mtu) || sizes == nil || limit < 1 || limit > packetFlowBatchLimit {
+		return -1
+	}
+	n, err := flow.output.readBatch(unsafe.Slice((*byte)(unsafe.Pointer(buffer)), int(capacity)),
+		unsafe.Slice((*uint16)(unsafe.Pointer(sizes)), int(limit)))
+	if err != nil {
+		return -1
+	}
+	return int32(n)
+}
+
 //export wgWritePacketFlow
 func wgWritePacketFlow(handle int32, buffer *C.uint8_t, length int32) int32 {
 	flow := findPacketFlow(handle)
@@ -154,7 +171,7 @@ func wgWritePacketFlow(handle int32, buffer *C.uint8_t, length int32) int32 {
 	case nil:
 		return length
 	case errPacketFlowInput:
-		return 0 // not one whole IPv4 packet: dropped, the flow stays usable
+		return 0 // not one whole IP packet: dropped, the flow stays usable
 	default:
 		return -1
 	}

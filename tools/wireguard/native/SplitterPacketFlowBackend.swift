@@ -96,7 +96,8 @@ private final class PacketPump: @unchecked Sendable {
     private let lock = NSLock()
     private let closing = DispatchGroup()
     private var handle: Int32?
-    private var pendingRead: UUID?
+    private var readSequence: UInt64 = 0
+    private var pendingRead: UInt64?
     private let input = DispatchQueue(label: "vpnsplitter.packet-flow.input")
     private let output = DispatchQueue(label: "vpnsplitter.packet-flow.output")
     private let shutdown = DispatchQueue(label: "vpnsplitter.packet-flow.shutdown")
@@ -129,7 +130,12 @@ private final class PacketPump: @unchecked Sendable {
         guard let expected = active() else { return }
         lock.lock()
         guard handle == expected, pendingRead == nil else { lock.unlock(); return }
-        let token = UUID(); pendingRead = token
+        // The callback captures this pump. Its sequence never has to identify
+        // a different pump, even when an old callback arrives after restart.
+        guard readSequence < .max else { lock.unlock(); fail(.packetRead); return }
+        readSequence += 1
+        let token = readSequence
+        pendingRead = token
         lock.unlock()
         flow.readPackets { [weak self] packets, protocols in
             guard let self else { return }
@@ -143,10 +149,12 @@ private final class PacketPump: @unchecked Sendable {
             // carry is lost like on any other link; it must not end the connection.
             self.input.async {
                 var sent = 0
-                for (packet, family) in zip(packets, protocols) where [AF_INET, AF_INET6].contains(family.int32Value) && (20...self.mtu).contains(packet.count) {
+                for index in 0..<min(packets.count, protocols.count) {
+                    let packet = packets[index], family = protocols[index].int32Value
+                    guard family == AF_INET || family == AF_INET6, (20...self.mtu).contains(packet.count) else { continue }
                     guard self.active() == expected else { return }
                     if let answer = self.refuse(packet) {
-                        if !answer.isEmpty { _ = self.deliver(answer, family.int32Value, expected) }
+                        if !answer.isEmpty { _ = self.deliver(answer, family, expected) }
                         continue
                     }
                     let written = packet.withUnsafeBytes { raw -> Int32 in
@@ -162,14 +170,24 @@ private final class PacketPump: @unchecked Sendable {
     }
     private func writeLoop() {
         var buffer = [UInt8](repeating: 0, count: mtu)
-        while let expected = active() {
-            let length = buffer.withUnsafeMutableBufferPointer {
-                wgReadPacketFlow(expected, $0.baseAddress, Int32($0.count))
+        withUnsafeTemporaryAllocation(of: UInt16.self, capacity: 8) { sizes in
+            while let expected = active() {
+                let packets = buffer.withUnsafeMutableBufferPointer {
+                    wgReadPacketFlowBatch(expected, $0.baseAddress, Int32($0.count), sizes.baseAddress, Int32(sizes.count))
+                }
+                guard packets > 0, packets <= sizes.count else { fail(.packetRead); return }
+                var offset = 0
+                for index in 0..<Int(packets) {
+                    let length = Int(sizes[index])
+                    guard length >= 20, length <= mtu - offset else { fail(.packetRead); return }
+                    guard active() == expected else { return }
+                    let family = buffer[offset] >> 4 == 6 ? AF_INET6 : AF_INET
+                    let packet = Data(buffer[offset..<(offset + length)])
+                    guard deliver(packet, family, expected) else { return }
+                    count(0, length)
+                    offset += length
+                }
             }
-            guard length >= 20, length <= mtu else { fail(.packetRead); return }
-            guard active() == expected else { return }
-            guard deliver(Data(buffer.prefix(Int(length))), buffer[0] >> 4 == 6 ? AF_INET6 : AF_INET, expected) else { return }
-            count(0, Int(length))
         }
     }
     /// Serializes this synchronous write with handle revocation. Late readPackets

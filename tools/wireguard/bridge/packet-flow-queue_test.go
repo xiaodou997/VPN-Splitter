@@ -249,3 +249,108 @@ func TestFlowConcurrentCloseAndIO(t *testing.T) {
 	q.close()
 	workers.Wait()
 }
+
+func TestFlowBatchKeepsWholePackets(t *testing.T) {
+	q := flowQueue(t)
+	packets := [][]byte{flowPacket(60, 7), flowPacket(1420, 8), flowPacket(80, 9)}
+	for _, p := range packets {
+		if err := q.put(p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dst := make([]byte, 1420)
+	var sizes [packetFlowBatchLimit]uint16
+	if _, err := q.readBatch(dst, nil); err != io.ErrShortBuffer {
+		t.Fatal("missing table accepted")
+	}
+	for _, p := range packets {
+		if _, err := q.readBatch(dst[:len(p)-1], sizes[:]); err != io.ErrShortBuffer {
+			t.Fatal("short destination accepted")
+		}
+		n, err := q.readBatch(dst, sizes[:])
+		if err != nil || n != 1 || int(sizes[0]) != len(p) || !bytes.Equal(dst[:len(p)], p) {
+			t.Fatal("partial, missing, or reordered packet")
+		}
+	}
+}
+
+func TestFlowBatchWrapAndStorage(t *testing.T) {
+	q := flowQueue(t)
+	var pending [][]byte
+	// Repeatedly fill, then drain in variable batches across the end of the ring.
+	// Alternate between bigger and smaller packets to exercise recycled storage.
+	lengths := []int{64, 80, 128, 20, 40, 60, 56, 64, 60, 1420, 1379, 20, 512}
+	dst := make([]byte, 1420)
+	var sizes [packetFlowBatchLimit]uint16
+	next := 0
+	for round := 0; round <= 5*packetFlowQueueCapacity; round++ {
+		for len(pending) < packetFlowQueueCapacity {
+			p := flowPacket(lengths[next%len(lengths)], byte(next))
+			next++
+			pending = append(pending, p)
+			if err := q.put(p); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for len(pending) > round%packetFlowQueueCapacity {
+			limit := 1 + (round+len(pending))%len(sizes)
+			n, err := q.readBatch(dst, sizes[:limit])
+			if err != nil || n <= 0 || n > limit || n > len(pending) {
+				t.Fatal("invalid batch size")
+			}
+			used := 0
+			for i, p := range pending[:n] {
+				if int(sizes[i]) != len(p) || !bytes.Equal(dst[used:used+len(p)], p) {
+					t.Fatal("framing or order changed")
+				}
+				used += len(p)
+			}
+			pending = pending[n:]
+			if n < limit && len(pending) > 0 && used+len(pending[0]) <= len(dst) {
+				t.Fatal("left a ready packet behind")
+			}
+			if q.count != len(pending) || q.spares > q.count || q.spares > packetFlowBatchLimit || q.count+q.spares > len(q.packets) {
+				t.Fatal("storage bound exceeded")
+			}
+			for i := q.count; i < len(q.packets); i++ {
+				p := q.packets[(q.head+i)%len(q.packets)]
+				if i < q.count+q.spares {
+					if len(p) != 0 || cap(p) == 0 || cap(p) > q.mtu || !bytes.Equal(p[:cap(p)], make([]byte, cap(p))) {
+						t.Fatal("uncleared spare")
+					}
+				} else if p != nil {
+					t.Fatal("storage retained past backlog")
+				}
+			}
+		}
+	}
+}
+
+func TestFlowBatchMaximumMTUAndClose(t *testing.T) {
+	q, err := newPacketFlowQueue(65535)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer q.close()
+	dst := make([]byte, 65535)
+	var sizes [packetFlowBatchLimit]uint16
+	p := flowPacket(65535, 1)
+	for i := 0; i < 2; i++ {
+		if err := q.put(p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	n, err := q.readBatch(dst, sizes[:])
+	if err != nil || n != 1 || sizes[0] != 65535 || !bytes.Equal(dst, p) || q.spares != 1 {
+		t.Fatal("maximum packet lost")
+	}
+	q.close()
+	if _, err := q.readBatch(dst, sizes[:]); err != io.EOF {
+		t.Fatal("read past close")
+	}
+	for _, p := range q.packets {
+		if p != nil {
+			t.Fatal("storage retained on close")
+		}
+	}
+}

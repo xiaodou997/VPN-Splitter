@@ -10,5 +10,8 @@ int32_t wgPacketFlowHandshake(int32_t handle);
 int32_t wgRefreshPacketFlow(int32_t handle, const char *endpoints);
 void wgTurnOffPacketFlow(int32_t handle);
 int32_t wgReadPacketFlow(int32_t handle, uint8_t *buffer, int32_t capacity);
+// Read 1..limit whole packets into one MTU. Returns their count, or -1.
+// sizes has limit entries (1..8). Waits only for the first packet.
+int32_t wgReadPacketFlowBatch(int32_t handle, uint8_t *buffer, int32_t capacity, uint16_t *sizes, int32_t limit);
 int32_t wgWritePacketFlow(int32_t handle, const uint8_t *buffer, int32_t length);
 #endif
