@@ -77,7 +77,11 @@ final class SplitProduct: ObservableObject {
             subscriptions.append(changes.sink { [weak self] _ in self?.objectWillChange.send(); self?.signal.poke() })
         }
         let saved = lists.onSaved
-        lists.onSaved = { [weak tunnel] in saved?(); tunnel?.programs.poke() }
+        lists.onSaved = { [weak tunnel, weak split] in
+            if split?.nextDNS != nil { split?.chooseDNS(nil) }
+            saved?()
+            tunnel?.programs.poke()
+        }
         followStops()
         adoptEarlierChoice()
     }
@@ -116,6 +120,7 @@ final class SplitProduct: ObservableObject {
 
     func look(at source: SplitSource) {
         guard sources.contains(source), !removal.locked else { return }
+        if source != self.source, split.nextDNS != nil { split.chooseDNS(nil) }
         hint = nil; memory.source = source; self.source = source
     }
     /// What is on, or on its way there. One at a time.
@@ -361,9 +366,9 @@ final class SplitProduct: ObservableObject {
         }
     }
     var webApplies: Bool {
-        source == .app && webRecognition && effect.ordered && effect.rules.contains {
+        source == .app && webRecognition && effect.ordered && (split.dnsCounts != nil || effect.rules.contains {
             ($0.kind == .domain || $0.kind == .domainSuffix) && $0.path(way) == .direct
-        }
+        })
     }
     var tryIPv6: Bool {
         get { split.routes.ipv6.enabled }

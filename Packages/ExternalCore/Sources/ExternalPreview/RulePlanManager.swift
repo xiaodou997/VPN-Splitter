@@ -168,6 +168,10 @@ struct RuleOverview: View {
                     SplitFact(title: path.name, value: L("\(rows.count) 条启用") + (counts.isEmpty ? "" : L(" · 匹配 \(total) 次")))
                 }
             }
+            if product.source == .app, let dns = product.split.dnsCounts {
+                Text(L("直连 DNS 试用 · 本地回答 \(dns.local) 次，回退 \(dns.fallback) 次，沿用原解析 \(dns.original) 次。"))
+                    .font(.callout.monospacedDigit()).fixedSize(horizontal: false, vertical: true)
+            }
             if product.webApplies, let stats = product.split.webCounts {
                 if let six = stats.confirmedIPv6 {
                     Text(L("网页直连规则确认次数　IPv4 \(stats.confirmed - six) · IPv6 \(six)"))

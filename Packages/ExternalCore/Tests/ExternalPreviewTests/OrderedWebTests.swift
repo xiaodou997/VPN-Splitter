@@ -36,6 +36,49 @@ private final class WebSocketFixture: NameListening, @unchecked Sendable {
         return row
     }
 
+    func testSelectedDNSOriginalExceptionsFallbackAndOneRunOnly() async throws {
+        let f = ApplicationFixture(); defer { f.cleanup() }
+        f.network.tunnelIndex = 42
+        let split = f.make(), socket = WebSocketFixture()
+        split.webServices = socket.services
+        try await f.authorize(split)
+        let group = ExternalSavedRule(kind: .geoSite, target: "bilibili-v1")
+        let exception = ExternalSavedRule(kind: .domain, target: "private.bilivideo.com", routing: .init(.vpn))
+        let list = ApplicationFixture.saved([exception, group])
+        let plan = try SelectedDNS(list.list, bases: ["bilivideo.com"])
+        split.chooseDNS(plan)
+        let local = ManagedSiteAddresses(ipv4: [.init(rawValue: 0x03040506)])
+        let ordinary = ManagedSiteAddresses(ipv4: [.init(rawValue: 0x02030405)])
+        split.directDNS = { q, _ in
+            XCTAssertNotEqual(q.name, "private.bilivideo.com")
+            return q.name == "offline.bilivideo.com" ? nil : q.answer(local)
+        }
+        split.start(list) { try ApplicationSelection(list) }
+        try await f.wait(split, .running)
+        XCTAssertNil(split.nextDNS)
+        XCTAssertEqual(f.network.asking?.names, ["bilivideo.com"])
+        for name in ["video.bilivideo.com", "private.bilivideo.com", "offline.bilivideo.com"] {
+            let query = try XCTUnwrap(NameQuery(ManagedDNSMessage.question(name, .ipv4, id: 12)))
+            let result = await socket.ask(query)
+            XCTAssertEqual(result, query.answer(name.hasPrefix("video.") ? local : ordinary))
+        }
+        for _ in 0..<100 where split.dnsCounts?.fallback != 1 { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(split.dnsCounts, DNSCounts(local: 1, fallback: 1, original: 1))
+        XCTAssertTrue(f.network.sites.isEmpty)
+        split.stop()
+        try await f.wait(split, .idle)
+        XCTAssertNil(f.network.asking)
+        XCTAssertNil(split.dnsCounts)
+        XCTAssertFalse(socket.works)
+        split.start(list) { try ApplicationSelection(list) }
+        try await f.wait(split, .running)
+        XCTAssertNil(f.network.asking)
+        XCTAssertNil(split.dnsCounts)
+        split.stop()
+        try await f.wait(split, .idle)
+        XCTAssertTrue(f.routes.isClean)
+    }
+
     func testWaitingDNSGetsOneImmediateReceiptThenRearmsTheAddressQueue() async throws {
         let f = ApplicationFixture(); defer { f.cleanup() }
         f.network.tunnelIndex = 42

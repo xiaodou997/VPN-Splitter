@@ -70,6 +70,15 @@ final class ScreenTests: XCTestCase {
             try await house.until { product.current == nil && !product.tunnel.locked && power.state == .off }
         }
 
+        if only == "dns-" {
+            let group = ExternalSavedRule(kind: .geoSite, target: "bilibili-v1")
+            try product.editor.add([group])
+            try await house.saved()
+            let list = try XCTUnwrap(product.lists.currentList(.except, source: .app))
+            product.split.chooseDNS(try SelectedDNS(list, bases: ["bilivideo.com", "hdslb.com"]))
+            try await draw("dns-chooser", DNSChooser(product: product, list: list), width: 500)
+            return
+        }
         if only == "geosite-" {
             var draft = RuleDraft(original: nil, kind: .geoSite, way: .except)
             draft.group = "bilibili-v1"

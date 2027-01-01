@@ -9,6 +9,10 @@ import ProviderConfiguration
 /// Name checks for an ordered external application session. Has no API
 /// to add routes. A forwarded answer is never synthesized or stripped of HTTPS records.
 @MainActor final class OrderedWebSession {
+    private let selectedDNS: SelectedDNS?
+    private var direct: PhysicalDNS.Send?
+    private var inFlight: [UUID: Task<Data?, Never>] = [:]
+    private(set) var dnsCounts: DNSCounts?
     private let domains: [String]
     private let bases: [String]
     private let services: NameServices
@@ -43,11 +47,19 @@ import ProviderConfiguration
     }
 
     init?(_ selection: ApplicationSelection, tunnel: UInt32?, services: NameServices = .system,
+          selectedDNS: SelectedDNS? = nil, direct: PhysicalDNS.Send? = nil,
           resolve: @escaping SiteLookup.Resolve = ExternalSystemResolver.resolveIPv4,
           resolve6: @escaping SiteLookup6.Resolve = ExternalSystemResolver.siteIPv6) throws {
+        if let selectedDNS {
+            guard selectedDNS.list == selection.sourceList, selection.way == .except,
+                  selection.order == selectedDNS.list.enabledRules else { throw ApplicationSplitFailure.web }
+            dnsCounts = DNSCounts()
+        }
+        self.selectedDNS = selectedDNS
+        self.direct = direct
         let sites = selection.order.filter { $0.path(.except) == .direct }
         domains = Set(sites.filter { $0.kind == .domain }.map(\.target)).sorted()
-        bases = Set(sites.filter { $0.kind == .domainSuffix }.map(\.target)).sorted()
+        bases = Set(sites.filter { $0.kind == .domainSuffix }.map(\.target)).union(selectedDNS?.bases ?? []).sorted()
         guard !domains.isEmpty || !bases.isEmpty else { return nil }
         guard selection.way == .except, let tunnel, tunnel != 0,
               domains.count <= ExternalSites.maximumNames, bases.count <= Wildcard.maximum else {
@@ -69,6 +81,10 @@ import ProviderConfiguration
         joined = true
         guard opened == baseline else { throw ApplicationSplitFailure.network }
         try Task.checkCancellation()
+        if selectedDNS != nil, direct == nil {
+            let resolver = PhysicalDNS(baseline)
+            direct = { await resolver.send($0, own: $1) }
+        }
         let socket = try services.listen { [weak self] query in
             await self?.answer(query) ?? query.failure
         }
@@ -76,10 +92,39 @@ import ProviderConfiguration
         try await routes.answer(bases, port: socket.port)
     }
 
+    private func resolveQuestion(_ query: NameQuery, own: NameServer) async -> Data? {
+        guard let selectedDNS, let direct else { return await services.forward(query, own) }
+        if let clean = selectedDNS.question(query, id: UInt16.random(in: .min ... .max)) {
+            if inFlight.count < 16, lastReceipt.map({ ContinuousClock.now - $0 < .seconds(2) }) == true {
+                let id = UUID()
+                let task = Task { await direct(clean, own) }
+                inFlight[id] = task
+                let bytes = await task.value
+                inFlight[id] = nil
+                guard !closed, !task.isCancelled, !Task.isCancelled else { return nil }
+                if let bytes, let reply = SelectedDNS.accepted(bytes, for: clean, original: query) {
+                    dnsCounts?.local += 1
+                    return reply
+                }
+            }
+            dnsCounts?.fallback += 1
+        } else {
+            dnsCounts?.original += 1
+        }
+        guard !closed, !Task.isCancelled else { return nil }
+        return await services.forward(query, own)
+    }
+
+    func cancelDirect() {
+        direct = nil
+        for task in inFlight.values { task.cancel() }
+        inFlight.removeAll()
+    }
+
     private func answer(_ query: NameQuery) async -> Data {
         guard !closed, let listener, Wildcard.base(of: query.name, in: bases) != nil else { return query.refusal }
         let own = NameServer("127.0.0.1", port: listener.port)
-        guard let reply = await services.forward(query, own), query.matches(reply) else { return query.failure }
+        guard let reply = await resolveQuestion(query, own: own), query.matches(reply) else { return query.failure }
         guard !closed else { return reply }
         let family: ManagedDNSMessage.Family
         switch query.kind {
@@ -210,6 +255,7 @@ import ProviderConfiguration
 
     func stop(_ routes: RouteSession) async throws {
         closed = true
+        cancelDirect()
         for item in waiting.values { item.timeout.cancel() }
         waiting = [:]
         lookup = nil

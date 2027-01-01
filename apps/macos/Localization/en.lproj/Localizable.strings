@@ -1195,3 +1195,17 @@
 "微博" = "Weibo";
 "百度" = "Baidu";
 "网易云音乐" = "NetEase Cloud Music";
+"直连 DNS 试用" = "Direct DNS trial";
+"下次开启分流时，选中域名及子域的 IPv4 查询可能通过 Wi-Fi 或有线网络在 VPN 外明文发送。本地网络和解析服务能看到查询的域名。" = "Next session, IPv4 lookups for these domains and their subdomains may travel unencrypted outside the VPN over Wi-Fi or Ethernet. The local network and resolver can see the names.";
+"只有能按规则确定直连时才尝试。前面的应用、地区或 IP 代理规则可能使查询沿用原解析。此选项不保证加速。" = "Only confirmed direct rules qualify. Earlier app, region or IP rules may keep the original resolver. Speed improvements are not guaranteed.";
+"请先添加直连的网站分类或通配符，并使用有序分流。单个精确域名不在试用范围内。" = "Add a direct website group or wildcard to an ordered plan first. Exact names alone do not qualify.";
+"搜索域名，例如 bilivideo.com" = "Search domains, e.g. bilivideo.com";
+"已选 %lld 个，含已有通配符共用 %lld / 16 个名额。" = "%lld selected, %lld / 16 slots used including existing wildcards.";
+"清空选择" = "Clear selection";
+"关闭试用" = "Disable trial";
+"仅下次试用" = "Try next session";
+"选择域名…" = "Choose Domains…";
+"本次已开启。在「连接与规则」查看回答与回退次数。" = "Active this session. See answers and fallbacks in Connections & Rules.";
+"下次开启时试用，已选 %lld 个域名。修改方案或切换来源后重置。" = "Next session only, %lld domains selected. Resets on plan changes or switching sources.";
+"仅用于「VPN 应用」的有序规则。先停止分流并打开网页域名识别。可为选定的直连网站尝试本地网络 DNS。" = "For ordered rules with a VPN app. Stop splitting and enable hostname recognition first. Try local DNS for selected direct websites.";
+"直连 DNS 试用 · 本地回答 %lld 次，回退 %lld 次，沿用原解析 %lld 次。" = "Direct DNS trial · %lld local answers, %lld fallbacks, %lld on the original resolver.";

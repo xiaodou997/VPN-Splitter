@@ -88,6 +88,12 @@ public struct NameLookup: Sendable {
         }
     }
 
+    /// One short, interface-bound attempt for an explicitly selected website.
+    public static func forwardOnce(_ query: NameQuery, to server: NameServer, interface: NWInterface) async -> Data? {
+        guard !Task.isCancelled else { return nil }
+        return await Question(server, interface).ask(query.message, timeout: 0.7) { query.matches($0) ? .some($0) : nil }
+    }
+
     /// Two rounds. One that refuses is not waited for.
     private func first<Value: Sendable>(_ ask: @escaping @Sendable (NameServer) async -> Value?) async -> Value? {
         let attempts = servers + servers
@@ -132,7 +138,7 @@ public struct NameLookup: Sendable {
             connection = NWConnection(host: NWEndpoint.Host(server.host), port: NWEndpoint.Port(rawValue: server.port) ?? 53, using: parameters)
         }
         /// Nil when nothing useful came back in time.
-        func ask(_ message: Data, _ read: @escaping Reader) async -> Value? {
+        func ask(_ message: Data, timeout: Double = NameLookup.limit, _ read: @escaping Reader) async -> Value? {
             await withTaskCancellationHandler {
                 await withCheckedContinuation { done in
                     queue.async { [self] in
@@ -144,7 +150,7 @@ public struct NameLookup: Sendable {
                             if error != nil { self?.finish(nil) }
                         })
                         receive(read)
-                        queue.asyncAfter(deadline: .now() + limit) { self.finish(nil) }
+                        queue.asyncAfter(deadline: .now() + timeout) { self.finish(nil) }
                     }
                 }
             } onCancel: { queue.async { self.finish(nil) } }

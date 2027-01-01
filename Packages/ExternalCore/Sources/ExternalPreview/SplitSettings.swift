@@ -168,6 +168,7 @@ private struct SplitAdvanced: View {
     @ObservedObject var product: SplitProduct
     @StateObject private var network = NetworkCheck()
     @State private var components = false
+    @State private var selectingDNS = false
     @State private var feedback: String?
     @Environment(\.openWindow) private var openWindow
     private var split: ApplicationSplit { product.split }
@@ -178,6 +179,12 @@ private struct SplitAdvanced: View {
         list.rules.removeAll { $0.kind == .ipCIDR6 }
         return .init(way: saved.way, revision: saved.revision, list: list)
     }
+    private var dnsDetail: String {
+        if split.dnsCounts != nil { return L("本次已开启。在「连接与规则」查看回答与回退次数。") }
+        if let selection = split.nextDNS { return L("下次开启时试用，已选 \(selection.bases.count) 个域名。修改方案或切换来源后重置。") }
+        return L("仅用于「VPN 应用」的有序规则。先停止分流并打开网页域名识别。可为选定的直连网站尝试本地网络 DNS。")
+    }
+
     private var hasApplications: Bool { list.flatMap { try? ApplicationSelection($0) }?.rules.isEmpty == false }
 
     var body: some View {
@@ -190,6 +197,17 @@ private struct SplitAdvanced: View {
             SplitSettingsRow(title: L("自动识别网页域名"), detail: L("混合规则中有直连网站时，临时接收通配符的 DNS 查询，在本机核对 TCP 80 和 443 的首个请求或握手，不保存内容。可与 IPv6 试用同时开启。遇到兼容问题时，先停止分流再关闭此项。")) {
                 Toggle(isOn: $product.webRecognition) { EmptyView() }.toggleStyle(SplitSwitchStyle())
                     .disabled(!product.canChangeNetworkOptions).accessibilityLabel("自动识别网页域名")
+            }
+            Divider()
+            SplitSettingsRow(title: L("直连 DNS 试用"), detail: dnsDetail) {
+                Button("选择域名…") { selectingDNS = true }
+                    .disabled(!product.canChangeNetworkOptions || product.source != .app ||
+                              !product.webRecognition || product.lists.busy)
+            }
+            .sheet(isPresented: $selectingDNS) {
+                if let current = product.lists.currentList(.except, source: .app) {
+                    DNSChooser(product: product, list: current)
+                }
             }
         }
         SplitSettingsGroup(name: L("应用")) {

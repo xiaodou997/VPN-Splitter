@@ -2,6 +2,8 @@
 
 ## 当前交付与下一步
 
+2027-01-01 · [EX-DNS-03 指定直连网站 DNS 试用](evidence/ex-dns-03-selected-websites.md)。1.8.0，默认关闭。只对一次外部有序会话中明确选择、规则可确认直连的普通 A 查询试用物理网络 DNS。保留全局 DNS 和原 VPN。真实查询路径、CDN 调度和播放性能待现场验证。下一阶段对照 QUIC、双栈和转发开销。
+
 2027-01-01 · [RULE-SITE-01 网站分类](evidence/rule-site-01-website-groups.md)。1.7.0 内置 16 个服务分类和 1 个国内精选合集，沿用全表首次匹配。仅按可核对的域名判断，不改 DNS。下一步评估 DNS 和 CDN 调度，真实出口和播放表现待验证。
 
 2027-01-01 · [EX-DIAG-02 实时连接](evidence/ex-diag-02-live-connections.md)。1.6.0 首先支持「VPN 应用」有序分流下按需观察新连接、筛选和从域名预填规则。跟随原 VPN 的连接没有下载统计。签名版真机验证待做。后续按[分阶段设计](adr/ADR-EX-DIAG-02-live-connections.md)推进网站分类、DNS 和 CDN 调度、协议与性能对照、网站诊断。

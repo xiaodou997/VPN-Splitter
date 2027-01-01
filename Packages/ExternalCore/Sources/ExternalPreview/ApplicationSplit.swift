@@ -237,9 +237,17 @@ final class ApplicationSplit: ObservableObject {
         guard phase == .idle, webRecognition != enabled else { return }
         defaults.set(enabled, forKey: Self.webKey)
         webRecognition = enabled
+        if !enabled { nextDNS = nil }
     }
     @Published private(set) var webCounts: WebCounts?
     @Published private(set) var webQueries = 0
+    @Published private(set) var nextDNS: SelectedDNS?
+    @Published private(set) var dnsCounts: DNSCounts?
+    func chooseDNS(_ selection: SelectedDNS?) {
+        guard phase == .idle, webRecognition else { return }
+        nextDNS = selection
+    }
+    var directDNS: PhysicalDNS.Send?
     var webServices: NameServices = .system
     private var web: OrderedWebSession?
     @Published private(set) var sourceHits: [Int] = []
@@ -515,6 +523,8 @@ final class ApplicationSplit: ObservableObject {
             }
             show(review)
         }
+        let dns = nextDNS?.list == selection.sourceList && selection.way == .except ? nextDNS : nil
+        nextDNS = nil
         self.selection = selection
         sourceHits = []
         orderedHits = nil
@@ -539,7 +549,8 @@ final class ApplicationSplit: ObservableObject {
                 let watchesWildcards = selection.destinations.contains { $0.kind == .domainSuffix }
                 let tunnel6 = selection.dual ? initial.vpn.linkIndex : nil
                 guard !selection.dual || (generation != nil && tunnel6 != nil) else { throw ApplicationSplitFailure.ipv6Unavailable }
-                web = try webRecognition ? OrderedWebSession(selection, tunnel: initial.vpn.linkIndex, services: webServices) : nil
+                web = try webRecognition ? OrderedWebSession(selection, tunnel: initial.vpn.linkIndex, services: webServices,
+                                                             selectedDNS: dns, direct: directDNS) : nil
                 let fresh = try await resolve(selection)
                 let checked: ApplicationFlowPlan
                 if let review { checked = try review.rechecked(fresh, interfaceIndex: index, ipv6Tunnel: tunnel6) }
@@ -650,6 +661,7 @@ final class ApplicationSplit: ObservableObject {
                             supportsWebReferences = response.supportsWebReferences == true
                             try await web.start(routes, baseline: initial)
                         }
+                        if dnsCounts != web.dnsCounts { dnsCounts = web.dnsCounts }
                         if webQueries != web.queries { webQueries = web.queries }
                     }
                     if let snapshot, let generation, !routes.ipv6.ready {
@@ -749,6 +761,7 @@ final class ApplicationSplit: ObservableObject {
             return
         }
         guard canStop else { return }
+        web?.cancelDirect()
         phase = .stopping
         job?.cancel()
     }
@@ -805,6 +818,7 @@ final class ApplicationSplit: ObservableObject {
         guard let port else { return }
         if let failure { log(failure) }
         reason = failure
+        web?.cancelDirect()
         phase = .stopping
         changes?.stop()
         let id = pending
@@ -819,6 +833,7 @@ final class ApplicationSplit: ObservableObject {
                 web = nil
                 webCounts = nil
                 webQueries = 0
+                dnsCounts = nil
                 ipv6ApplicationHits = []
                 respondingFlows = []
                 scopeCount = 0
