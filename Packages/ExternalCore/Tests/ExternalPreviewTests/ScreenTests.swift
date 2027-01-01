@@ -94,9 +94,12 @@ final class ScreenTests: XCTestCase {
             row.path = .direct
             row.bytes = 2345678
             let other = LiveConnection(source: "org.example.Browser", hostname: "images.example.org", region: "AU",
-                                       udp: true, ipv6: false, rule: nil, uncertain: false)
+                                       udp: true, ipv6: false, rule: nil, uncertain: false, udp443: true)
+            var six = LiveConnection(source: "org.example.Browser", hostname: "cdn.example.org", region: "CN",
+                                     udp: true, ipv6: true, rule: nil, uncertain: true, udp443: true)
+            six.ipv6PathUnavailable = true
             try await draw("live-connections", LiveConnectionsPanel(product: product, split: product.split,
-                           connections: [row, other], speeds: LiveRates(), failed: false, draft: .constant(nil)),
+                           connections: [row, other, six], speeds: LiveRates(), failed: false, draft: .constant(nil)),
                            width: 870, height: 540)
             return
         }

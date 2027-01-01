@@ -387,12 +387,14 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
             let observer: ((String?, Int?, Bool) -> Void)? = ticket.monitor.map { monitor in
                 { region, row, uncertain in
                     ticket.sample = monitor.add(.init(source: identifier, hostname: LiveMonitor.domain(match.hostname),
-                        region: region, udp: flow is NEAppProxyUDPFlow, ipv6: ticket.ipv6 != nil, rule: row, uncertain: uncertain))
+                        region: region, udp: flow is NEAppProxyUDPFlow, ipv6: ticket.ipv6 != nil, rule: row, uncertain: uncertain,
+                        udp443: match.firstPortIs443))
                 }
             }
             let ipv6 = ticket.ipv6
             switch match.way(match.first, paths: RelayTunnel.shared.paths, ipv6: ipv6,
-                             missingName: { missing = true }, matched: counters.matchedRow, observe: observer) {
+                             missingName: { missing = true }, matched: counters.matchedRow, observe: observer,
+                             unavailableIPv6: { ticket.sample?.update { $0.ipv6PathUnavailable = true } }) {
             case .selected: break
             case .refuse: ticket.refuse = true
             default:
@@ -963,6 +965,14 @@ private final class UDPFlowSource: ExternalFlowUDPDatagramSource, @unchecked Sen
         guard !datagrams.isEmpty else { return }
         try await flow.writeDatagrams(datagrams.map { ($0.data, $0.endpoint.network) })
         sample?.received(datagrams.reduce(0) { $0 + $1.data.count })
+    }
+
+    func responseWriter(for endpoint: ExternalFlowUDPEndpoint) -> @Sendable (Data) async throws -> Void {
+        let peer = endpoint.network
+        return { [self] data in
+            try await flow.writeDatagrams([(data, peer)])
+            sample?.received(data.count)
+        }
     }
 
     func close() async {

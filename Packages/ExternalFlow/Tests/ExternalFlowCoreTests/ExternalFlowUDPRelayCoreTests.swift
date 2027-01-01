@@ -108,6 +108,7 @@ private final class FakeLink: ExternalFlowUDPLink, @unchecked Sendable {
     }
     private let state = LockedBox(State())
 
+    let replyOnCancel = LockedBox<Data?>(nil)
     var sent: [Data] { state.withLock { $0.sent } }
     var closed: Bool { state.withLock { $0.closed } }
 
@@ -156,7 +157,10 @@ private final class FakeLink: ExternalFlowUDPLink, @unchecked Sendable {
             let pending = state.withLock { s -> [Waiter] in
                 let pending = s.waiters; s.waiters.removeAll(); return pending
             }
-            for waiter in pending { waiter.resume(throwing: CancellationError()) }
+            for waiter in pending {
+                if let reply = replyOnCancel.withLock({ $0 }) { waiter.resume(returning: reply) }
+                else { waiter.resume(throwing: CancellationError()) }
+            }
         }
     }
     func close() async {
@@ -313,6 +317,8 @@ final class ExternalFlowUDPRelayCoreTests: XCTestCase {
         let ready = await waitUntil { factory.links.count == 2 && factory.links.allSatisfy { $0.sent.count == 1 } }
         XCTAssertTrue(ready)
         let first = factory.link(endpoint1)
+        // Simulate a successful receive racing retirement of this link.
+        first?.replyOnCancel.withLock { $0 = Data([255]) }
         try? await Task.sleep(for: .milliseconds(300))
         // Received data keeps an endpoint in use as much as sent data does.
         factory.link(endpoint2)?.push(Data([5]))
@@ -328,6 +334,7 @@ final class ExternalFlowUDPRelayCoreTests: XCTestCase {
         source.push([.init(endpoint: endpoint1, data: Data([6]))])
         let back = await waitUntil { factory.link(endpoint1)?.sent == [Data([6])] }
         XCTAssertTrue(back)
+        XCTAssertEqual(source.written, [.init(endpoint: endpoint2, data: Data([5]))])
         source.endReads()
         let outcome = await run.value
         XCTAssertEqual(outcome, .completed)

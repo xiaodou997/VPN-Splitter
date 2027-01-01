@@ -33,6 +33,11 @@ struct OrderedRelay: Sendable {
         let first: NWEndpoint
         let hostname: String?
 
+        var firstPortIs443: Bool {
+            guard case .hostPort(_, let port) = first else { return false }
+            return port.rawValue == 443
+        }
+
         /// Called only for an otherwise undecidable external connection.
         func candidate(_ web: WebCandidates, now: UInt64, ipv6: ExternalIPv6Relay? = nil) -> WebCheck? {
             guard relay.plan.tunnel == nil, case .hostPort(let host, let port) = first,
@@ -57,7 +62,8 @@ struct OrderedRelay: Sendable {
 
         func way(_ endpoint: NWEndpoint, paths: RelayTunnel.Paths?, ipv6: ExternalIPv6Relay?,
                  missingName: (() -> Void)? = nil, matched: ((Int) -> Void)? = nil,
-                 observe: ((String?, Int?, Bool) -> Void)? = nil) -> RegionRelay.Way {
+                 observe: ((String?, Int?, Bool) -> Void)? = nil,
+                 unavailableIPv6: (() -> Void)? = nil) -> RegionRelay.Way {
             let plan = relay.plan
             guard case .hostPort(let host, let port) = endpoint, port.rawValue != 53, port.rawValue != 0 else { return .system }
             if plan.tunnel != nil && paths == nil { return .refuse }
@@ -93,7 +99,10 @@ struct OrderedRelay: Sendable {
                 return facts.ipv6 == nil ? .selected : .refuse
             }
             guard answer.action == .direct else { return .system }
-            if let address = facts.ipv6, plan.tunnel == nil, ipv6?.allows(address) != true { return .system }
+            if let address = facts.ipv6, plan.tunnel == nil, ipv6?.allows(address) != true {
+                unavailableIPv6?()
+                return .system
+            }
             return .selected
         }
     }

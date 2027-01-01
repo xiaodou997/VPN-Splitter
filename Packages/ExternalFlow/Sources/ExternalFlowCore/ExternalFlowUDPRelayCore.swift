@@ -67,7 +67,15 @@ public protocol ExternalFlowUDPDatagramSource: Sendable {
     func readDatagrams() async throws -> [ExternalFlowUDPDatagram]?
     /// Writes response datagrams back to the app, preserving source endpoints.
     func writeDatagrams(_ datagrams: [ExternalFlowUDPDatagram]) async throws
+    /// Prepare once per upstream association. Each write still awaits the app.
+    func responseWriter(for endpoint: ExternalFlowUDPEndpoint) -> @Sendable (Data) async throws -> Void
     func close() async
+}
+
+public extension ExternalFlowUDPDatagramSource {
+    func responseWriter(for endpoint: ExternalFlowUDPEndpoint) -> @Sendable (Data) async throws -> Void {
+        { data in try await self.writeDatagrams([.init(endpoint: endpoint, data: data)]) }
+    }
 }
 
 /// One upstream UDP association for a single remote endpoint (provider backs
@@ -289,13 +297,15 @@ public actor ExternalFlowUDPRelay {
 
     private func responseLoop(endpoint: ExternalFlowUDPEndpoint,
                               link: any ExternalFlowUDPLink) async {
+        let write = source.responseWriter(for: endpoint)
         do {
             while true {
                 if ended { return }
-                guard let data = try await link.receive() else { return }
+                guard let data = try await link.receive(), !ended else { return }
                 guard data.count <= limits.maxDatagramBytes else { noteFailure(); return }
                 noteActivity(endpoint)
-                try await source.writeDatagrams([ExternalFlowUDPDatagram(endpoint: endpoint, data: data)])
+                try await write(data)
+                guard !ended else { return }
                 noteActivity(endpoint)
                 // All endpoint loops share one actor-isolated notice.
                 response.delivered(at: lastActivity)

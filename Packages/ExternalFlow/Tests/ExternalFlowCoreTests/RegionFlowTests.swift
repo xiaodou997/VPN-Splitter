@@ -171,7 +171,11 @@ final class RegionFlowTests: XCTestCase {
         let flow = try XCTUnwrap(relay.flow(host, hostname: nil, source: .unselected, bound: false, own: false, identified: true))
         for allowed in [true, false] {
             let grant = try ExternalIPv6Relay(plan, .init(revision: 0, blocks: []), table: table) { _ in allowed }
-            XCTAssertEqual(flow.way(host, paths: nil, ipv6: grant), allowed ? .selected : .system)
+            var unavailable = false
+            XCTAssertTrue(flow.firstPortIs443)
+            XCTAssertEqual(flow.way(host, paths: nil, ipv6: grant, unavailableIPv6: { unavailable = true }),
+                           allowed ? .selected : .system)
+            XCTAssertEqual(unavailable, !allowed)
         }
         let included = try OrderedRules.encode([.init(kind: .region, target: "CN")], way: .only, owners: [])
         let tunnel = try XCTUnwrap(OrderedRelay(.init(applications: [], regions: ["CN"], tunnel: .through, order: included), table: table))
@@ -180,6 +184,27 @@ final class RegionFlowTests: XCTestCase {
         XCTAssertEqual(other.way(host, paths: paths, ipv6: nil), .refuse)
         XCTAssertEqual(other.way(to("1.2.3.4"), paths: paths, ipv6: nil), .selected)
         XCTAssertEqual(other.way(to("8.8.8.8"), paths: paths, ipv6: nil), .system)
+    }
+
+    func testDualStackUDPWebsiteDoesNotAuthorizeAnotherEndpoint() throws {
+        let site = ExternalSavedRule(kind: .geoSite, target: "bilibili-v1")
+        let data = try OrderedRules.encode([site], way: .except, owners: [])
+        let plan = ApplicationFlowPlan(applications: [], interfaceIndex: 7, ipv6Tunnel: 42, order: data)
+        let relay = try XCTUnwrap(OrderedRelay(plan, table: table))
+        let grant = try ExternalIPv6Relay(plan, .init(revision: 0, blocks: []), table: table) { _ in true }
+        for address in ["2400::1", "2.3.4.5"] {
+            let first = to(address)
+            let flow = try XCTUnwrap(relay.flow(first, hostname: "video.bilivideo.com", source: .unselected,
+                                                bound: false, own: false, identified: true))
+            XCTAssertTrue(flow.firstPortIs443)
+            XCTAssertEqual(flow.way(first, paths: nil, ipv6: grant), .selected)
+            XCTAssertEqual(flow.way(to(address, 8443), paths: nil, ipv6: grant), .system)
+            XCTAssertEqual(flow.way(to("2400::9"), paths: nil, ipv6: grant), .system)
+            let unknown = try XCTUnwrap(relay.flow(to(address, 8443), hostname: nil, source: .unselected,
+                                                   bound: false, own: false, identified: true))
+            XCTAssertFalse(unknown.firstPortIs443)
+            XCTAssertEqual(unknown.way(unknown.first, paths: nil, ipv6: grant), .system)
+        }
     }
 
     func testAPlanTakesRegionsWithOrWithoutApplications() throws {

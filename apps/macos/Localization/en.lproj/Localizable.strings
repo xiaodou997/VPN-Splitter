@@ -1209,3 +1209,11 @@
 "下次开启时试用，已选 %lld 个域名。修改方案或切换来源后重置。" = "Next session only, %lld domains selected. Resets on plan changes or switching sources.";
 "仅用于「VPN 应用」的有序规则。先停止分流并打开网页域名识别。可为选定的直连网站尝试本地网络 DNS。" = "For ordered rules with a VPN app. Stop splitting and enable hostname recognition first. Try local DNS for selected direct websites.";
 "直连 DNS 试用 · 本地回答 %lld 次，回退 %lld 次，沿用原解析 %lld 次。" = "Direct DNS trial · %lld local answers, %lld fallbacks, %lld on the original resolver.";
+"全部连接" = "All connections";
+"转发异常" = "Relay issues";
+"路径未确认" = "Unverified";
+"显示 %lld / %lld 条" = "Showing %lld / %lld";
+"筛选连接" = "Filter connections";
+"无法确认 IPv6 直连路径，此连接沿用原路径。" = "The direct IPv6 path could not be verified. This connection kept the original path.";
+"本次未开启 IPv6 分流试用，无法在这里观察 IPv6 连接。" = "IPv6 splitting is off for this session. IPv6 connections are not visible here.";
+"仅显示最近 64 条新连接。UDP 按首个目标显示，UDP/443 可能使用 QUIC。下载仅统计扩展写回的数据，分流决定不代表公网出口。" = "Latest 64 new connections. UDP shows the first target. UDP/443 may use QUIC. Downloads only count data returned by the extension. Decisions do not verify public egress.";

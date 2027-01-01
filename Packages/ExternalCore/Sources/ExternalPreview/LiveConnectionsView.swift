@@ -70,6 +70,36 @@ struct LiveConnectionsView: View {
     }
 }
 
+enum LiveFilter: CaseIterable {
+    case all, tcp, udp, udp443, ipv4, ipv6, noName, issues
+
+    var title: String {
+        switch self {
+        case .all: L("全部连接")
+        case .tcp: "TCP"
+        case .udp: "UDP"
+        case .udp443: "UDP/443"
+        case .ipv4: "IPv4"
+        case .ipv6: "IPv6"
+        case .noName: L("域名未知")
+        case .issues: L("转发异常")
+        }
+    }
+
+    func includes(_ row: LiveConnection) -> Bool {
+        switch self {
+        case .all: true
+        case .tcp: !row.udp
+        case .udp: row.udp
+        case .udp443: row.udp && row.udp443 == true
+        case .ipv4: !row.ipv6
+        case .ipv6: row.ipv6
+        case .noName: row.hostname == nil
+        case .issues: row.ipv6PathUnavailable == true || row.end == .failed || row.end == .limit || row.path == .refused
+        }
+    }
+}
+
 struct LiveConnectionsPanel: View {
     @ObservedObject var product: SplitProduct
     @ObservedObject var split: ApplicationSplit
@@ -80,6 +110,7 @@ struct LiveConnectionsPanel: View {
     @Environment(\.dismiss) private var dismiss
     @State private var query = ""
     @State private var sort = 0
+    @State private var filter = LiveFilter.all
 
     private func path(_ row: LiveConnection) -> String {
         switch row.path {
@@ -103,7 +134,8 @@ struct LiveConnectionsPanel: View {
     }
 
     private func status(_ row: LiveConnection) -> String {
-        switch row.end {
+        if row.ipv6PathUnavailable == true { return L("路径未确认") }
+        return switch row.end {
         case .failed: L("转发失败")
         case .limit: L("并发已满")
         case .cancelled: L("已取消")
@@ -113,14 +145,16 @@ struct LiveConnectionsPanel: View {
     }
 
     private func network(_ row: LiveConnection) -> String {
-        (row.udp ? "UDP" : "TCP") + (row.ipv6 ? " · IPv6" : " · IPv4")
+        (row.udp ? (row.udp443 == true ? "UDP/443" : "UDP") : "TCP") + (row.ipv6 ? " · IPv6" : " · IPv4")
     }
 
     private func area(_ row: LiveConnection) -> String { row.region.map(RegionName.of) ?? "—" }
 
     private func filtered(_ rows: [LiveConnection]) -> [LiveConnection] {
         let matching = rows.filter { row in
-            query.isEmpty || [row.hostname, row.source, row.region, area(row), path(row), detail(row), network(row), status(row)]
+            guard filter.includes(row) else { return false }
+            let protocolHint = row.udp443 == true ? "QUIC" : nil
+            return query.isEmpty || [row.hostname, row.source, row.region, area(row), path(row), detail(row), network(row), status(row), protocolHint]
                 .compactMap { $0 }.contains { $0.localizedCaseInsensitiveContains(query) }
         }
         switch sort {
@@ -141,16 +175,23 @@ struct LiveConnectionsPanel: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            SplitHeading(symbol: "waveform.path.ecg", title: L("实时连接"))
+            let items = filtered(connections)
+            HStack {
+                SplitHeading(symbol: "waveform.path.ecg", title: L("实时连接"))
+                Spacer()
+                Text(L("显示 \(items.count) / \(connections.count) 条")).foregroundStyle(.secondary).monospacedDigit()
+            }
             HStack {
                 TextField("搜索应用、域名、地区、规则或走法", text: $query).textFieldStyle(.roundedBorder)
+                Picker("筛选连接", selection: $filter) {
+                    ForEach(LiveFilter.allCases, id: \.self) { kind in Text(kind.title) }
+                }.labelsHidden().frame(width: 130).accessibilityLabel("筛选连接")
                 Picker("", selection: $sort) {
                     ForEach(0..<3, id: \.self) { index in
                         Text([L("最新"), L("下载速度"), L("累计下载")][index])
                     }
                 }.labelsHidden().pickerStyle(.segmented).fixedSize()
             }
-            let items = filtered(connections)
             Table(items) {
                 TableColumn("目标 / 应用") { row in
                     VStack(alignment: .leading) {
@@ -158,26 +199,30 @@ struct LiveConnectionsPanel: View {
                         Text(row.source ?? "—").foregroundStyle(.secondary)
                     }.lineLimit(1).truncationMode(.middle)
                         .help([row.hostname, row.source].compactMap { $0 }.joined(separator: " · "))
-                }.width(min: 190, ideal: 245)
+                }.width(min: 162, ideal: 207)
                 TableColumn("地区 / 协议") { row in
                     VStack(alignment: .leading) {
                         Text(area(row))
                         Text(network(row)).foregroundStyle(.secondary)
                     }
-                }.width(105)
+                }.width(116)
                 TableColumn("分流决定 / 规则") { row in
                     VStack(alignment: .leading) {
                         Text(path(row)).foregroundStyle(row.path == .direct ? SplitStyle.amber : SplitStyle.ink)
                         Text(detail(row)).foregroundStyle(.secondary)
                     }.lineLimit(1).help(detail(row))
-                }.width(min: 130, ideal: 160)
+                }.width(min: 118, ideal: 154)
                 TableColumn("速度 / 下载") { row in
                     VStack(alignment: .leading) {
                         Text(rate(row).map { bytes($0) + "/s" } ?? "—")
                         Text(row.path == .system || row.path == .refused ? "—" : bytes(row.bytes)).foregroundStyle(.secondary)
                     }.monospacedDigit()
                 }.width(106)
-                TableColumn("状态") { row in Text(status(row)) }.width(65)
+                TableColumn("状态") { row in
+                    Text(status(row))
+                        .foregroundStyle(LiveFilter.issues.includes(row) ? SplitStyle.amber : SplitStyle.ink)
+                        .help(row.ipv6PathUnavailable == true ? L("无法确认 IPv6 直连路径，此连接沿用原路径。") : status(row))
+                }.width(76)
                 TableColumn("") { row in
                     Button { draft = row } label: { Image(systemName: "plus.circle") }
                         .buttonStyle(.borderless).help("用此域名添加规则").accessibilityLabel("用此域名添加规则")
@@ -188,12 +233,14 @@ struct LiveConnectionsPanel: View {
             .overlay {
                 if failed {
                     Text("连接观察不可用，请确认分流和扩展版本。")
+                } else if filter == .ipv6 && split.selection?.dual == false {
+                    Text("本次未开启 IPv6 分流试用，无法在这里观察 IPv6 连接。")
                 } else if items.isEmpty {
-                    Text(query.isEmpty ? L("等待新连接，请重新加载要排查的网页。") : L("没有符合条件的连接"))
+                    Text(connections.isEmpty ? L("等待新连接，请重新加载要排查的网页。") : L("没有符合条件的连接"))
                 }
             }
             HStack {
-                Text("仅在本机临时显示最近 64 条新连接。UDP 按首个目标显示。下载仅统计扩展写回的数据，分流决定不代表公网出口。")
+                Text("仅显示最近 64 条新连接。UDP 按首个目标显示，UDP/443 可能使用 QUIC。下载仅统计扩展写回的数据，分流决定不代表公网出口。")
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 Spacer()
                 Button("完成") { dismiss() }.buttonStyle(SplitPrimaryStyle()).keyboardShortcut(.defaultAction)
