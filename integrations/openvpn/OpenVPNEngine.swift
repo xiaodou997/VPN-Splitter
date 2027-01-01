@@ -13,6 +13,8 @@ final class OpenVPNEngine: @unchecked Sendable {
     private final class Run {
         let number: Int
         let flow: NEPacketTunnelFlow
+        let ipv4Protocols = [NSNumber(value: AF_INET)]
+        let ipv6Protocols = [NSNumber(value: AF_INET6)]
         let count: @Sendable (Int, Int) -> Void
         let signal: @Sendable (Int, OpenVPNSignal) -> Void
         init(number: Int, flow: NEPacketTunnelFlow, count: @escaping @Sendable (Int, Int) -> Void, signal: @escaping @Sendable (Int, OpenVPNSignal) -> Void) {
@@ -75,7 +77,8 @@ final class OpenVPNEngine: @unchecked Sendable {
                 // A packet the system does not take is lost like on any other link.
                 let run = Run.from(context)
                 run.count(0, Int(length))
-                _ = run.flow.writePackets([Data(bytes: bytes, count: Int(length))], withProtocols: [NSNumber(value: bytes[0] >> 4 == 6 ? AF_INET6 : AF_INET)])
+                let protocols = bytes[0] >> 4 == 6 ? run.ipv6Protocols : run.ipv4Protocols
+                _ = run.flow.writePackets([Data(bytes: bytes, count: Int(length))], withProtocols: protocols)
             }, event: { context, event in
                 let run = Run.from(context)
                 run.signal(run.number, event == SPLITTER_OVPN_RECONNECTING ? .reconnecting : .ended(OpenVPNEngine.failure(event)))

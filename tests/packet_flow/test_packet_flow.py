@@ -98,7 +98,7 @@ class PacketFlowTests(unittest.TestCase):
                 str(ROOT / 'integrations/wireguard/ManagedWireGuardNativeInput.swift'), str(FIXTURE / 'PacketFlowHarness.swift'), '-o', str(executable)], cwd=root)
             env = dict(os.environ); env['DYLD_LIBRARY_PATH' if sys.platform == 'darwin' else 'LD_LIBRARY_PATH'] = str(root)
             output = self.run_checked([str(executable)], env=env, timeout=30)
-            self.assertIn('packet-flow-harness=PASS scenarios=29', output)
+            self.assertIn('packet-flow-harness=PASS scenarios=30', output)
             self.assertIn('network=NOT_APPLIED', output)
             print(output.strip())
 

@@ -103,6 +103,8 @@ class Session(unittest.TestCase):
         driver.until("CONNECTED", 30)
         driver.say("six 4")
         self.assertEqual(driver.until("RECEIVED"), "RECEIVED 4 refused=0 same=4")
+        driver.say("short-tail")
+        self.assertEqual(driver.until("SHORT"), "SHORT ok")
         driver.say("stop")
         driver.until("FINISHED")
         _, driver = run({})

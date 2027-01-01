@@ -256,6 +256,29 @@ struct PacketFlowHarness {
             wait { !errors.values.isEmpty }; b.stop()
             precondition(errors.values == [.stale] && p.packetFlow.packets == [packet(0)])
         }
+        try scenario("rejected-writes-do-not-consume-the-rest-of-a-read") {
+            let p = NEPacketTunnelProvider(), errors = Failures(), traffic = Traffic()
+            let flow = p.packetFlow
+            flow.failWrites(true)
+            let b = try SplitterPacketFlowBackend.start(provider: p, configuration: native().makeConfiguration(servers: [nil]),
+                mtu: 1420, isCurrent: { true }, refuse: { _ in nil },
+                count: { sent, received in
+                    traffic.add(sent, received)
+                    if received > 0 && traffic.values[1] == 128 { flow.failWrites(false) }
+                }, failure: { errors.add($0) })
+            let four = (0..<16).map { packet(UInt8($0)) }
+            let six = (0..<7).map { index in
+                var value = packet(UInt8(index + 16))
+                value[0] = 0x60; value[4] = 0; value[5] = 24
+                return value
+            }
+            wait { flow.readIsPending }; flow.inject(four)
+            wait { flow.readIsPending }; flow.inject(six, family: AF_INET6)
+            wait { traffic.values == [23 * 64, 23 * 64] }
+            b.stop()
+            precondition(flow.refusedCount == 2 && errors.values.isEmpty)
+            precondition(flow.packets == Array(four.dropFirst(2)) + six)
+        }
         try scenario("batch-abi-rejects-invalid-bounds-and-stopped-handle") {
             let handle = wgTurnOnPacketFlow("fixture", 1420)
             precondition(handle >= 0)
@@ -330,7 +353,7 @@ struct PacketFlowHarness {
                 precondition(wgTryWritePacketFlowBatch(handle, &vector, 1) == -1)
             }
         }
-        precondition(scenarios == 29)
-        print("packet-flow-harness=PASS scenarios=29 queue_tun_cabi=ACTUAL upstream_parser=ACTUAL admission=ACTUAL framework_models_engine=TEST_DOUBLES network=NOT_APPLIED")
+        precondition(scenarios == 30)
+        print("packet-flow-harness=PASS scenarios=30 queue_tun_cabi=ACTUAL upstream_parser=ACTUAL admission=ACTUAL framework_models_engine=TEST_DOUBLES network=NOT_APPLIED")
     }
 }

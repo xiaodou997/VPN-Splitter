@@ -59,14 +59,18 @@ public final class NEPacketTunnelFlow: @unchecked Sendable {
     public typealias Reader = @Sendable ([Data], [NSNumber]) -> Void
     private let lock = NSLock()
     private var reader: Reader?, waiting: [Data] = [], arrived: [Data] = []
+    private var rejectNext = false
     fileprivate init() {}
     public func readPackets(completionHandler: @escaping Reader) {
         lock.lock(); precondition(reader == nil); reader = completionHandler; lock.unlock()
         send([])
     }
+    public func rejectNextWrite() { lock.withLock { rejectNext = true } }
     public func writePackets(_ packets: [Data], withProtocols protocols: [NSNumber]) -> Bool {
         precondition(protocols.count == packets.count && zip(packets, protocols).allSatisfy { $1.int32Value == Self.family($0) })
-        lock.lock(); arrived += packets; lock.unlock()
+        lock.lock(); defer { lock.unlock() }
+        if rejectNext { rejectNext = false; return false }
+        arrived += packets
         return true
     }
     private static func family(_ packet: Data) -> Int32 { packet.first.map { $0 >> 4 } == 6 ? AF_INET6 : AF_INET }

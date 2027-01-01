@@ -27,7 +27,9 @@ BASE = "197b4859618dd16b6070d024588a7f020be86ad7"
 PRE_UDP = "8f24b8fd3e667b495c90e8c24d61a5419fee86b5"
 PRE_QUEUE = "56b338e5110d4045908c6a10aa06d98ad40afd59"
 PRE_WORKERS = "9e955670d35c32909892a31efc3e9a75fb905b21"
-BASELINES = {"pre-workers": PRE_WORKERS, "pre-input": BASE, "pre-udp": PRE_UDP, "pre-queue": PRE_QUEUE}
+PRE_DELIVERY = "7c86b015ad317de28b780b795d27e020e54c73d5"
+BASELINES = {"pre-workers": PRE_WORKERS, "pre-input": BASE, "pre-udp": PRE_UDP, "pre-queue": PRE_QUEUE,
+             "pre-delivery": PRE_DELIVERY}
 CACHE = ROOT / ".local/wireguard-engine"
 TAIL_ROUNDS = 16384
 STAGES = ("input_to_tun", "client_send", "udp_out", "server_receive", "echo",
@@ -36,9 +38,12 @@ STAGES = ("input_to_tun", "client_send", "udp_out", "server_receive", "echo",
 
 def previous(folder, revision):
     # Only read known source paths. Never execute a historical installer.
-    names = [s for s in assets.SOURCES if revision in (PRE_QUEUE, PRE_WORKERS) or
+    post_udp = revision in (PRE_QUEUE, PRE_WORKERS, PRE_DELIVERY)
+    names = [s for s in assets.SOURCES if post_udp or
              not Path(s).name.startswith("packet-flow-scheduler")]
-    patches = [assets.UDP_PATCH] if revision in (PRE_QUEUE, PRE_WORKERS) else []
+    patches = [assets.UDP_PATCH] if post_udp else []
+    if revision == PRE_DELIVERY:
+        patches.append(assets.WORKER_PATCH)
     for name in [*names, *patches, assets.LOCK]:
         dest = folder / name
         dest.parent.mkdir(parents=True, exist_ok=True)
@@ -51,22 +56,20 @@ def previous(folder, revision):
 
 def compile_pair(source, work, env, lock, upstream, go, stages=False, sockets=False, scheduler=False, *,
                  capture=False, system=False):
-    if system:
-        # Match the release deployment target even when the host SDK is newer.
-        # Include the target in the cgo cache key as well.
-        flags = "-arch arm64 -mmacosx-version-min=26.0"
-        env = dict(env, MACOSX_DEPLOYMENT_TARGET="26.0",
-                   CGO_CFLAGS="-O2 -g " + flags, CGO_LDFLAGS=flags)
+    # Both versions must match the app, including runs without Instruments.
+    flags = "-arch arm64 -mmacosx-version-min=26.0"
+    env = dict(env, MACOSX_DEPLOYMENT_TARGET="26.0",
+               CGO_CFLAGS="-O2 -g " + flags, CGO_LDFLAGS=flags)
     pinned = json.loads((source / assets.LOCK).read_text())
-    if source == ROOT:
+    if source == ROOT or "data_workers" in pinned:
         assets.checked_packet_flow(source, lock)
     work.mkdir()
     core = work / "core"
     shutil.copytree(upstream, core)
-    if source == ROOT:
+    if source == ROOT or "data_workers" in pinned:
         assets.prepare_packet_flow_engine(source, core)
     elif "darwin_udp" in pinned:
-        # Both post-UDP baselines predate the worker patch.
+        # These older baselines predate the worker patch.
         _, path, _ = assets.ENGINE_PATCHES["darwin_udp"]
         (core / path).write_bytes(assets.patched_engine_source(source, core, "darwin_udp", pinned["darwin_udp"]))
     shutil.copyfile(HERE / "conn/loopback.go", core / "conn/test_loopback.go")
@@ -135,9 +138,8 @@ def compile_pair(source, work, env, lock, upstream, go, stages=False, sockets=Fa
             text = text.replace(original, fixture)
         (target / name).write_text(text)
     (module / "module.modulemap").write_text('module WireGuardKitGo { header "splitter-packet-flow.h" export * }\n')
-    swift = ["xcrun", "swiftc", "-O", "-swift-version", "6", "-warnings-as-errors", "-I", ".", "-L", "."]
-    if system:
-        swift.extend(["-target", "arm64-apple-macos26.0"])
+    swift = ["xcrun", "swiftc", "-O", "-swift-version", "6", "-warnings-as-errors",
+             "-target", "arm64-apple-macos26.0", "-I", ".", "-L", "."]
     fixtures = HERE.parent / "fixtures"
     for name, files in [
         ("Network", [fixtures / "Network.swift"]),
@@ -265,8 +267,8 @@ def main():
         parser.error("--runs requires --capture-ms")
     args.sockets = args.sockets or args.scheduler
     args.stages = args.stages or args.sockets
-    if args.sockets and args.compare and args.baseline not in ("pre-workers", "pre-queue"):
-        parser.error("socket timing requires a single-datagram baseline (pre-queue or pre-workers)")
+    if args.sockets and args.compare and args.baseline not in ("pre-workers", "pre-queue", "pre-delivery"):
+        parser.error("socket timing requires a single-datagram baseline (pre-queue, pre-workers or pre-delivery)")
     if args.stages and args.transport == "memory":
         parser.error("--stages requires --transport udp4 or udp6")
     tail = args.tail or args.stages

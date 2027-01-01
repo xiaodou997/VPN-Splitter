@@ -60,6 +60,23 @@ private let packet6 = Data([0x60, 0, 0, 0, 0, 24, 17, 64, 0xFD, 0, 0, 8] + [UInt
                 // The refusal is ICMPv6 and holds the packet. The server's echo swaps the two addresses.
                 let echo = packet6.prefix(8) + packet6[24..<40] + packet6[8..<24] + packet6[40...]
                 say("RECEIVED \(new.count) refused=\(new.filter { $0[6] == 58 && $0[40] == 1 && $0.suffix(packet6.count) == packet6 }.count) same=\(new.filter { $0 == echo }.count)")
+            case "short-tail": // Both families carried. Reject the first write, never retry it.
+                let flow = run.provider.packetFlow
+                let before = flow.received.count
+                let packets = [packet(81), packet6, packet(82), packet6, packet(83), packet6, packet(84)]
+                let echo6 = packet6.prefix(8) + packet6[24..<40] + packet6[8..<24] + packet6[40...]
+                let expected = packets.dropFirst().map { data in
+                    data == packet6 ? echo6 : data.prefix(12) + data[16..<20] + data[12..<16] + data[20...]
+                }
+                let bytes = UInt64(packets.reduce(0) { $0 + $1.count })
+                let received = run.authorization!.current.traffic.received
+                await wait { flow.pendingRead }
+                flow.rejectNextWrite()
+                flow.send(packets)
+                await wait { flow.received.count >= before + expected.count }
+                precondition(flow.received.dropFirst(before).elementsEqual(expected))
+                precondition(run.authorization!.current.traffic.received == received + bytes)
+                say("SHORT ok")
             case "mixed": // No IPv6 assigned. Check the bytes and order around local refusals.
                 let flow = run.provider.packetFlow
                 let before = flow.received.count
