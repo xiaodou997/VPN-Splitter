@@ -373,6 +373,37 @@ final class ExternalFlowUDPRelayCoreTests: XCTestCase {
         XCTAssertTrue(source.closed)
     }
 
+    func testIdleWaitLeavesOneIntervalForTheFinalCheck() {
+        let start = ContinuousClock.now
+        let limits = ExternalFlowUDPRelayLimits.default
+        let review = start + .seconds(75)
+        XCTAssertEqual(limits.idleWait(since: start, now: start), .seconds(70))
+        XCTAssertEqual(limits.idleWait(since: start, now: review - .seconds(5)), .seconds(5))
+        XCTAssertEqual(limits.idleWait(since: start, now: review - .milliseconds(1)), .milliseconds(1))
+        // Activity at second 40 invalidates the original expiry.
+        XCTAssertEqual(limits.idleWait(since: start + .seconds(40), now: review), .seconds(35))
+        XCTAssertEqual(ExternalFlowUDPRelayLimits(idleTimeout: 1).idleWait(since: start, now: start), .seconds(1))
+    }
+
+    func testReplyExtendsThePendingIdleDeadline() async {
+        let source = FakeDatagramSource([.batch([.init(endpoint: endpoint1, data: Data([1]))])])
+        let factory = FakeLinkFactory()
+        let relay = ExternalFlowUDPRelay(source: source, factory: factory, limits: .init(idleTimeout: 0.4))
+        let run = Task { await relay.run() }
+        let rescue = Task { try await Task.sleep(for: .seconds(3)); await relay.cancel() }
+        defer { rescue.cancel() }
+        let sent = await waitUntil { factory.link(endpoint1)?.sent == [Data([1])] }
+        XCTAssertTrue(sent)
+        try? await Task.sleep(for: .milliseconds(200))
+        let reply = ContinuousClock.now
+        factory.link(endpoint1)?.push(Data([2]))
+        let outcome = await run.value
+        XCTAssertEqual(outcome, .completed)
+        XCTAssertGreaterThanOrEqual(ContinuousClock.now - reply, .milliseconds(400))
+        XCTAssertEqual(source.written, [.init(endpoint: endpoint1, data: Data([2]))])
+        XCTAssertTrue(source.closed)
+    }
+
     /// The provider maps the end of an app flow to nil. If a source keeps
     /// waking up without data anyway, that must not count as activity.
     func testEmptyBatchesDoNotExtendIdleTimeout() async {

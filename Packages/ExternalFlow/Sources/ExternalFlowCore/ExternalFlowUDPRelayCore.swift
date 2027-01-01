@@ -102,6 +102,16 @@ public struct ExternalFlowUDPRelayLimits: Sendable, Equatable {
         self.maxDatagramBytes = maxDatagramBytes
         self.idleTimeout = idleTimeout
     }
+
+    /// Traffic can only move expiry forward. Leave one normal interval for
+    /// the last check so system coalescing of a long sleep is less likely to
+    /// delay expiry. The relay always rechecks the latest activity on wake.
+    func idleWait(since activity: ContinuousClock.Instant, now: ContinuousClock.Instant = .now) -> Duration {
+        let remaining = Duration.seconds(idleTimeout) - (now - activity)
+        let interval = Duration.seconds(max(0.05, min(5, idleTimeout / 2)))
+        if remaining > interval * 2 { return remaining - interval }
+        return remaining > .zero ? remaining : interval
+    }
 }
 
 /// Endpoint-keyed bounded UDP relay (ADR-EX-FLOW-03). Inbound datagrams are
@@ -303,9 +313,8 @@ public actor ExternalFlowUDPRelay {
     /// Idle expiry is the normal end of a UDP relay; everything else here is
     /// teardown noise and reported neutrally so the first stage result wins.
     private func watchdog() async -> StageResult {
-        let interval = max(0.05, min(5, limits.idleTimeout / 2))
         while !Task.isCancelled && !cancelRequested && !failed {
-            try? await Task.sleep(for: .seconds(interval))
+            try? await Task.sleep(for: limits.idleWait(since: lastActivity))
             if Task.isCancelled || cancelRequested || failed { return .inboundEnded }
             if ContinuousClock.now - lastActivity >= .seconds(limits.idleTimeout) {
                 return .idleExpired

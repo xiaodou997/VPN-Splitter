@@ -271,7 +271,8 @@ private final class RouteEndpoint: NSObject, ExternalHelperXPC, @unchecked Senda
 private final class RouteListener: NSObject, NSXPCListenerDelegate, @unchecked Sendable {
     let requirement: String
     private let lock = NSLock()
-    private var current: (NSXPCConnection, RouteEndpoint)?
+    private typealias Client = (channel: NSXPCConnection, endpoint: RouteEndpoint, watchdog: Task<Void, Never>)
+    private var current: Client?
     private var exiting = false
     init(requirement: String) { self.requirement = requirement }
 
@@ -282,7 +283,18 @@ private final class RouteListener: NSObject, NSXPCListenerDelegate, @unchecked S
         lock.lock()
         defer { lock.unlock() }
         guard !exiting, current == nil else { return false }
-        current = (channel, endpoint)
+        // Even a peer that never sends hello must expire. Keep checking this
+        // endpoint alone until disconnect finishes the owner's cleanup.
+        let watchdog = Task { [weak self] in
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
+                guard await endpoint.owner.tick(endpoint.peer) else {
+                    await self?.disconnect(endpoint)
+                    return
+                }
+            }
+        }
+        current = (channel, endpoint, watchdog)
         channel.setCodeSigningRequirement(requirement)
         channel.exportedInterface = NSXPCInterface(with: ExternalHelperXPC.self)
         channel.exportedObject = endpoint
@@ -300,19 +312,16 @@ private final class RouteListener: NSObject, NSXPCListenerDelegate, @unchecked S
     func disconnect(_ endpoint: RouteEndpoint) async {
         endpoint.peer.cancellation.cancel()
         await endpoint.owner.stop()
-        let connection = lock.withLock { () -> NSXPCConnection? in
-            guard current?.1 === endpoint else { return nil }
+        let previous = lock.withLock { () -> Client? in
+            guard current?.endpoint === endpoint else { return nil }
             defer { current = nil }
-            return current?.0
+            return current
         }
-        connection?.invalidate()
-    }
-    func tick() async {
-        guard let endpoint = lock.withLock({ current?.1 }) else { return }
-        if !(await endpoint.owner.tick(endpoint.peer)) { await disconnect(endpoint) }
+        previous?.watchdog.cancel()
+        previous?.channel.invalidate()
     }
     func shutdown() async {
-        let endpoint = lock.withLock { exiting = true; return current?.1 }
+        let endpoint = lock.withLock { exiting = true; return current?.endpoint }
         if let endpoint { await disconnect(endpoint) }
     }
 }
@@ -327,22 +336,15 @@ private final class RouteListener: NSObject, NSXPCListenerDelegate, @unchecked S
         listener.setConnectionCodeSigningRequirement(rule)
         listener.delegate = delegate
         listener.resume()
-        let watchdog = Task {
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .milliseconds(500))
-                await delegate.tick()
-            }
-        }
         signal(SIGTERM, SIG_IGN)
         let termination = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .global())
         // Not bound to the main actor, which `main` is: the signal arrives on another queue.
         let stop: @Sendable () -> Void = {
-            watchdog.cancel()
             Task { await delegate.shutdown(); exit(0) }
         }
         termination.setEventHandler(handler: stop)
         termination.resume()
-        withExtendedLifetime((listener, delegate, watchdog, termination)) { dispatchMain() }
+        withExtendedLifetime((listener, delegate, termination)) { dispatchMain() }
     }
 }
 #else
