@@ -3,6 +3,22 @@ import Foundation
 import NetworkExtension
 import WireGuardKit
 
+#if SYSTEM_TRACE
+import os
+
+// Bracket the actual signpost, not the print. The intersection of all
+// brackets bounds clock conversion without charging setup to a packet.
+private let clockMarks = OSSignposter(subsystem: "local.vpnsplitter.paired", category: "Clock")
+private func calibrate() {
+    for _ in 0..<8 {
+        let before = DispatchTime.now().uptimeNanoseconds
+        clockMarks.emitEvent("Clock")
+        let after = DispatchTime.now().uptimeNanoseconds
+        print("clock", getpid(), before, after)
+    }
+}
+#endif
+
 private final class Stats: @unchecked Sendable {
     let lock = NSLock()
     var sent = 0, received = 0
@@ -39,6 +55,9 @@ private final class Stats: @unchecked Sendable {
                 let protocols = Array(repeating: NSNumber(value: AF_INET), count: width)
                 var ready = [Int](), echo = [Int](), starts = [UInt64]()
                 for i in 0..<(rounds + 32) {
+#if SYSTEM_TRACE
+                    if i == 32 { calibrate() }
+#endif
                     let (r, e, _, start) = flow.measure(groups, protocols, reply, total: width)
                     if i >= 32 {
                         ready.append(r)
@@ -48,7 +67,13 @@ private final class Stats: @unchecked Sendable {
                     bytes += width * size
                 }
                 if tail {
+#if SYSTEM_TRACE
+                    calibrate()
+#endif
                     print(size, width, ready, echo, starts)
+#if SYSTEM_TRACE
+                    fflush(nil)
+#endif
                     continue
                 }
                 var stream = [Double]()

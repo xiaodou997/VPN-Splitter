@@ -10,6 +10,16 @@ STATES = {"Running", "Runnable", "Syscall", "Waiting", "NotExist"}
 WARMUP = 32  # Bench.swift and conn/socket_timing.go
 
 
+def peak_of(rows, run):
+    read, echo = rows["1420/8"]
+    j = echo.index(max(echo))
+    return {
+        "run": run, "batch": j + 1, "echo": echo[j], "read": read[j],
+        "stages": {k: v[j] for k, v in rows["stages"].items()},
+        "sockets": {d: {k: v[j] for k, v in fields.items()} for d, fields in rows["sockets"].items()},
+    }
+
+
 def capture(work, env, threshold_ns, runs, run_once):
     """Keep at most the current trace and the best previous one in the private workdir."""
     trace, retained = work / "scheduler.trace", work / "selected.trace"
@@ -22,16 +32,10 @@ def capture(work, env, threshold_ns, runs, run_once):
             rows = run_once()
             if not trace.stat().st_size:
                 raise ValueError("empty scheduler trace")
-            read, echo = rows["1420/8"]
-            j = echo.index(max(echo))
-            peak = {
-                "run": run, "batch": j + 1, "echo": echo[j], "read": read[j],
-                "stages": {k: v[j] for k, v in rows["stages"].items()},
-                "sockets": {d: {k: v[j] for k, v in fields.items()} for d, fields in rows["sockets"].items()},
-            }
+            peak = peak_of(rows, run)
             peaks.append(peak)
             if best is None or peak["echo"] > best["echo"]:
-                best, begin, batches = peak, rows["starts"][j], len(echo)
+                best, begin, batches = peak, rows["starts"][peak["batch"] - 1], len(rows["starts"])
                 trace.replace(retained)
             else:
                 trace.unlink()
@@ -53,7 +57,7 @@ def state_name(state, reason):
     return state.lower()
 
 
-def summarize(lines, begin, peak, batches):
+def summarize(lines, begin, peak, batches, *, native_spans=None, ready_spans=None):
     """Intersect a Go trace with [begin,end). Never sum simultaneous tasks as elapsed time."""
     end = begin + peak["echo"]
     stages = peak["stages"]
@@ -67,6 +71,7 @@ def summarize(lines, begin, peak, batches):
         left += duration
     right = left + stages[slowest]
     states, labels, ready, running = {}, {}, {}, set()
+    entered = {}
     roles = {key: {} for key in ROLES}
     focused = {key: {} for key in ROLES}
     totals = dict(any_runnable=0, runnable_without_running=0, longest_runnable=0,
@@ -96,6 +101,17 @@ def summarize(lines, begin, peak, batches):
         for gid, key in labels.items():
             state = states[gid][1]
             roles[key][state] = roles[key].get(state, 0) + elapsed
+            if native_spans is not None and state == "syscall" and elapsed:
+                # Keep only the longest contiguous Syscall per actor. The M at
+                # entry identifies a native thread, not the goroutine's ID.
+                start, machine = entered[gid]
+                prior = native_spans.get(key)
+                if prior is None or until - start > prior[1] - prior[0]:
+                    native_spans[key] = start, until, machine
+            if ready_spans is not None and state == "runnable" and elapsed:
+                prior = ready_spans.get(key)
+                if prior is None or until - ready[gid] > prior[1] - prior[0]:
+                    ready_spans[key] = ready[gid], until
             if overlap > 0:
                 focused[key][state] = focused[key].get(state, 0) + overlap
         last = until
@@ -166,6 +182,11 @@ def summarize(lines, begin, peak, batches):
                 running.add(gid)
             elif new == "Runnable":
                 ready[gid] = max(ns, begin)
+            elif new == "Syscall" and native_spans is not None and gid in labels:
+                match = re.match(r"M=(\d+) ", line)
+                if not match or old != "Running":
+                    raise ValueError("missing native thread on syscall entry")
+                entered[gid] = max(ns, begin), int(match[1])
             if new == "NotExist":
                 if gid in labels:
                     raise ValueError("worker exited before batch completion")

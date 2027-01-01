@@ -225,3 +225,122 @@ class StallTests(unittest.TestCase):
                 with self.assertRaises(SystemExit) as error:
                     bench.main()
                 self.assertEqual(error.exception.code, 2)
+
+
+class SystemTraceTests(unittest.TestCase):
+    markers = [i * 100 for i in range(16)]
+    clocks = [(m + 999, m + 1001) for m in markers]
+    records = [("clock", m, 0, 10, None) for m in markers] + [
+        ("thread-state", 700, 800, 10, "Blocked"),
+        ("thread-state", 710, 750, 20, "Running"),
+        ("thread-state", 750, 775, 20, "Preempted"),
+        ("thread-state", 775, 810, 20, "Running"),
+        ("syscall", 710, 748, 20, "BSC_recvmsg"),
+        ("syscall", 753, 781, 20, "BSC_sendmsg"),
+        ("syscall", 764, 766, 20, "private_call_name"),
+    ]
+
+    def test_clock_intersection_and_rejection_of_drift_or_missing_marks(self):
+        align = bench.system_trace.align
+        self.assertEqual(align(self.clocks, self.markers, 1720, 1790), (1000, 2))
+        for stamps in (self.markers[:-1], self.markers[::-1], self.markers[:-1] + [1503]):
+            with self.subTest(stamps=stamps), self.assertRaises(ValueError):
+                align(self.clocks, stamps, 1720, 1790)
+        with self.assertRaises(ValueError):
+            align(self.clocks, self.markers, 1700, 1790)
+
+    def test_thread_identity_is_one_to_one(self):
+        rows = [f"clock 3 {a} {b}" for a, b in self.clocks] + ["native 42 20"]
+        self.assertEqual(bench.system_trace.identities(rows), (3, self.clocks, {42: 20}))
+        for line in ("native 42 30", "native 43 20", "native 0 22", "clock 4 60 70"):
+            with self.subTest(line=line), self.assertRaises(ValueError):
+                bench.system_trace.identities(rows + [line])
+
+    def test_native_intervals_are_clipped_and_do_not_sum_overlapping_calls(self):
+        r = bench.system_trace.correlate(self.records, self.clocks, {42: 20},
+                                         {"out": (1745, 1785, 42)}, 1720, 1790)
+        self.assertEqual(r["driver"]["states"], {"Blocked": 70})
+        self.assertEqual(r["recvmsg"]["longest"]["duration"], 28)
+        self.assertEqual(r["longest_go_syscalls"]["out"], {
+            "duration": 40, "states": {"Running": 15, "Preempted": 25},
+            "longest_calls": {"recvmsg": 3, "sendmsg": 28, "other": 2}})
+        self.assertNotIn("private_call_name", str(r))
+
+    def test_missing_mapping_gap_overlap_or_unknown_state_rejected(self):
+        for tid, change in [(2, None), (20, None), (20, ("thread-state", 750, 775, 20, "Unknown")),
+                            (20, ("thread-state", 749, 775, 20, "Running"))]:
+            events = list(self.records)
+            if tid == 20:
+                events.pop(18)
+            if change:
+                events.append(change)
+            with self.subTest(tid=tid, change=change), self.assertRaises(ValueError):
+                bench.system_trace.correlate(events, self.clocks, {42: tid}, {"out": (1745, 1785, 42)}, 1720, 1790)
+
+    def test_xml_references_pid_filter_and_payload_accounting(self):
+        xml = """<trace><node><row><start-time>5</start-time><thread id="1"><tid>23</tid></thread>
+        <syscall id="2">BSC_recvmsg</syscall><duration id="3">4</duration><process id="4"><pid>11</pid></process>
+        <duration-on-core id="5">2</duration-on-core><sentinel/><a/><a/><a/><a/>
+        <syscall-return id="6">1452</syscall-return><syscall-return id="7">0</syscall-return></row>
+        <row><start-time>10</start-time><thread ref="1"/><syscall ref="2"/><duration ref="3"/><process ref="4"/>
+        <duration-on-core ref="5"/><sentinel/><a/><a/><a/><a/><syscall-return ref="7"/>
+        <syscall-return>35</syscall-return></row></node><node>
+        <row><start-time>1</start-time><thread ref="1"/><thread-state>Running</thread-state>
+        <duration ref="3"/><process ref="4"/></row></node></trace>"""
+        stats = {k: {"count": 0, "on_core": 0} for k in ("recvmsg", "would_block")}
+        export = bench.system_trace.export_rows
+        self.assertEqual(list(export(StringIO(xml), 12, stats)), [])
+        self.assertEqual(list(export(StringIO(xml), 11, stats)), [
+            ("syscall", 5, 9, 23, "BSC_recvmsg"), ("syscall", 10, 14, 23, "BSC_recvmsg"),
+            ("thread-state", 1, 5, 23, "Running")])
+        self.assertEqual(stats["recvmsg"], {"count": 1, "on_core": 2})
+        self.assertEqual(stats["would_block"], {"count": 1, "on_core": 2})
+        with self.assertRaises(ValueError):
+            list(export(StringIO(xml.replace('ref="2"', 'ref="9"')), 11, stats))
+
+    def test_capture_uses_machine_at_entry_and_only_longest_span(self):
+        events = StallTests.events[:-2] + [
+            'M=2 P=0 G=6 StateTransition Time=22 GoID=6 Syscall->Running Reason=""',
+            'M=3 P=1 G=6 StateTransition Time=24 GoID=6 Running->Syscall Reason=""',
+            StallTests.output.replace("Time=19", "Time=29"), StallTests.events[-1]]
+        peak = {"echo": 20, "batch": 2, "stages": {"delivery": 20}}
+        native, ready = {}, {}
+        bench.stall.summarize(events, 10, peak, 2, native_spans=native, ready_spans=ready)
+        self.assertEqual(native, {"input": (24, 30, 3)})
+        self.assertEqual(ready, {"input": (10, 18), "out": (13, 30)})
+
+    def test_process_timeline_deduplicates_threads_and_prioritizes_running(self):
+        states = {10: [(0, 15, "Running"), (15, 25, "Runnable")],
+                  20: [(2, 12, "Preempted"), (12, 20, "Running"), (20, 24, "Blocked")],
+                  30: [(21, 24, "Preempted")]}
+        self.assertEqual(bench.system_trace.process_activity(states, 10, 30), {
+            "duration": 20, "running": 10, "ready_only": 5, "neither_observed": 5})
+
+    def test_single_target_only(self):
+        for args in ("", "--transport udp4 --compare", "--transport udp6 --runs 2", "--transport udp4 --capture-ms 2"):
+            with patch("sys.argv", ["benchmark", "--system-trace", *args.split()]), redirect_stderr(StringIO()):
+                with self.assertRaises(SystemExit) as error:
+                    bench.main()
+                self.assertEqual(error.exception.code, 2)
+
+    def test_system_recording_only_launches_the_private_loopback_target(self):
+        with TemporaryDirectory() as directory, patch("subprocess.run") as run:
+            work = Path(directory)
+            with self.assertRaises(ValueError):
+                bench.system_trace.record(work, {"PAIR_NETWORK": "memory"})
+            run.assert_not_called()
+            (work / "measurements").write_text("clock 3 40 42\n1420 8 []\n[20]\nverified 0\n")
+            stdout, stderr = bench.system_trace.record(work, {"PAIR_NETWORK": "udp6"})
+            command = run.call_args.args[0]
+            self.assertEqual(command[-4:], ["--launch", "--", work / "bench", "--tail"])
+            self.assertIn("PAIR_NETWORK=udp6", command)
+            self.assertNotIn("--all-processes", command)
+            self.assertNotIn("--attach", command)
+            self.assertEqual(stdout, "1420 8 []\nverified 0")
+            self.assertIn("[20]", stderr)
+
+    def test_native_summary_requires_complete_datagram_counts(self):
+        with patch.object(bench.system_trace, "export_rows", return_value=iter(self.records)):
+            with self.assertRaisesRegex(ValueError, "payload count"):
+                bench.system_trace.native_summary(None, 3, self.clocks, {42: 20},
+                                                  {"out": (1745, 1785, 42)}, 1720, 1790)

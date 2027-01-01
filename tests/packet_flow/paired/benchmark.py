@@ -17,6 +17,7 @@ ROOT = HERE.parents[2]
 sys.path.insert(0, str(HERE))
 import socket_timing  # noqa: E402
 import stall  # noqa: E402
+import system_trace  # noqa: E402
 
 sys.path.insert(0, str(ROOT / "tools/wireguard"))
 import build  # noqa: E402
@@ -48,7 +49,14 @@ def previous(folder, revision):
     return folder
 
 
-def compile_pair(source, work, env, lock, upstream, go, stages=False, sockets=False, scheduler=False, *, capture=False):
+def compile_pair(source, work, env, lock, upstream, go, stages=False, sockets=False, scheduler=False, *,
+                 capture=False, system=False):
+    if system:
+        # Match the release deployment target even when the host SDK is newer.
+        # Include the target in the cgo cache key as well.
+        flags = "-arch arm64 -mmacosx-version-min=26.0"
+        env = dict(env, MACOSX_DEPLOYMENT_TARGET="26.0",
+                   CGO_CFLAGS="-O2 -g " + flags, CGO_LDFLAGS=flags)
     pinned = json.loads((source / assets.LOCK).read_text())
     if source == ROOT:
         assets.checked_packet_flow(source, lock)
@@ -109,7 +117,9 @@ def compile_pair(source, work, env, lock, upstream, go, stages=False, sockets=Fa
             "-benchtime=250ms", "-count=3", "./conn", cwd=core)
     # Keep ordinary datagram tests and allocation baselines uninstrumented.
     if sockets:
-        socket_timing.instrument(core, scheduler, capture=capture)
+        socket_timing.instrument(core, scheduler, capture=capture or system)
+        if system:
+            system_trace.instrument(core, work)
         shutil.copyfile(HERE / "conn/socket_timing_test.go", core / "conn/socket_timing_test.go")
         run(go, "test", "-mod=readonly", "-race", "-count=1", "-timeout=30s",
             "-run", "^TestSocketTiming", "./conn", cwd=core)
@@ -126,6 +136,8 @@ def compile_pair(source, work, env, lock, upstream, go, stages=False, sockets=Fa
         (target / name).write_text(text)
     (module / "module.modulemap").write_text('module WireGuardKitGo { header "splitter-packet-flow.h" export * }\n')
     swift = ["xcrun", "swiftc", "-O", "-swift-version", "6", "-warnings-as-errors", "-I", ".", "-L", "."]
+    if system:
+        swift.extend(["-target", "arm64-apple-macos26.0"])
     fixtures = HERE.parent / "fixtures"
     for name, files in [
         ("Network", [fixtures / "Network.swift"]),
@@ -135,7 +147,10 @@ def compile_pair(source, work, env, lock, upstream, go, stages=False, sockets=Fa
     ]:
         run(*swift, "-D", "SWIFT_PACKAGE", "-emit-library", "-emit-module", "-module-name", name,
             *files, "-o", "lib" + name + ".dylib")
-    run(*swift, "-parse-as-library", "-lWireGuardKit", "-lNetwork", "-lNetworkExtension", HERE / "Bench.swift", "-o", "bench")
+    if system:
+        swift.extend(["-D", "SYSTEM_TRACE"])
+    run(*swift, "-parse-as-library", "-lWireGuardKit", "-lNetwork", "-lNetworkExtension",
+        (work if system else HERE) / "Bench.swift", "-o", "bench")
 
 
 def stage_intervals(starts, echoes, checkpoints):
@@ -151,22 +166,27 @@ def stage_intervals(starts, echoes, checkpoints):
     return result
 
 
-def measure(work, env, tail=False, stages=False, sockets=False, scheduler=False, *, include_starts=False):
+def measure(work, env, tail=False, stages=False, sockets=False, scheduler=False, *, include_starts=False, system=False):
     if include_starts and not tail:
         raise ValueError("batch start times require tail mode")
     args = ["./bench", "--tail"] if tail else ["./bench"]
-    proc = subprocess.run(["/usr/bin/time", "-l", *args], cwd=work, env=env,
-                          capture_output=True, text=True, timeout=90, check=True)
+    if system:
+        stdout, stderr = system_trace.record(work, env)
+    else:
+        proc = subprocess.run(["/usr/bin/time", "-l", *args], cwd=work, env=env,
+                              capture_output=True, text=True, timeout=90, check=True)
+        stdout, stderr = proc.stdout, proc.stderr
+    rounds = system_trace.ROUNDS if system else TAIL_ROUNDS
     rows = {}
-    for line in proc.stdout.splitlines()[:-1]:
+    for line in stdout.splitlines()[:-1]:
         size, width, arrays = line.split(" ", 2)
         values = json.loads("[" + arrays.replace("] [", "],[") + "]")
-        if list(map(len, values)) != ([TAIL_ROUNDS] * 3 if tail else [320, 320, 4]):
+        if list(map(len, values)) != ([rounds] * 3 if tail else [320, 320, 4]):
             raise ValueError("incomplete measurement")
         if tail:
             starts = values.pop()
             if stages:
-                checkpoints = [json.loads(s) for s in proc.stderr.splitlines() if s.startswith("[")]
+                checkpoints = [json.loads(s) for s in stderr.splitlines() if s.startswith("[")]
                 if sockets:
                     checkpoints, stamps = checkpoints[:8], checkpoints[8:]
                     rows["sockets"] = socket_timing.socket_intervals(checkpoints, stamps)
@@ -174,14 +194,14 @@ def measure(work, env, tail=False, stages=False, sockets=False, scheduler=False,
                         rows["scheduler"] = socket_timing.read_schedule(work, env, stamps, starts, checkpoints[0])
                 rows["stages"] = stage_intervals(starts, values[1], checkpoints)
         rows[size + "/" + width] = values
-    expected = (TAIL_ROUNDS + 32) * 8 * 1420 if tail else 94358656
+    expected = (rounds + stall.WARMUP) * 8 * 1420 if tail else 94358656
     expected_rows = 1 + sum((stages, sockets, scheduler)) if tail else 6
     if (len(rows) != expected_rows or (tail and "1420/8" not in rows)
-            or proc.stdout.splitlines()[-1] != f"verified {expected}"):
+            or stdout.splitlines()[-1] != f"verified {expected}"):
         raise ValueError("unexpected packet totals")
-    rows["resource"] = [line.strip() for line in proc.stderr.splitlines() if any(item in line for item in
+    rows["resource"] = [line.strip() for line in stderr.splitlines() if any(item in line for item in
                         [" real ", "peak memory", "maximum resident", "instructions retired", "context switches"])]
-    stats = [line for line in proc.stderr.splitlines() if line.startswith("go_heap ")]
+    stats = [line for line in stderr.splitlines() if line.startswith("go_heap ")]
     if len(stats) != 1:
         raise ValueError("missing Go allocation counts")
     rows["resource"].extend(stats)
@@ -226,10 +246,15 @@ def main():
     parser.add_argument("--stages", action="store_true", help="trace last-packet milestones in a separate UDP tail run")
     parser.add_argument("--sockets", action="store_true", help="add macOS loopback socket timings to --stages")
     parser.add_argument("--scheduler", action="store_true", help="trace Go receive scheduling for the entire --sockets run")
+    parser.add_argument("--system-trace", action="store_true", help="correlate one short UDP run with Instruments")
     parser.add_argument("--capture-ms", type=int, help="trace the slowest batch, stopping at this echo latency in ms")
     parser.add_argument("--runs", type=int, help="maximum processes for --capture-ms (1 to 64, default 1)")
     parser.add_argument("--raw", type=Path, help="write per-process samples in ns to a new JSON file")
     args = parser.parse_args()
+    if args.system_trace:
+        if args.compare or args.capture_ms is not None or args.runs is not None:
+            parser.error("--system-trace requires one current-source run")
+        args.scheduler = True
     if args.capture_ms is not None:
         if args.compare or not 1 <= args.capture_ms < 10000:
             parser.error("--capture-ms requires 1 to 9999 ms and the current source alone")
@@ -263,10 +288,14 @@ def main():
         for name, source in sources.items():
             print(f"Building {name} ({args.transport})", flush=True)
             compile_pair(source, work / name, env, lock, upstream, go, args.stages, args.sockets, args.scheduler,
-                         capture=args.capture_ms is not None)
+                         capture=args.capture_ms is not None, system=args.system_trace)
         if args.gomaxprocs is not None:
             env["GOMAXPROCS"] = str(args.gomaxprocs)
-        if args.capture_ms is not None:
+        if args.system_trace:
+            current = work / "current"
+            rows = measure(current, env, tail=True, stages=True, sockets=True, include_starts=True, system=True)
+            samples = system_trace.analyze(current, env, rows)
+        elif args.capture_ms is not None:
             current = work / "current"
             # Defer the expensive decoder until a complete run is selected.
             def run_once():
@@ -279,8 +308,8 @@ def main():
     if args.raw:
         with args.raw.open("x") as output:
             json.dump(samples, output)
-    if args.capture_ms is not None:
-        print("capture_ns", json.dumps(samples, sort_keys=True))
+    if args.capture_ms is not None or args.system_trace:
+        print("system_ns" if args.system_trace else "capture_ns", json.dumps(samples, sort_keys=True))
         return
     if tail:
         report_tail(samples, sources, args.stages)
