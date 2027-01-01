@@ -23,12 +23,13 @@ sys.path.insert(0, str(ROOT / "tools/wireguard"))
 import build  # noqa: E402
 import packet_flow_assets as assets  # noqa: E402
 
+PRE_SERIES = "c7cc133fefb50b83fa9c09c916ca5cbe95521cd9"
 BASE = "197b4859618dd16b6070d024588a7f020be86ad7"
 PRE_UDP = "8f24b8fd3e667b495c90e8c24d61a5419fee86b5"
 PRE_QUEUE = "56b338e5110d4045908c6a10aa06d98ad40afd59"
 PRE_WORKERS = "9e955670d35c32909892a31efc3e9a75fb905b21"
 PRE_DELIVERY = "7c86b015ad317de28b780b795d27e020e54c73d5"
-BASELINES = {"pre-workers": PRE_WORKERS, "pre-input": BASE, "pre-udp": PRE_UDP, "pre-queue": PRE_QUEUE,
+BASELINES = {"pre-series": PRE_SERIES, "pre-workers": PRE_WORKERS, "pre-input": BASE, "pre-udp": PRE_UDP, "pre-queue": PRE_QUEUE,
              "pre-delivery": PRE_DELIVERY}
 CACHE = ROOT / ".local/wireguard-engine"
 TAIL_ROUNDS = 16384
@@ -240,6 +241,7 @@ def report_tail(samples, sources, stages):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--compare", action="store_true", help="three interleaved old/new/new/old rounds")
+    parser.add_argument("--current-first", action="store_true", help="reverse comparison order to current/base/base/current")
     parser.add_argument("--baseline", choices=BASELINES, default="pre-input")
     parser.add_argument("--transport", choices=["memory", "udp4", "udp6"], default="memory",
                         help="use only memory (default), 127.0.0.1 or ::1")
@@ -271,6 +273,8 @@ def main():
         parser.error("socket timing requires a single-datagram baseline (pre-queue, pre-workers or pre-delivery)")
     if args.stages and args.transport == "memory":
         parser.error("--stages requires --transport udp4 or udp6")
+    if args.current_first and not args.compare:
+        parser.error("--current-first requires --compare")
     tail = args.tail or args.stages
     if args.gomaxprocs is not None and args.gomaxprocs < 1:
         parser.error("--gomaxprocs must be positive")
@@ -305,7 +309,8 @@ def main():
 
             samples = stall.capture(current, env, args.capture_ms * 1_000_000, args.runs or 1, run_once)
         else:
-            order = ["base", "current", "current", "base"] * 3 if args.compare else ["current"]
+            first, second = ("current", "base") if args.current_first else ("base", "current")
+            order = [first, second, second, first] * 3 if args.compare else ["current"]
             samples = [(name, measure(work / name, env, tail, args.stages, args.sockets, args.scheduler)) for name in order]
     if args.raw:
         with args.raw.open("x") as output:
