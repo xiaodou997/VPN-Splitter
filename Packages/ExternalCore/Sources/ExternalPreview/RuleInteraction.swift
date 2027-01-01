@@ -4,8 +4,8 @@ import Foundation
 import ExternalCore
 import PolicyCore
 
-/// There is no persistent draft. Both the tester and drag-to-reorder hold a permutation
-/// of one specific list until the user confirms (EX-UI-09).
+/// The rule tester previews a specific list until confirmation. The main table
+/// commits moves immediately through the same editor (EX-UI-09).
 struct RuleReorder: Equatable {
     let original: SplitList
     let source: SplitSource

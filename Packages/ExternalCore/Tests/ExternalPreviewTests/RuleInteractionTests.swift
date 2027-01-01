@@ -240,9 +240,12 @@ import XCTest
         let preview = try RuleReorder(p, moving: original[0].id, to: original[2].id)
         XCTAssertEqual(preview.rows, [original[1],original[2],original[0]])
         XCTAssertEqual(p.rules, original)
-        try preview.apply(p)
+        try p.editor.move(original[0].id, to: original[2].id)
         try await house.saved()
         XCTAssertEqual(p.rules, preview.rows)
+        try p.lists.undo(p.way, source: p.source)
+        try await house.saved()
+        XCTAssertEqual(p.rules, original)
     }
 }
 #endif

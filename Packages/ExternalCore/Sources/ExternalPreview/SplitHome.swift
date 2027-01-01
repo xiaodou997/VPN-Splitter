@@ -47,12 +47,10 @@ struct SplitHome: View {
     @State private var removing: ExternalSavedRule?
     @State private var transferring = false
     @State private var targeted = false
-    @State private var pending: RuleReorder?
-    private var displayed: [ExternalSavedRule] { pending?.rows ?? product.rules }
     private var suggestion: RuleSuggestion? { RuleSuggestion.parse(query, for: product) }
 
     private var editor: RuleListEditor { product.editor }
-    private var editable: Bool { product.editable && !transferring && pending == nil }
+    private var editable: Bool { product.editable && !transferring }
     private func shown(_ rules: [ExternalSavedRule]) -> [ExternalSavedRule] {
         let key = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !key.isEmpty else { return rules }
@@ -105,7 +103,7 @@ struct SplitHome: View {
         .onChange(of: product.source) { clear() }
         .onChange(of: product.way) { clear() }
         .onChange(of: product.plan?.id) { clear() }
-        .onChange(of: product.rules) { endBatch(); pending = nil }
+        .onChange(of: product.rules) { endBatch() }
         .alert(L("移除所选的 \(selection.count) 条规则？"), isPresented: $confirmBatch) {
             Button("取消", role: .cancel) {}
             Button("移除", role: .destructive) { apply(.remove) }
@@ -178,7 +176,7 @@ struct SplitHome: View {
                 .frame(minWidth: 205, maxWidth: 297).frame(height: 34)
                 .background(SplitStyle.paper, in: .rect(cornerRadius: 10))
                 .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(searchFocused ? SplitStyle.tint : SplitStyle.separator))
-                .disabled(product.needsFile || pending != nil || batchList != nil)
+                .disabled(product.needsFile || batchList != nil)
                 .help("例如「让 Safari 直连」或「Chrome 访问 api.github.com」")
             Button { settings(.general) } label: {
                 Image(systemName: "gearshape").font(.system(size: 17)).frame(width: 30, height: 34).contentShape(.rect)
@@ -196,11 +194,11 @@ struct SplitHome: View {
                             Text(product.planName).font(.system(size: 17, weight: .semibold)).lineLimit(1).truncationMode(.middle)
                             Image(systemName: "chevron.down").font(.caption2)
                         }
-                    }.buttonStyle(.plain).help(L("管理方案 · ") + product.planName).disabled(pending != nil)
+                    }.buttonStyle(.plain).help(L("管理方案 · ") + product.planName)
                     if product.checkingApplications && product.appIssues.isEmpty {
                         ProgressView().controlSize(.small).help("正在核验启用的应用规则")
                     }
-                    if batchList == nil && pending == nil {
+                    if batchList == nil {
                         Menu {
                             Button("查网站走哪条路…", systemImage: "magnifyingglass") { handle(.question) }
                             Button("连接与规则…", systemImage: "list.bullet") { handle(.overview) }
@@ -224,12 +222,6 @@ struct SplitHome: View {
                 HStack(spacing: 8) {
                     if batchList != nil {
                         Button("完成", action: endBatch).buttonStyle(SplitPrimaryStyle())
-                    } else if let pending {
-                        Button("取消") { self.pending = nil }.keyboardShortcut(.cancelAction)
-                        Button("确认调整") {
-                            attempt { try pending.apply(product) }
-                            self.pending = nil
-                        }.buttonStyle(SplitPrimaryStyle())
                     } else {
                         Button("规则测试", systemImage: "flask") { handle(.simulate) }
                             .buttonStyle(RuleToolStyle()).fixedSize().help("规则测试 ⌘T")
@@ -251,7 +243,7 @@ struct SplitHome: View {
                 Text(problem).font(.callout).foregroundStyle(SplitStyle.amber).fixedSize(horizontal: false, vertical: true)
                     .padding(.vertical, 6).background(SplitStyle.paper)
             }
-            if !displayed.isEmpty { RuleHeadings() }
+            if !product.rules.isEmpty { RuleHeadings() }
         }
     }
 
@@ -290,8 +282,8 @@ struct SplitHome: View {
     private func endBatch() { batchList = nil; selection.removeAll(); confirmBatch = false }
 
     private var list: some View {
-        let rules = displayed
-        let hits = showCounts && pending == nil && batchList == nil ? product.countsByRule : [:]
+        let rules = product.rules
+        let hits = showCounts && batchList == nil ? product.countsByRule : [:]
         let visible = shown(rules)
         let ranks = Dictionary(uniqueKeysWithValues: rules.enumerated().map { ($0.element.id, $0.offset) })
         return ScrollView {
@@ -318,7 +310,7 @@ struct SplitHome: View {
                 }
                 ForEach(visible) { rule in
                     if let i = ranks[rule.id] {
-                        OrderedRuleRow(rule: rule, index: i, way: product.way, status: pending == nil ? product.status(rule, at: i) : RuleRowStatus(),
+                        OrderedRuleRow(rule: rule, index: i, way: product.way, status: product.status(rule, at: i),
                             canMove: query.isEmpty && batchList == nil, count: rules.count, hits: hits[rule.id],
                             selected: batchList == nil ? nil : selection.contains(rule.id),
                             edit: {
@@ -327,14 +319,14 @@ struct SplitHome: View {
                             },
                             remove: { removing = rule }, change: { policy in attempt { try editor.set(policy, for: rule) } },
                             move: { offset in
-                                if rules.indices.contains(i + offset) { stage(rule.id, to: rules[i + offset].id) }
+                                if rules.indices.contains(i + offset) { moveRule(rule.id, to: rules[i + offset].id) }
                             }, test: { sheet = .simulate(.init(rule: rule)) })
                             .disabled(!editable)
                             .dropDestination(for: String.self) { items, _ in
                                 guard editable, batchList == nil, query.isEmpty, items.count == 1,
                                       let id = UUID(uuidString: items[0]), id != rule.id,
                                       rules.contains(where: { $0.id == id }) else { return false }
-                                stage(id, to: rule.id)
+                                moveRule(id, to: rule.id)
                                 return true
                             }
                     }
@@ -343,9 +335,9 @@ struct SplitHome: View {
         }.scrollIndicators(.never).scrollBounceBehavior(.basedOnSize)
     }
 
-    private func stage(_ id: UUID, to target: UUID) {
-        guard editable else { return }
-        attempt { pending = try RuleReorder(product, moving: id, to: target) }
+    private func moveRule(_ id: UUID, to target: UUID) {
+        guard editable, batchList == nil, query.isEmpty else { return }
+        attempt { try editor.move(id, to: target) }
     }
 
     private var footer: some View {
@@ -361,7 +353,7 @@ struct SplitHome: View {
                         } else {
                             Button { sheet = .fallback } label: {
                                 HStack { Text(product.fallbackLabel); Image(systemName: "chevron.down").font(.caption) }
-                            }.buttonStyle(.plain).disabled(pending != nil).help("复制当前规则并调整未匹配走法")
+                            }.buttonStyle(.plain).help("复制当前规则并调整未匹配走法")
                         }
                     }.foregroundStyle(SplitStyle.muted).frame(width: RuleColumns.policy)
                     Color.clear.frame(width: RuleColumns.actions, height: 1)
@@ -401,13 +393,13 @@ struct SplitHome: View {
     // MARK: Actions
 
     private func locate(_ id: UUID) { clear(); scrollTo = id }
-    private func clear() { pending = nil; error = nil; query = ""; searchFocused = false; endBatch() }
+    private func clear() { error = nil; query = ""; searchFocused = false; endBatch() }
     private func attempt(_ work: () throws -> Void) {
         error = nil
         do { try work() } catch { self.error = RuleListEditor.message(error) }
     }
     private func handle(_ request: SplitProduct.Request) {
-        guard sheet == nil, !transferring, pending == nil else { return }
+        guard sheet == nil, !transferring else { return }
         switch request {
         case .plan: if !product.needsFile { sheet = .plan }
         case .allRules: query = ""; searchFocused = false
@@ -465,7 +457,7 @@ struct SplitHome: View {
                         checked.families[app.id]?.builds.contains { $0.location.resolvingSymlinksInPath() == app.location.resolvingSymlinksInPath() } == true
                     }) else { throw ExternalProfileError.invalidRules }
                     if checked.families.values.contains(where: { $0.first.identity != .developer }) {
-                        guard sheet == nil, product.appCheckKey.list == snapshot, product.editable, pending == nil else { throw ExternalProfileError.staleRevision }
+                        guard sheet == nil, product.appCheckKey.list == snapshot, product.editable else { throw ExternalProfileError.staleRevision }
                         var draft = RuleDraft(original: nil, kind: .application, way: product.way)
                         draft.apps = rows.compactMap(\.sourceApp)
                         sheet = .suggested(draft, "")
