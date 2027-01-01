@@ -25,6 +25,30 @@ final class RegionFlowTests: XCTestCase {
     private var app: ApplicationFlowPlan.Identity { .init(identifier: "example.Browser", code: Data(repeating: 2, count: 20)) }
     private func to(_ host: String, _ port: NWEndpoint.Port = 443) -> NWEndpoint { .hostPort(host: .init(host), port: port) }
 
+    func testGeoSiteOnForeignCDNAndSameIPKeepsOneIndex() throws {
+        let group = ExternalSavedRule(kind: .geoSite, target: "bilibili-v1")
+        let deny = ExternalSavedRule(kind: .domain, target: "private.bilibili.com", routing: .init(.vpn))
+        let order = try OrderedRules.encode([deny, group], way: .except, owners: [])
+        let plan = ApplicationFlowPlan(applications: [], regions: [], interfaceIndex: 7, order: order)
+        let relay = try XCTUnwrap(OrderedRelay(plan, table: table))
+        let address = to("2.3.4.5")
+        var hits: [Int] = []
+        func way(_ name: String?) throws -> RegionRelay.Way {
+            let flow = try XCTUnwrap(relay.flow(address, hostname: name, source: .unselected,
+                                                bound: false, own: false, identified: true))
+            return flow.way(address, paths: nil, ipv6: nil, matched: { hits.append($0) })
+        }
+        XCTAssertEqual(try way("private.bilibili.com"), .system)
+        XCTAssertEqual(try way("www.bilibili.com"), .selected)
+        XCTAssertEqual(try way("upos-sz-mirrorcosov.bilivideo.com"), .selected)
+        XCTAssertEqual(try way("upos-hz-mirrorakam.akamaized.net"), .selected)
+        XCTAssertEqual(try way("other.akamaized.net"), .system)
+        XCTAssertEqual(try way("other.upos-hz-mirrorakam.akamaized.net"), .system)
+        XCTAssertEqual(try way("notbilivideo.com"), .system)
+        XCTAssertEqual(try way(nil), .system)
+        XCTAssertEqual(hits, [0, 1, 1, 1])
+    }
+
     func testDirectWildcardInMixedPlanNeedsAHostnameWhenIPDoesNotDecide() throws {
         let site = ExternalSavedRule(kind: .domainSuffix, target: "example.com")
         let region = ExternalSavedRule(kind: .region, target: "CN")

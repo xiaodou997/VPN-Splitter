@@ -90,6 +90,7 @@ extension SimulationInput {
     init(rule: ExternalSavedRule) {
         self.init(application: rule.sourceApp?.identifier ?? "")
         switch rule.kind {
+        case .geoSite: host = GeoSite.find(rule.target)?.suffixes.sorted().first ?? ""
         case .domain, .domainSuffix: host = rule.target
         case .ipCIDR, .ipCIDR6: address = String(rule.target.prefix { $0 != "/" })
         case .region: region = rule.target

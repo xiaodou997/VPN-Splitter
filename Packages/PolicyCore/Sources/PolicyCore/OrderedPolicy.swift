@@ -7,6 +7,14 @@ public struct OrderedPolicy: Sendable {
         case any, ipv4(IPv4CIDR), ipv6(IPv6CIDR), region(String)
         /// A comparison key supplied by the caller, optionally including descendants.
         case site(String, descendants: Bool)
+        case websites(suffixes: Set<String>, exact: Set<String>)
+
+        public var usesNames: Bool {
+            switch self {
+            case .site, .websites: true
+            default: false
+            }
+        }
     }
 
     public struct Entry: Sendable {
@@ -77,6 +85,10 @@ private extension OrderedPolicy.Entry {
         case .ipv4(let block): matches = input.ipv4.map(block.contains) ?? (input.ipv6 == nil ? nil : false)
         case .ipv6(let block): matches = input.ipv6.map(block.contains) ?? (input.ipv4 == nil ? nil : false)
         case .region(let code): matches = input.region.map { $0 == code }
+        case .websites(let suffixes, let exact):
+            matches = input.names.map { names in
+                names.first.map(exact.contains) == true || names.contains(where: suffixes.contains)
+            }
         case .site(let name, let children):
             matches = input.names.map { children ? $0.contains(name) : $0.first == name }
         }

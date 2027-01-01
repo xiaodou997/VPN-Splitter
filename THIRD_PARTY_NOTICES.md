@@ -28,3 +28,7 @@ VPN Splitter 自有代码和文档采用 [MIT](LICENSE)。第三方代码、补�
 - [上游测试夹具](tests/packet_flow/fixtures/upstream/README.md)保留 [wireguard-apple 的 COPYING](tests/packet_flow/fixtures/upstream/COPYING) 和 [wireguard-go 的 LICENSE](tests/packet_flow/fixtures/upstream/LICENSE-go)。
 - 构建工具依据[许可清单](tools/external/licenses.py)及锁文件生成包内 `Contents/Resources/Licenses/components.json`。上游模块图还含未链接的依赖，详见[核对记录](docs/adr/ADR-DIST-LIC-01-licenses-in-the-app.md)。
 - 升级或新增组件时，请一并核对实际编译文件、静态链接内容、数据署名、补丁、许可原文和对应源码的可获取性，再更新清单和本文。
+
+## V2Fly domain-list-community
+
+The website catalog contains selected, regrouped domain entries from [domain-list-community](https://github.com/v2fly/domain-list-community/tree/6b562c47662274fd1c274e0ff6add469d31e3d14/data). Copyright (c) 2018-2019 V2Ray. [MIT license](third-party/geosite/LICENSE.reference). See [selection and compatibility](docs/adr/ADR-RULE-SITE-01-website-groups.md).

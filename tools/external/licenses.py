@@ -53,6 +53,9 @@ def components(root: Path, *, wireguard: bool, openvpn: bool) -> list[dict]:
             entry("OpenSSL", ssl["version"], "Apache-2.0", "Copyright (c) 1998-2026 The OpenSSL Project Authors\nCopyright (c) 1995-1998 Eric A. Young, Tim J. Hudson",
                   ssl["url"], "third-party/openvpn/openssl.LICENSE.reference"),
         ]
+    sites = lock("geosite")
+    result.append(entry("V2Fly domain-list-community", sites["revision"][:12], sites["license"],
+                        sites["copyright"], sites["url"], "third-party/geosite/LICENSE.reference", "使用时有改动。"))
     return result
 
 

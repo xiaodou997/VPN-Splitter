@@ -41,6 +41,7 @@ struct RuleBadge: View {
                 SplitIcon(symbol: "terminal", color: SplitStyle.ink, size: size)
             } else { ExternalAppIcon(identifier: rule.applicationIdentifier, size: size) }
         case .region: SplitIcon(symbol: "mappin.and.ellipse", color: SplitStyle.mint, size: size)
+        case .geoSite: SplitIcon(symbol: "square.stack.3d.up", size: size)
         case .site: SplitIcon(symbol: "globe", size: size)
         case .address: SplitIcon(symbol: "point.3.connected.trianglepath.dotted", color: SplitStyle.network, size: size)
         }
@@ -150,6 +151,7 @@ struct OrderedRuleRow: View {
     private var detail: String {
         if rule.routing?.application != nil { return L("仅此应用") }
         if rule.isCommandLine { return L("命令行工具") }
+        if rule.kind == .geoSite { return L("网站分类") }
         if rule.kind == .region { return L("国家和地区") }
         if rule.kind == .domain || rule.kind == .domainSuffix { return L("域名") }
         return SplitKind(rule.kind) == .address ? L("IP 或网段") : SplitKind(rule.kind).name
@@ -321,6 +323,7 @@ struct OrderedRuleEditor: View {
         switch draft.category {
         case .app: return L("匹配所选应用的连接。排在它前面的规则仍然优先。")
         case .target: return L("所有应用共用。*.example.com 包括主域名和子域名。")
+        case .geoSite: return L("所有应用共用。按连接提供的域名匹配，不能识别的网站可能仍走原路径。")
         case .region: return L("所有应用共用，按目标服务器的 IP 归属地匹配。")
         }
     }
@@ -338,6 +341,7 @@ struct OrderedRuleEditor: View {
                 switch draft.category {
                 case .app:
                     appChooser
+                case .geoSite: groupChooser
                 case .region:
                     regionChooser
                 case .target:
@@ -385,6 +389,25 @@ struct OrderedRuleEditor: View {
             }
             .onChange(of: product.source) { dismiss() }
             .onChange(of: product.plan?.id) { dismiss() }
+    }
+
+    private var groupChooser: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Picker("网站分类", selection: $draft.group) {
+                Text("选择一项").tag("")
+                ForEach(GeoSite.all) { group in Text(group.name).tag(group.id) }
+            }.labelsHidden().frame(maxWidth: .infinity)
+            if let selected = GeoSite.find(draft.group) {
+                Text("匹配范围").font(.headline)
+                ScrollView {
+                    Text(selected.patterns.joined(separator: "\n"))
+                        .font(.callout.monospaced()).textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading).padding(10)
+                }.frame(height: 150).background(SplitStyle.background, in: .rect(cornerRadius: 10))
+                Text("*. 包含主域及所有子域，其余只匹配完整域名。精选清单不覆盖所有网站。")
+                    .font(.callout).foregroundStyle(SplitStyle.muted).fixedSize(horizontal: false, vertical: true)
+            }
+        }
     }
 
     private var appChooser: some View {

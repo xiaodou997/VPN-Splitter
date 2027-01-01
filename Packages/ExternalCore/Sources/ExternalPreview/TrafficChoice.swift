@@ -35,17 +35,17 @@ enum SplitPosition: String, CaseIterable {
 
 /// What a list selects.
 enum SplitKind: String, CaseIterable {
-    case application, site, address, region
-    var name: String { switch self { case .application: L("应用"); case .site: L("网站"); case .address: "IP"; case .region: L("地区") } }
+    case application, site, address, region, geoSite
+    var name: String { switch self { case .application: L("应用"); case .site: L("网站"); case .address: "IP"; case .region: L("地区"); case .geoSite: L("网站分类") } }
     var symbol: String {
-        switch self { case .application: "square.grid.2x2"; case .site: "globe"; case .address: "server.rack"; case .region: "map" }
+        switch self { case .application: "square.grid.2x2"; case .site: "globe"; case .address: "server.rack"; case .region: "map"; case .geoSite: "square.stack.3d.up" }
     }
     init(_ kind: ExternalSavedRuleKind) {
-        self = switch kind { case .application: .application; case .ipCIDR, .ipCIDR6: .address; case .region: .region; default: .site }
+        self = switch kind { case .application: .application; case .ipCIDR, .ipCIDR6: .address; case .region: .region; case .geoSite: .geoSite; default: .site }
     }
     /// What the proxy carries out of these, as a sentence names it.
     static func proxied(_ rules: [ExternalSavedRule]) -> String {
-        [SplitKind.application, .region].filter { kind in rules.contains { SplitKind($0.kind) == kind } }.map(\.name).joined(separator: L("和"))
+        [SplitKind.application, .region, .geoSite].filter { kind in rules.contains { SplitKind($0.kind) == kind } }.map(\.name).joined(separator: L("和"))
     }
 }
 

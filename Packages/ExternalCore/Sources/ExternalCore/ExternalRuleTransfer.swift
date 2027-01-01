@@ -120,7 +120,7 @@ public enum ExternalRuleTransfer {
         }
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
-        let version = entries.contains { $0.routing != nil } ? ordered : format
+        let version = entries.contains { $0.routing != nil || $0.kind == .geoSite } ? ordered : format
         let bytes = try encoder.encode(Document(format: version, list: way, rules: entries))
         guard bytes.count <= PrivateFolder.maximumBytes else { throw RuleInputError.file }
         return bytes
@@ -145,6 +145,7 @@ public enum ExternalRuleTransfer {
         let rules = try document.rules.map { entry in
             // Before 3.0 it stood for the written name alone.
             let kind = entry.kind == .domainSuffix && earlier[document.format] != nil ? .domain : entry.kind
+            guard kind != .geoSite || document.format == ordered else { throw RuleInputError.format }
             let rule = ExternalSavedRule(kind: kind, target: entry.target, applicationIdentifier: entry.applicationIdentifier,
                                          enabled: entry.enabled, routing: entry.routing)
             guard SplitList.accepts(rule), let checked = try? rule.validated(), checked == rule else { throw RuleInputError.invalid(String(entry.target.prefix(80))) }

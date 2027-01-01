@@ -29,7 +29,7 @@ extension SplitProduct {
                 L("自动识别 IPv4 网页域名。可在「连接与规则」查看计数。")
         }
         if effect.ordered {
-            if effect.rules.contains(where: { $0.kind == .domain || $0.kind == .domainSuffix }) {
+            if effect.rules.contains(where: { $0.kind == .geoSite || $0.kind == .domain || $0.kind == .domainSuffix }) {
                 return way == .except ? L("从上到下，首条匹配生效。试用时若缺少域名且影响判断，保留原路径。") :
                     L("从上到下，首条匹配生效。试用时若缺少域名且影响判断，可能拒绝连接。")
             }

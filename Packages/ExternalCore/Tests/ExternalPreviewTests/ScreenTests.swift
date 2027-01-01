@@ -70,6 +70,15 @@ final class ScreenTests: XCTestCase {
             try await house.until { product.current == nil && !product.tunnel.locked && power.state == .off }
         }
 
+        if only == "geosite-" {
+            var draft = RuleDraft(original: nil, kind: .geoSite, way: .except)
+            draft.group = "bilibili-v1"
+            try await draw("geosite-editor", OrderedRuleEditor(product: product, original: nil, kind: .geoSite, suggestion: draft) {}, width: 523)
+            try product.editor.add(draft.rows(for: .except))
+            try await house.saved()
+            try await home("geosite-home")
+            return
+        }
         if only == "live-" {
             var row = LiveConnection(source: "org.example.Browser", hostname: "video.example.org", region: "CN",
                                      udp: false, ipv6: false, rule: nil, uncertain: true)

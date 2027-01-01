@@ -48,6 +48,7 @@ extension ExternalSavedRule {
 /// Static row hints only. An earlier rule for one app never covers a shared target.
 private struct Coverage {
     private enum Target {
+        case group(GeoSite)
         case app, v4(IPv4CIDR?), v6(IPv6CIDR?), suffix(String, String), exact(ExternalSavedRuleKind, String)
     }
     private let owner: String?
@@ -56,6 +57,8 @@ private struct Coverage {
     init(_ rule: ExternalSavedRule) {
         owner = rule.sourceApp?.identifier
         switch rule.kind {
+        case .geoSite:
+            target = GeoSite.find(rule.target).map(Target.group) ?? .exact(rule.kind, rule.target)
         case .application: target = .app
         case .ipCIDR: target = .v4(try? IPv4CIDR(rule.target))
         case .ipCIDR6: target = .v6(try? IPv6CIDR(rule.target))
@@ -68,6 +71,10 @@ private struct Coverage {
         if let owner, owner != other.owner { return false }
         switch (target, other.target) {
         case (.app, _): return true
+        case let (.group(group), .exact(.domain, name)): return group.exact.contains(name) || group.coversSuffix(name)
+        case let (.group(group), .suffix(name, _)): return group.coversSuffix(name)
+        case let (.group(group), .group(other)):
+            return group.id == other.id || (other.suffixes.isSubset(of: group.suffixes) && other.exact.isSubset(of: group.exact))
         case let (.v4(a?), .v4(b?)): return a.prefixLength <= b.prefixLength && a.contains(b.networkAddress)
         case let (.v6(a?), .v6(b?)): return a.prefixLength <= b.prefixLength && a.contains(b.networkAddress)
         case let (.suffix(base, suffix), .suffix(name, _)), let (.suffix(base, suffix), .exact(.domain, name)):
@@ -90,7 +97,7 @@ extension SplitList {
     }
 
     public func needsOrdering(_ way: SplitWay) -> Bool {
-        rules.contains { $0.enabled && ($0.routing?.application != nil || $0.path(way) != way.exception) }
+        rules.contains { $0.enabled && ($0.kind == .geoSite || $0.routing?.application != nil || $0.path(way) != way.exception) }
     }
 }
 
@@ -108,6 +115,15 @@ public enum OrderedRules {
     private static func key(_ name: String) -> String {
         Data(SHA256.hash(data: Data(name.utf8))).base64EncodedString()
     }
+    // One comparison token per immutable group. A different catalog cannot
+    // silently assign different names to a saved position.
+    private static let groups: [String: (token: String, target: OrderedPolicy.Target)] =
+        Dictionary(uniqueKeysWithValues: GeoSite.all.map { group in
+            let token = key(([group.id] + group.patterns).joined(separator: "\n"))
+            let target = OrderedPolicy.Target.websites(suffixes: Set(group.suffixes.map(key)), exact: Set(group.exact.map(key)))
+            return (group.id, (token, target))
+        })
+
     public static func names(_ name: String?) -> [String]? {
         guard let name, name.utf8.count <= 254,
               let domain = ExternalSavedRule.normalizedDomainValue(name, suffix: false),
@@ -126,6 +142,9 @@ public enum OrderedRules {
             guard item.sourceApp == nil || index != nil else { throw ExternalProfileError.invalidRules }
             let value: String
             switch item.kind {
+            case .geoSite:
+                guard let group = groups[item.target] else { throw ExternalProfileError.invalidRules }
+                value = group.token
             case .application: value = ""
             case .domain, .domainSuffix: value = key(item.target)
             default: value = item.target
@@ -164,6 +183,9 @@ public enum OrderedRules {
             case .region:
                 guard regions.contains(row.t) else { throw ExternalProfileError.invalidRules }
                 target = .region(row.t)
+            case .geoSite:
+                guard let group = groups.values.first(where: { $0.token == row.t }) else { throw ExternalProfileError.invalidRules }
+                target = group.target
             case .domainKeyword: throw ExternalProfileError.invalidRules
             }
             return .init(application: row.a.map { owners[$0] }, target: target, action: row.v ? .vpn : .direct)

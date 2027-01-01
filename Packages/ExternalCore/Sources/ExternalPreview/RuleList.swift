@@ -35,21 +35,22 @@ extension ExternalSavedRule {
     func policy(_ way: SplitWay) -> RulePolicy { RulePolicy(path: path(way), enabled: enabled) }
 }
 
-/// Three independent conditions share one ordered table. Switching the input
+/// Independent conditions share one ordered table. Switching the input
 /// tab cannot carry an app selection over to a destination.
 enum RuleCategory: String, CaseIterable {
-    case app = "应用", target = "域名或 IP", region = "国家和地区"
+    case app = "应用", target = "域名或 IP", region = "国家和地区", geoSite = "网站分类"
 
     var editTitle: String {
         switch self {
         case .app: L("编辑应用规则")
         case .target: L("编辑域名或 IP 规则")
         case .region: L("编辑国家和地区规则")
+        case .geoSite: L("编辑网站分类")
         }
     }
 
     init(_ kind: SplitKind) {
-        self = switch kind { case .application: .app; case .site, .address: .target; case .region: .region }
+        self = switch kind { case .application: .app; case .site, .address: .target; case .region: .region; case .geoSite: .geoSite }
     }
 }
 
@@ -59,6 +60,7 @@ struct RuleDraft {
     var apps: [RuleApplication] = []
     var targets = ""
     var countries: [String] = []
+    var group = ""
     var path: RulePath
     private var enabled: Bool
     var policy: RulePolicy {
@@ -79,6 +81,7 @@ struct RuleDraft {
         case .app: apps = original.sourceApp.map { [$0] } ?? []
         case .target: targets = original.text
         case .region: countries = [original.target]
+        case .geoSite: group = original.target
         }
     }
 
@@ -87,6 +90,7 @@ struct RuleDraft {
         case .app: apps.isEmpty
         case .target: targets.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         case .region: countries.isEmpty
+        case .geoSite: group.isEmpty
         }
     }
 
@@ -95,6 +99,9 @@ struct RuleDraft {
         let items: [ExternalSavedRule]
         switch category {
         case .app: items = apps.map { $0.rule(UUID()) }
+        case .geoSite:
+            guard GeoSite.find(group) != nil else { throw ExternalProfileError.invalidRules }
+            items = [.init(kind: .geoSite, target: group)]
         case .region: items = countries.map { .init(kind: .region, target: $0) }
         case .target: items = try ExternalRuleTransfer.targets(targets)
         }

@@ -25,7 +25,7 @@ public struct SplitList: Codable, Equatable, Sendable {
     static func accepts(_ rule: ExternalSavedRule) -> Bool {
         switch rule.kind {
         case .application: rule.applicationIdentifier != nil
-        case .domain, .ipCIDR, .ipCIDR6, .region: true
+        case .domain, .ipCIDR, .ipCIDR6, .region, .geoSite: true
         case .domainSuffix: isName(rule.target)
         case .domainKeyword: false
         }
@@ -76,7 +76,7 @@ public struct SplitLists: Codable, Equatable, Sendable, CustomStringConvertible,
     public var only: SplitList
     public init(revision: UUID? = nil, except: SplitList = .init(), only: SplitList = .init(), library: Library? = nil) {
         self.library = library
-        format = library != nil || (except.rules + only.rules).contains { $0.routing != nil } ? Self.orderedSchema : Self.schema
+        format = library != nil || (except.rules + only.rules).contains { $0.routing != nil || $0.kind == .geoSite } ? Self.orderedSchema : Self.schema
         self.revision = revision; self.except = except; self.only = only
     }
     public subscript(way: SplitWay) -> SplitList {

@@ -32,10 +32,11 @@ public enum ExternalSavedRuleKind: String, Codable, CaseIterable, Sendable {
     case application = "APPLICATION"
     /// All addresses of one country or region, by its two letters (ADR-RULE-GEO-01).
     case region = "GEOIP"
+    case geoSite = "GEOSITE"
 
     /// The proxy of the extension carries these out for every new connection, whichever VPN is
     /// used. Websites and addresses are routes instead.
-    public var isProxied: Bool { self == .application || self == .region || self == .ipCIDR6 }
+    public var isProxied: Bool { self == .geoSite || self == .application || self == .region || self == .ipCIDR6 }
 }
 
 /// How this Mac calls a country or region.
@@ -64,6 +65,7 @@ public struct ExternalSavedRule: Codable, Equatable, Identifiable, Sendable {
         switch kind {
         case .domainSuffix: "*." + target
         case .region: RegionName.of(target)
+        case .geoSite: GeoSite.find(target)?.name ?? target
         default: target
         }
     }
@@ -125,6 +127,9 @@ public struct ExternalSavedRule: Codable, Equatable, Identifiable, Sendable {
                 (48...57).contains(byte) || (97...122).contains(byte) || byte == 45 || byte == 46 || byte == 95
             }) else { throw ExternalProfileError.invalidRules }
             return Self(id: id, kind: kind, target: value, applicationIdentifier: nil, enabled: enabled)
+        case .geoSite:
+            guard applicationIdentifier == nil, GeoSite.find(target) != nil else { throw ExternalProfileError.invalidRules }
+            return self
         case .region:
             let code = trimmed.uppercased()
             guard code.utf8.count == 2, code.utf8.allSatisfy({ (65...90).contains($0) }), code != "ZZ" else { throw ExternalProfileError.invalidRules }

@@ -518,7 +518,7 @@ class ExternalFlowContracts(unittest.TestCase):
                 with self.assertRaises(ValueError): licenses.check(app)
                 index = licenses.write(ROOT, resources, wireguard=first, openvpn=second) / licenses.INDEX
                 data = index.read_bytes(); items = json.loads(data)
-                self.assertEqual([item['name'] for item in items], expected)
+                self.assertEqual([item['name'] for item in items], expected + ["V2Fly domain-list-community"])
                 # The app decodes exactly these fields.
                 self.assertTrue(all(set(item) == {'name', 'version', 'license', 'copyright', 'source', 'note', 'text'} for item in items))
                 licenses.check(app, data)

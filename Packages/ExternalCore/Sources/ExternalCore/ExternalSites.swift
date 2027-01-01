@@ -45,7 +45,7 @@ public struct ExternalSites: Equatable, Sendable {
         var blocks: Set<IPv4CIDR> = [], names: [String] = [], wildcards: [String] = []
         for rule in rules where rule.enabled {
             switch rule.kind {
-            case .application, .region, .ipCIDR6: continue
+            case .application, .region, .geoSite, .ipCIDR6: continue
             case .domainKeyword: throw ExternalProfileError.invalidRules
             case .domainSuffix:
                 guard SplitList.accepts(rule) else { throw ExternalProfileError.invalidRules }

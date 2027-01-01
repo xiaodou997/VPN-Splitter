@@ -24,7 +24,7 @@ struct OrderedRelay: Sendable {
             throw ApplicationFlowError.invalid
         }
         self.policy = policy
-        usesNames = policy.entries.contains { if case .site = $0.target { true } else { false } }
+        usesNames = policy.entries.contains { $0.target.usesNames }
     }
 
     struct Flow: Sendable {
@@ -115,7 +115,7 @@ struct OrderedRelay: Sendable {
             let confirmed = Flow(relay: flow.relay, application: flow.application, first: flow.first, hostname: name)
             var row: Int?
             guard confirmed.way(flow.first, paths: nil, ipv6: ipv6, matched: { row = $0 }) == .selected,
-                  let row, case .site = flow.relay.policy.entries[row].target else { return nil }
+                  let row, flow.relay.policy.entries[row].target.usesNames else { return nil }
             return row
         }
     }
