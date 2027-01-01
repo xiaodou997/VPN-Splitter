@@ -178,6 +178,7 @@ enum ApplicationExtensionStatus {
 
 @MainActor
 protocol ApplicationProxyPort: AnyObject {
+    func connections(_ query: LiveQuery) -> AsyncStream<Data>
     func extensionStatus() async throws -> ApplicationExtensionStatus
     func activate() async throws
     /// True when the system finishes the removal only after a restart.
@@ -196,6 +197,10 @@ protocol ApplicationProxyPort: AnyObject {
     func end(_ id: UUID) async throws
     /// Takes the configuration out of the system, for an uninstall.
     func remove() async throws
+}
+
+extension ApplicationProxyPort {
+    func connections(_ query: LiveQuery) -> AsyncStream<Data> { AsyncStream { $0.finish() } }
 }
 
 @MainActor
@@ -328,6 +333,11 @@ final class ApplicationSplit: ObservableObject {
     private var launchSubscription: AnyCancellable?
     private var activity: NSObjectProtocol?
     private var job: Task<Void, Never>?
+    var liveSession: UUID? {
+        guard phase == .running, selection?.order.isEmpty == false else { return nil }
+        return pending
+    }
+
     private var pending: UUID? {
         get { defaults.string(forKey: Self.recoveryKey).flatMap(UUID.init(uuidString:)) }
         set {

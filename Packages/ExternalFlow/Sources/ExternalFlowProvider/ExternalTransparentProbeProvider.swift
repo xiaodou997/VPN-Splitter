@@ -348,6 +348,10 @@ public final class ExternalTransparentProbeProvider: NETransparentProxyProvider,
         let context = current
         let (engine, counters) = (context.engine, context.counters)
         if applicationHost != nil {
+            if messageData.starts(with: LiveQuery.prefix) {
+                completionHandler?((try? LiveQuery.read(messageData)).flatMap { engine.live($0) })
+                return
+            }
             do {
                 let request = try ApplicationFlowRequest.read(messageData)
                 let update = try engine.accept(request, counters: counters)

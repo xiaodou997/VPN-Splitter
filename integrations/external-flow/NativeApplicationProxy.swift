@@ -269,6 +269,26 @@ final class NativeApplicationProxy: NSObject, ApplicationProxyPort, @preconcurre
         throw ApplicationSplitFailure.approval
     }
 
+    /// Independent of the single in-flight lease renewal. Never reconnect for a diagnostic.
+    func connections(_ query: LiveQuery) -> AsyncStream<Data> {
+        guard let live, live.id == query.session, live.manager.connection.status == .connected,
+              let session = live.manager.connection as? NETunnelProviderSession,
+              let data = try? query.encoded() else { return AsyncStream { $0.finish() } }
+        return AsyncStream { continuation in
+            do {
+                try session.sendProviderMessage(data) { reply in
+                    if let reply, reply.count <= LiveSnapshot.maximumBytes { continuation.yield(reply) }
+                    continuation.finish()
+                }
+                let timeout = Task {
+                    try await Task.sleep(for: .seconds(2))
+                    continuation.finish()
+                }
+                continuation.onTermination = { _ in timeout.cancel() }
+            } catch { continuation.finish() }
+        }
+    }
+
     func exchange(_ request: ApplicationFlowRequest) async throws -> ApplicationFlowReply {
         let manager = try await running(request.session)
         let data = try JSONEncoder().encode(request)

@@ -3,6 +3,7 @@
 import AppCore
 import AppKit
 import ExternalCore
+import ExternalFlowWire
 import PolicyCore
 import SwiftUI
 import XCTest
@@ -69,6 +70,18 @@ final class ScreenTests: XCTestCase {
             try await house.until { product.current == nil && !product.tunnel.locked && power.state == .off }
         }
 
+        if only == "live-" {
+            var row = LiveConnection(source: "org.example.Browser", hostname: "video.example.org", region: "CN",
+                                     udp: false, ipv6: false, rule: nil, uncertain: true)
+            row.path = .direct
+            row.bytes = 2345678
+            let other = LiveConnection(source: "org.example.Browser", hostname: "images.example.org", region: "AU",
+                                       udp: true, ipv6: false, rule: nil, uncertain: false)
+            try await draw("live-connections", LiveConnectionsPanel(product: product, split: product.split,
+                           connections: [row, other], speeds: LiveRates(), failed: false, draft: .constant(nil)),
+                           width: 870, height: 540)
+            return
+        }
         if only == "29-" {
             let site = ExternalSavedRule(kind: .domainSuffix, target: "github.com", routing: .init(.vpn))
             try product.editor.add([site])

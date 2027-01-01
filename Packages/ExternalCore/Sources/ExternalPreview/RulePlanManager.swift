@@ -147,6 +147,7 @@ struct RulePlanManager: View {
 }
 
 struct RuleOverview: View {
+    @State private var observing = false
     @ObservedObject var product: SplitProduct
     @Environment(\.dismiss) private var dismiss
 
@@ -184,10 +185,17 @@ struct RuleOverview: View {
             Text("计数仅来自本次有序代理，按每条新连接的第一个目标计算。出口需要另行验证。")
                 .font(.callout).foregroundStyle(SplitStyle.muted).fixedSize(horizontal: false, vertical: true)
             HStack {
+                if product.source == .app, product.split.liveSession != nil {
+                    Button("实时连接…", systemImage: "waveform.path.ecg") { observing = true }
+                        .buttonStyle(RuleToolStyle())
+                }
                 Spacer()
                 Button("完成") { dismiss() }.buttonStyle(SplitPrimaryStyle()).keyboardShortcut(.defaultAction)
             }
         }.frame(width: 420).padding(24).background(SplitStyle.paper)
+        .sheet(isPresented: $observing) {
+            LiveConnectionsView(product: product, split: product.split)
+        }
     }
 }
 #endif

@@ -34,11 +34,13 @@ final class RegionFlowTests: XCTestCase {
         let plan = ApplicationFlowPlan(applications: [app], regions: ["CN"], interfaceIndex: 7, order: order)
         let relay = try XCTUnwrap(OrderedRelay(plan, table: table))
         var hits: [Int] = []
+        var observations: [(String?, Int?, Bool)] = []
         func way(_ name: String?, _ host: String = "2.3.4.5") throws -> RegionRelay.Way {
             let dest = to(host)
             let flow = try XCTUnwrap(relay.flow(dest, hostname: name, source: .unselected,
                                                 bound: false, own: false, identified: true))
-            return flow.way(dest, paths: nil, ipv6: nil, matched: { hits.append($0) })
+            return flow.way(dest, paths: nil, ipv6: nil, matched: { hits.append($0) },
+                            observe: { observations.append(($0, $1, $2)) })
         }
         XCTAssertEqual(try way("video.example.com"), .selected)
         XCTAssertEqual(try way(nil), .system)
@@ -48,6 +50,9 @@ final class RegionFlowTests: XCTestCase {
         // Both possible matches agree on DIRECT, but the winning row is unknown.
         XCTAssertEqual(try way(nil, "1.2.3.4"), .selected)
         XCTAssertEqual(hits, [0])
+        XCTAssertEqual(observations.map { $0.0 }, ["JP", "JP", "JP", "JP", "JP", "CN"])
+        XCTAssertEqual(observations.map { $0.1 }, [0, nil, nil, nil, nil, nil])
+        XCTAssertEqual(observations.map { $0.2 }, [false, true, true, true, false, true])
     }
 
     func testFirstTargetCountsBothPathsOnlyWhenRankIsKnown() throws {

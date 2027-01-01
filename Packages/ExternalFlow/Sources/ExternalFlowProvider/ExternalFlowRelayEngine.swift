@@ -67,6 +67,7 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
         var routes: ApplicationRouteQueue?
         var regions: RegionRelay?
         var dualStack = false
+        var live: LiveMonitor?
         var ordered = false
         var orderedRelay: OrderedRelay?
         var ipv6: ExternalIPv6Relay?
@@ -145,6 +146,12 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
         timer?.schedule(deadline: .now() + .seconds(1), repeating: .seconds(1), leeway: .milliseconds(100))
         timer?.setEventHandler { [weak self] in
             guard let self else { return }
+            self.state.withLock { s in
+                if s.generation == generation, let live = s.live, !live.active() {
+                    live.close()
+                    s.live = nil
+                }
+            }
             // Without the tunnel there is nothing to go around or through.
             self.state.withLock { if $0.generation == generation, $0.tunnelGone { $0.pathLost = true } }
             if self.stop(expiredGeneration: generation) { didExpire() }
@@ -256,6 +263,7 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
             return previous
         }
         guard let previous else { return false }
+        previous.live?.close()
         previous.routes?.stop()
         for pipe in previous.checking.values { pipe.shut() }
         previous.timer?.cancel()
@@ -263,6 +271,27 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
         for relay in previous.relays.values { Task { await relay.cancel() } }
         for relay in previous.udpRelays.values { Task { await relay.cancel() } }
         return true
+    }
+
+    /// No interaction with the route queue or the policy lease sequence.
+    func live(_ query: LiveQuery) -> Data? {
+        let rows: [LiveConnection]? = state.withLock { s in
+            guard s.lease?.session == query.session, s.orderedRelay != nil, !s.beside, s.valid else { return nil }
+            if query.action == .open {
+                s.live?.close()
+                s.live = LiveMonitor(query.viewer)
+            }
+            guard let live = s.live, live.viewer == query.viewer else { return nil }
+            if query.action == .close {
+                live.close()
+                s.live = nil
+                return []
+            }
+            return live.poll()
+        }
+        guard let rows, let data = try? JSONEncoder().encode(LiveSnapshot(query, rows)),
+              data.count <= LiveSnapshot.maximumBytes else { return nil }
+        return data
     }
 
     private struct Admission: Sendable {
@@ -282,6 +311,8 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
         /// Nil while there is no room for more of them.
         let regions: RegionRelay?
         let ipv6: ExternalIPv6Relay?
+        var monitor: LiveMonitor?
+        var sample: LiveSample?
         var ordered: OrderedRelay.Flow?
         var web: WebCandidates?
         var original: NWInterface?
@@ -329,7 +360,7 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
                 let original = web.flatMap { value in s.available.first { $0.index == Int(value.tunnel) } }
                 return Admission(policy: nil, paused: s.paused, interface: s.interface, generation: s.generation,
                                  application: true, source: nil, routes: six ? nil : s.routes, resolvers: [],
-                                 tunnel: tunnel, regions: nil, ipv6: six ? s.ipv6 : nil, ordered: match,
+                                 tunnel: tunnel, regions: nil, ipv6: six ? s.ipv6 : nil, monitor: s.live, ordered: match,
                                  web: web, original: original)
             }
             if s.dualStack {
@@ -353,8 +384,15 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
         guard var ticket = candidate else { return nil }
         if let match = ticket.ordered {
             var missing = false
-            switch match.way(match.first, paths: RelayTunnel.shared.paths, ipv6: ticket.ipv6,
-                             missingName: { missing = true }, matched: counters.matchedRow) {
+            let observer: ((String?, Int?, Bool) -> Void)? = ticket.monitor.map { monitor in
+                { region, row, uncertain in
+                    ticket.sample = monitor.add(.init(source: identifier, hostname: LiveMonitor.domain(match.hostname),
+                        region: region, udp: flow is NEAppProxyUDPFlow, ipv6: ticket.ipv6 != nil, rule: row, uncertain: uncertain))
+                }
+            }
+            let ipv6 = ticket.ipv6
+            switch match.way(match.first, paths: RelayTunnel.shared.paths, ipv6: ipv6,
+                             missingName: { missing = true }, matched: counters.matchedRow, observe: observer) {
             case .selected: break
             case .refuse: ticket.refuse = true
             default:
@@ -391,7 +429,7 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
     func handle(_ flow: NEAppProxyTCPFlow, counters: ProbeCounters) -> Bool {
         guard !counters.stoppedForFailures else { return false }
         guard let ticket = admission(flow, flow.remoteFlowEndpoint, counters: counters) else { return false }
-        if ticket.refuse { Self.refuse(flow); return true }
+        if ticket.refuse { ticket.sample?.update { $0.path = .refused }; Self.refuse(flow); return true }
         if ApplicationRouteQueue.address(of: flow.remoteFlowEndpoint).map(ticket.resolvers.contains) == true { return false }
         let fate = ticket.ipv6 != nil ? RelayAdmission.relay : RelayAdmission.decide(flow.remoteFlowEndpoint, ticket.tunnel, RelayTunnel.shared.paths)
         if fate == .leave { return false }
@@ -412,10 +450,12 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
         case .passThrough:
             return false
         case .closedPaused:
+            ticket.sample?.update { $0.path = .refused }
             counters.recordRelayRefusedPaused()
             Self.refuse(flow)
             return true
         case .refusedInterface:
+            ticket.sample?.update { $0.path = .refused }
             counters.recordRelayRefusedInterface()
             if ticket.application { Self.refuse(flow); return true }
             return false
@@ -425,6 +465,7 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
         guard let interface else { return false }
         if ticket.application && fate == .refuse { Self.refuse(flow); return true }
         let id = UUID()
+        ticket.sample?.update { $0.path = .checking }
         let box = FlowBox(flow: flow)
         Task { [self] in
             do {
@@ -434,6 +475,7 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
                 }
             } catch {
                 if ticket.check != nil { counters.webDecision(.unavailable) }
+                ticket.sample?.update { $0.end = .limit }
                 counters.recordRelayRefusedLimit()
                 Self.refuse(box.flow)
             }
@@ -451,7 +493,7 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
     func handle(_ flow: NEAppProxyUDPFlow, first: NWEndpoint? = nil, counters: ProbeCounters) -> Bool {
         guard !counters.stoppedForFailures else { return false }
         guard let ticket = admission(flow, first, counters: counters) else { return false }
-        if ticket.refuse { Self.close(flow); return true }
+        if ticket.refuse { ticket.sample?.update { $0.path = .refused }; Self.close(flow); return true }
         let fate = ticket.tunnel == nil ? .relay : RelayAdmission.decide(first, ticket.tunnel, RelayTunnel.shared.paths)
         if fate == .leave { return false }
         let region = ticket.region(flow, first)
@@ -471,10 +513,12 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
         case .passThrough:
             return false
         case .closedPaused:
+            ticket.sample?.update { $0.path = .refused }
             counters.recordRelayRefusedPaused()
             Self.close(flow)
             return true
         case .refusedInterface:
+            ticket.sample?.update { $0.path = .refused }
             counters.recordRelayRefusedInterface()
             if ticket.application { Self.close(flow); return true }
             return false
@@ -484,6 +528,7 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
         guard let interface else { return false }
         if fate == .refuse { Self.close(flow); return true }
         let id = UUID()
+        ticket.sample?.update { $0.path = .relay }
         let box = UDPFlowBox(flow: flow)
         Task { [self] in
             do {
@@ -492,6 +537,7 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
                                       ticket: ticket, region: region)
                 }
             } catch {
+                ticket.sample?.update { $0.end = .limit }
                 counters.recordRelayUDPRefusedLimit()
                 Self.close(box.flow)
             }
@@ -515,7 +561,7 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
     private func run(_ flow: NEAppProxyTCPFlow, interface: NWInterface, id: UUID,
                      counters: ProbeCounters, ticket: Admission, region: Int?) async {
         counters.recordRelayStarted(id: id)
-        let local = TCPFlowPipe(flow: flow)
+        let local = TCPFlowPipe(flow: flow, sample: ticket.sample)
         // This flow only acquires a route for this exact endpoint.
         let endpoint = flow.remoteFlowEndpoint
         var outcome = ExternalFlowRelayOutcome.failed
@@ -526,6 +572,7 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
                 counters.aside(id)
             }
             ticket.routes?.finished(id, address: ApplicationRouteQueue.address(of: endpoint))
+            ticket.sample?.update { $0.end = $0.end ?? .init(rawValue: outcome.rawValue) }
             counters.recordRelayEnded(outcome, id: id)
             settle(counters, ticket, interface)
             state.withLock {
@@ -554,6 +601,10 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
                           check.directRow(name, current: latest, now: WebCandidates.now, ipv6: ticket.ipv6) == row else {
                         throw ApplicationFlowError.expired
                     }
+                    ticket.sample?.update {
+                        $0.rule = row
+                        $0.hostname = LiveMonitor.domain(name)
+                    }
                     counters.matchedRow(row)
                     counters.webDecision(ticket.ipv6 == nil ? .confirmed : .confirmedIPv6)
                     parameters.requiredInterface = interface
@@ -566,6 +617,9 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
             } else {
                 let direct = try await ticket.routes?.gives(endpoint, flow: id, region: region != nil) ?? true
                 if direct { parameters.requiredInterface = interface } else { counters.aside(id) }
+            }
+            ticket.sample?.update {
+                $0.path = parameters.requiredInterface == interface ? .direct : (parameters.requiredInterface == nil ? .relay : .tunnel)
             }
             let connection = NWConnection(to: endpoint, using: parameters)
             let relay = ExternalFlowRelay(
@@ -644,6 +698,7 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
         counters.recordRelayUDPStarted(id: id)
         var outcome = ExternalFlowRelayOutcome.failed
         defer {
+            ticket.sample?.update { $0.end = $0.end ?? .init(rawValue: outcome.rawValue) }
             counters.recordRelayUDPEnded(outcome, id: id)
             settle(counters, ticket, interface)
             state.withLock { _ = $0.udpRelays.removeValue(forKey: id); $0.flows6.remove(id) }
@@ -652,7 +707,7 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
         do {
             try await Self.open(flow)
             let regions = region == nil ? nil : ticket.regions
-            let source = UDPFlowSource(flow: flow) { [tunnel = ticket.tunnel, application = ticket.application] in
+            let source = UDPFlowSource(flow: flow, sample: ticket.sample) { [tunnel = ticket.tunnel, application = ticket.application] in
                 !application || ticket.ordered != nil || ticket.ipv6 != nil || regions != nil || RelayAdmission.decide($0, tunnel, RelayTunnel.shared.paths) == .relay
             }
             // A socket that was taken over because of a region decides again for every endpoint.
@@ -698,6 +753,7 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
             }) else { await relay.cancel(); return }
             outcome = await relay.run()
             if outcome == .failed && busy.withLock({ $0 }) {
+                ticket.sample?.update { $0.end = .limit }
                 counters.recordRelayUDPRefusedLimit()
                 outcome = .cancelled
             } else if outcome == .failed && refused.withLock({ $0 }) { outcome = .cancelled }
@@ -777,7 +833,8 @@ private final class TCPFlowPipe: ExternalFlowPipe, @unchecked Sendable {
     private let closed = LockedBox(false)
     private let replay = LockedBox(Data())
     private let failure = LockedBox(POSIXErrorCode.EHOSTUNREACH)
-    init(flow: NEAppProxyTCPFlow) { self.flow = flow }
+    private let sample: LiveSample?
+    init(flow: NEAppProxyTCPFlow, sample: LiveSample?) { self.flow = flow; self.sample = sample }
     func fail(_ code: POSIXErrorCode) { failure.withLock { $0 = code } }
 
     func open() async throws {
@@ -826,6 +883,7 @@ private final class TCPFlowPipe: ExternalFlowPipe, @unchecked Sendable {
                 else { continuation.resume() }
             }
         }
+        sample?.received(data.count)
     }
     func closeWrite() async { flow.closeWriteWithError(nil) }
     func close() async { shut() }
@@ -876,7 +934,8 @@ private final class UDPFlowSource: ExternalFlowUDPDatagramSource, @unchecked Sen
     private let closed = LockedBox(false)
 
     private let takes: @Sendable (NWEndpoint) -> Bool
-    init(flow: NEAppProxyUDPFlow, takes: @escaping @Sendable (NWEndpoint) -> Bool) { self.flow = flow; self.takes = takes }
+    private let sample: LiveSample?
+    init(flow: NEAppProxyUDPFlow, sample: LiveSample?, takes: @escaping @Sendable (NWEndpoint) -> Bool) { self.flow = flow; self.sample = sample; self.takes = takes }
 
     func readDatagrams() async throws -> [ExternalFlowUDPDatagram]? {
         let (datagrams, error) = await flow.readDatagrams()
@@ -903,6 +962,7 @@ private final class UDPFlowSource: ExternalFlowUDPDatagramSource, @unchecked Sen
     func writeDatagrams(_ datagrams: [ExternalFlowUDPDatagram]) async throws {
         guard !datagrams.isEmpty else { return }
         try await flow.writeDatagrams(datagrams.map { ($0.data, $0.endpoint.network) })
+        sample?.received(datagrams.reduce(0) { $0 + $1.data.count })
     }
 
     func close() async {
