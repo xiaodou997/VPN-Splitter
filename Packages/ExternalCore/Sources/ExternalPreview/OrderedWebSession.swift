@@ -23,6 +23,11 @@ import ProviderConfiguration
     private(set) var snapshot: WebCandidates
     private(set) var queries = 0
     private var acknowledged: UInt64?
+    private var lastReceipt: ContinuousClock.Instant?
+    var confirmedReference: WebCandidates.Reference? {
+        guard acknowledged == snapshot.revision, !snapshot.entries.isEmpty else { return nil }
+        return snapshot.reference
+    }
     // One cancellable sleep per pending answer, bounded by NameListener's open questions.
     private var waiting: [UUID: (revision: UInt64, timeout: Task<Void, Never>)] = [:]
     var needsReceipt: Bool { waiting.values.contains { $0.revision > (acknowledged ?? 0) } }
@@ -85,9 +90,9 @@ import ProviderConfiguration
         guard case .addresses(let found) = ManagedDNSMessage.reply(reply, to: query.name, family, id: query.id)
         else { return reply }
         queries = min(10_000_000, queries + 1)
-        if family == .ipv4 { remember(query.name, Array(found.ipv4)) }
-        else { rememberIPv6(query.name, Array(found.ipv6)) }
-        await waitForReceipt(snapshot.revision)
+        let confirmed = family == .ipv4 ? remember(query.name, Array(found.ipv4))
+                                        : rememberIPv6(query.name, Array(found.ipv6))
+        if !confirmed { await waitForReceipt(snapshot.revision) }
         return reply
     }
 
@@ -104,9 +109,14 @@ import ProviderConfiguration
 
     /// Only called after verification of the response to this exact request.
     func acknowledge(_ sent: WebCandidates) {
+        acknowledge(sent.reference)
+    }
+
+    func acknowledge(_ sent: WebCandidates.Reference, at received: ContinuousClock.Instant = .now) {
         guard !closed, sent.tunnel == snapshot.tunnel, sent.revision <= snapshot.revision,
               sent.revision >= (acknowledged ?? 0) else { return }
         acknowledged = sent.revision
+        lastReceipt = received
         for item in waiting.values where item.revision <= sent.revision { item.timeout.cancel() }
     }
 
@@ -121,7 +131,9 @@ import ProviderConfiguration
 
     private func refresh() {
         let now = WebCandidates.now
-        replace(snapshot.entries.filter { $0.until > now })
+        if snapshot.entries.contains(where: { $0.until <= now }) {
+            replace(snapshot.entries.filter { $0.until > now })
+        }
         if let values = lookup?.answers {
             lookup = nil
             for name in domains { remember(name, values[name] ?? [], now: now) }
@@ -140,21 +152,41 @@ import ProviderConfiguration
         }
     }
 
-    func remember(_ name: String, _ addresses: [IPv4Address], now: UInt64 = WebCandidates.now) {
+    @discardableResult
+    func remember(_ name: String, _ addresses: [IPv4Address], now: UInt64 = WebCandidates.now) -> Bool {
         let ips = Set(addresses.filter(ExternalPlanner.publicApplicationHost)).sorted().prefix(8)
-        remember(name, entries: ips.map { .v4($0.rawValue) }, now: now)
+        return remember(name, entries: ips.map { .v4($0.rawValue) }, now: now) && ips.count == addresses.count
     }
 
-    func rememberIPv6(_ name: String, _ addresses: [IPv6Address], now: UInt64 = WebCandidates.now) {
-        guard resolve6 != nil else { return }
+    @discardableResult
+    func rememberIPv6(_ name: String, _ addresses: [IPv6Address], now: UInt64 = WebCandidates.now) -> Bool {
+        guard resolve6 != nil else { return false }
         let ips = Set(addresses.filter(ExternalIPv6Target.allowed)).sorted().prefix(8)
-        remember(name, entries: ips.map { .v6($0.rawValue) }, now: now)
+        return remember(name, entries: ips.map { .v6($0.rawValue) }, now: now) && ips.count == addresses.count
     }
 
-    private func remember(_ name: String, entries: [WebCandidates.Address], now: UInt64) {
+    /// A repeated answer may use bindings the provider already has. This never
+    /// acknowledges the refresh, which still goes out as a full new revision.
+    private func remember(_ name: String, entries: [WebCandidates.Address], now: UInt64) -> Bool {
         guard !closed, domains.contains(name) || Wildcard.base(of: name, in: bases) != nil,
-              let key = OrderedRules.names(name)?.first else { return }
-        var next = snapshot.entries.filter { $0.until > now && !($0.key == key && entries.contains($0.address)) }
+              let key = OrderedRules.names(name)?.first else { return false }
+        var confirmed = !entries.isEmpty && acknowledged == snapshot.revision &&
+            lastReceipt.map { ContinuousClock.now - $0 < .seconds(1) } == true
+        var matched = 0
+        var next = snapshot.entries.filter { old in
+            guard old.until > now else { return false }
+            guard old.key == key else { return true }
+            if entries.contains(old.address) {
+                matched += 1
+                if old.until - now <= 10 { confirmed = false }
+                return false
+            }
+            switch (old.address, entries.first) {
+            case (.v4, .v4), (.v6, .v6): confirmed = false
+            default: break
+            }
+            return true
+        }
         next += entries.map { .init($0, key: key, until: now + WebCandidates.lifetime) }
         // Share unused space, but a burst of AAAA answers must not evict
         // the last A answer (or vice versa). Oldest in the larger family first.
@@ -168,6 +200,7 @@ import ProviderConfiguration
             next.remove(at: index ?? 0)
         }
         replace(next)
+        return confirmed && matched == entries.count
     }
 
     private func replace(_ entries: [WebCandidates.Entry]) {
@@ -182,6 +215,7 @@ import ProviderConfiguration
         lookup = nil
         lookup6 = nil
         acknowledged = nil
+        lastReceipt = nil
         replace([])
         defer { listener?.close(); listener = nil }
         if joined { joined = false; try await routes.leave(.sites) }

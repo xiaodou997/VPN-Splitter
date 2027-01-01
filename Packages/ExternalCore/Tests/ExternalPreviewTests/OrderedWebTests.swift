@@ -43,10 +43,11 @@ private final class WebSocketFixture: NameListening, @unchecked Sendable {
         let split = f.make(), socket = WebSocketFixture()
         split.webServices = socket.services
         try await f.authorize(split)
-        var holds = [UInt32?](), revisions = [UInt64?]()
+        var holds = [UInt32?](), revisions = [UInt64?](), references = [Bool]()
         f.port.afterAccept = { request in
             holds.append(request.hold)
-            revisions.append(request.web?.revision)
+            revisions.append(request.webRevision)
+            references.append(request.webReference != nil)
             if let hold = request.hold { try await Task.sleep(for: .milliseconds(hold)) }
         }
         let list = ApplicationFixture.saved([site, vpn])
@@ -60,10 +61,126 @@ private final class WebSocketFixture: NameListening, @unchecked Sendable {
         for _ in 0..<200 where holds.count < 4 { try await Task.sleep(for: .milliseconds(5)) }
         XCTAssertEqual(Array(holds.prefix(4)), [nil, 250, nil, 250])
         XCTAssertEqual(Array(revisions.prefix(4)), [0, 0, 1, 1])
+        XCTAssertEqual(Array(references.prefix(4)), [false, false, false, true])
         XCTAssertTrue(f.network.sites.isEmpty)
         split.stop()
         try await f.wait(split, .idle)
         XCTAssertTrue(f.routes.isClean)
+    }
+
+    func testConfirmedBindingsOnlyCoverTheExactLiveAnswerBeforeRefresh() throws {
+        let selection = try ApplicationSelection(ApplicationFixture.saved([site, vpn]), dual: true)
+        let web = try XCTUnwrap(OrderedWebSession(selection, tunnel: 42))
+        let name = "a.example.org", a = try IPv4Address("2.3.4.5"), b = try IPv4Address("2.3.4.6")
+        let six = try IPv6Address("2400::203:405")
+        web.acknowledge(web.snapshot)
+        XCTAssertNil(web.confirmedReference)
+        XCTAssertFalse(web.remember(name, [a, b], now: 1))
+        XCTAssertFalse(web.remember(name, [a, b], now: 2))
+        web.acknowledge(web.snapshot)
+        let confirmed = try XCTUnwrap(web.confirmedReference)
+        XCTAssertTrue(web.remember(name, [b, a], now: 3))
+        XCTAssertNil(web.confirmedReference) // The refreshed expiry has not been accepted yet.
+        web.acknowledge(confirmed)
+        XCTAssertNil(web.confirmedReference)
+        XCTAssertFalse(web.remember(name, [a, b], now: 4))
+        web.acknowledge(web.snapshot)
+        XCTAssertFalse(web.remember(name, [a], now: 5))
+        web.acknowledge(web.snapshot)
+        XCTAssertFalse(web.remember("other.example.org", [a, b], now: 6))
+        web.acknowledge(web.snapshot)
+        XCTAssertFalse(web.rememberIPv6(name, [six], now: 7))
+        web.acknowledge(web.snapshot)
+        XCTAssertTrue(web.rememberIPv6(name, [six], now: 8))
+        web.acknowledge(web.snapshot.reference, at: .now - .seconds(2))
+        XCTAssertFalse(web.rememberIPv6(name, [six], now: 9))
+        web.acknowledge(web.snapshot)
+        XCTAssertFalse(web.rememberIPv6(name, [six], now: 59)) // Only ten seconds remain.
+        web.acknowledge(web.snapshot)
+        XCTAssertFalse(web.rememberIPv6(name, [six], now: 119))
+        web.acknowledge(web.snapshot)
+        XCTAssertFalse(web.rememberIPv6(name, [six, try IPv6Address("::1")], now: 120))
+        let many = (1...9).map { IPv4Address(rawValue: 0x02030400 + UInt32($0)) }
+        web.remember(name, many, now: 123)
+        web.acknowledge(web.snapshot)
+        XCTAssertFalse(web.remember(name, many, now: 124))
+    }
+
+    func testProviderWithoutReferenceSupportKeepsReceivingFullTables() async throws {
+        let f = ApplicationFixture(); defer { f.cleanup() }
+        f.network.tunnelIndex = 42
+        f.port.supportsWebReferences = false
+        let split = f.make(), socket = WebSocketFixture()
+        split.webServices = socket.services
+        try await f.authorize(split)
+        var sent = 0
+        f.port.afterAccept = { request in
+            XCTAssertNil(request.webReference)
+            if request.web?.entries.isEmpty == false { sent += 1 }
+        }
+        let list = ApplicationFixture.saved([site, vpn])
+        split.start(list) { try ApplicationSelection(list) }
+        try await f.wait(split, .running)
+        let query = try XCTUnwrap(NameQuery(ManagedDNSMessage.question("legacy.example.org", .ipv4, id: 1)))
+        let reply = await socket.ask(query)
+        XCTAssertNotNil(reply)
+        for _ in 0..<200 where sent < 2 { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertGreaterThanOrEqual(sent, 2)
+        split.stop()
+        try await f.wait(split, .idle)
+        XCTAssertTrue(f.routes.isClean)
+    }
+
+    func testReferenceInFlightCannotAcknowledgeANewerDNSAnswer() async throws {
+        let f = ApplicationFixture(); defer { f.cleanup() }
+        let socket = WebSocketFixture()
+        let selection = try ApplicationSelection(ApplicationFixture.saved([site, vpn]))
+        let web = try XCTUnwrap(OrderedWebSession(selection, tunnel: 42, services: socket.services))
+        web.acknowledge(web.snapshot)
+        try await web.start(f.routes, baseline: ApplicationFixture.path())
+        let ip = try IPv4Address("2.3.4.5")
+        web.remember("first.example.org", [ip])
+        web.acknowledge(web.snapshot)
+        let sent = try XCTUnwrap(web.confirmedReference)
+        let query = try XCTUnwrap(NameQuery(ManagedDNSMessage.question("second.example.org", .ipv4, id: 6)))
+        let pending = Task { await socket.ask(query) }
+        for _ in 0..<100 where !web.needsReceipt { try await Task.sleep(for: .milliseconds(2)) }
+        web.acknowledge(sent)
+        XCTAssertTrue(web.needsReceipt)
+        XCTAssertNil(web.confirmedReference)
+        web.acknowledge(web.snapshot)
+        let answer = await pending.value
+        XCTAssertEqual(answer, query.answer(.init(ipv4: [ip])))
+        XCTAssertFalse(web.needsReceipt)
+        XCTAssertEqual(web.confirmedReference, web.snapshot.reference)
+        try await web.stop(f.routes)
+        XCTAssertNil(web.confirmedReference)
+        XCTAssertTrue(f.routes.isClean)
+    }
+
+    func testRepeatedDNSUsesKnownBindingWithoutAcknowledgingNewExpiry() async throws {
+        let f = ApplicationFixture(); defer { f.cleanup() }
+        let socket = WebSocketFixture()
+        let selection = try ApplicationSelection(ApplicationFixture.saved([site, vpn]))
+        let web = try XCTUnwrap(OrderedWebSession(selection, tunnel: 42, services: socket.services))
+        web.acknowledge(web.snapshot)
+        try await web.start(f.routes, baseline: ApplicationFixture.path())
+        let name = "known.example.org", ip = try IPv4Address("2.3.4.5")
+        let now = WebCandidates.now
+        web.remember(name, [ip], now: now - min(now, 5))
+        web.acknowledge(web.snapshot)
+        let previous = web.snapshot
+        let q = try XCTUnwrap(NameQuery(ManagedDNSMessage.question(name, .ipv4, id: 7)))
+        var answer: Data?
+        let task = Task { answer = await socket.ask(q) }
+        for _ in 0..<100 where answer == nil && !web.needsReceipt { try await Task.sleep(for: .milliseconds(2)) }
+        XCTAssertEqual(answer, q.answer(.init(ipv4: [ip])))
+        XCTAssertFalse(web.needsReceipt)
+        XCTAssertGreaterThan(web.snapshot.revision, previous.revision)
+        XCTAssertNil(web.confirmedReference)
+        XCTAssertEqual(web.queries, 1)
+        try await web.stop(f.routes)
+        await task.value
     }
 
     func testOnlyTheRightWebRevisionWakesEachAnswerAndStopReleasesTheRest() async throws {

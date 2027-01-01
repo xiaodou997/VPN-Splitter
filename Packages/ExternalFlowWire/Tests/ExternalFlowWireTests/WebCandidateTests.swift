@@ -9,6 +9,62 @@ final class WebCandidateTests: XCTestCase {
     private let key = Data(repeating: 3, count: 32).base64EncodedString()
     private let session = UUID()
 
+    func testReferenceRequiresTheCurrentTableAndDoesNotRefreshItsEntries() throws {
+        let time = ContinuousClock.now
+        var lease = ApplicationFlowLease(session: session, now: time)
+        let table = WebCandidates(tunnel: 42, revision: 1, entries: [
+            .init(0x02030405, key: key, until: WebCandidates.now + 1)
+        ])
+        func reuse(_ sequence: UInt64, _ reference: WebCandidates.Reference,
+                   full: WebCandidates? = nil) -> ApplicationFlowRequest {
+            .init(session: session, sequence: sequence, web: full, webReference: reference)
+        }
+        XCTAssertThrowsError(try lease.accept(.init(session: session, sequence: 0, plan: plan,
+                                                   webReference: first.reference), now: time))
+        let start = ApplicationFlowRequest(session: session, sequence: 0, plan: plan, web: first)
+        try lease.accept(start, now: time)
+        XCTAssertThrowsError(try lease.accept(reuse(1, first.reference), now: time))
+        try lease.accept(.init(session: session, sequence: 1, web: table), now: time)
+        for bad in [reuse(2, table.reference, full: table), reuse(2, first.reference),
+                    reuse(2, .init(tunnel: 43, revision: 1)), reuse(2, .init(tunnel: 42, revision: 2)),
+                    reuse(3, table.reference), .init(session: UUID(), sequence: 2, webReference: table.reference)] {
+            XCTAssertThrowsError(try lease.accept(bad, now: time + .seconds(9)))
+            XCTAssertEqual(lease.web, table)
+        }
+        let message = try JSONEncoder().encode(reuse(2, table.reference))
+        XCTAssertFalse(String(decoding: message, as: UTF8.self).contains("entries"))
+        let decoded = try ApplicationFlowRequest.read(message)
+        XCTAssertNil(decoded.web)
+        XCTAssertEqual(decoded.webReference, table.reference)
+        var expired = lease
+        XCTAssertThrowsError(try expired.accept(decoded, now: time + .seconds(10)))
+        try lease.accept(decoded, now: time + .seconds(2))
+        XCTAssertEqual(lease.web, table)
+        try lease.accept(.init(session: session, sequence: 3, web: .init(tunnel: 42, revision: 2, entries: [])), now: time + .seconds(3))
+        XCTAssertThrowsError(try lease.accept(reuse(4, table.reference), now: time + .seconds(4)))
+    }
+
+    func testWebReferencesAreNegotiatedOnceAndRequireExactReceipts() throws {
+        let start = ApplicationFlowRequest(session: session, sequence: 0, plan: plan, web: first)
+        let next = ApplicationFlowRequest(session: session, sequence: 2, webReference: .init(tunnel: 42, revision: 1))
+        func reply(_ request: ApplicationFlowRequest, supported: Bool) throws -> ApplicationFlowReply {
+            let value = ApplicationFlowReply(request: request, report: .init(), sourceHits: [0], respondingFlows: [0],
+                                             webCounts: .init(), supportsWebReferences: supported)
+            return try JSONDecoder().decode(ApplicationFlowReply.self, from: JSONEncoder().encode(value))
+        }
+        XCTAssertNil(try reply(start, supported: false).supportsWebReferences)
+        let enabled = try reply(start, supported: true)
+        XCTAssertEqual(enabled.supportsWebReferences, true)
+        XCTAssertNoThrow(try enabled.verified(for: start, plan: plan))
+        let receipt = try reply(next, supported: true)
+        XCTAssertNil(receipt.supportsWebReferences)
+        XCTAssertNoThrow(try receipt.verified(for: next, plan: plan))
+        let newer = ApplicationFlowRequest(session: session, sequence: 2, webReference: .init(tunnel: 42, revision: 2))
+        XCTAssertThrowsError(try receipt.verified(for: newer, plan: plan))
+        let missing = ApplicationFlowReply(request: next, report: .init(), sourceHits: [0], respondingFlows: [0])
+        XCTAssertThrowsError(try missing.verified(for: next, plan: plan))
+    }
+
     func testCandidatesCannotAppearOrDisappearInAnExistingSession() throws {
         var lease = ApplicationFlowLease(session: session, now: .now)
         let start = ApplicationFlowRequest(session: session, sequence: 0, plan: plan, web: first)

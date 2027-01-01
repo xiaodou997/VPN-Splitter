@@ -126,7 +126,7 @@ final class ProbeCounters: @unchecked Sendable {
                      respondingFlows: respondingFlows, unverifiedSources: unverifiedSources,
                      stoppedForFailures: health.stopped, requested: requested.requested, released: requested.released,
                      ipv6Unavailable: ipv6Unavailable, ipv6ApplicationHits: ipv6ApplicationHits, orderedHits: orderedHits,
-                     webCounts: request.web == nil ? nil : web)
+                     webCounts: request.webRevision == nil ? nil : web, supportsWebReferences: true)
     }
     /// `region`: the slot of the country or region that takes this flow. A part of an application
     /// that is only observed has one of its own beside it.

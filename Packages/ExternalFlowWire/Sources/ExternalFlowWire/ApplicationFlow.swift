@@ -205,6 +205,8 @@ public struct IPv6Destinations: Codable, Equatable, Sendable {
 
 public struct ApplicationFlowRequest: Codable, Sendable {
     public let web: WebCandidates?
+    public let webReference: WebCandidates.Reference?
+    public var webRevision: UInt64? { web?.revision ?? webReference?.revision }
     public static let orderedPreference = "VPNSplitterApplicationsOrderV1"
     public static let orderedDualPreference = "VPNSplitterApplicationsOrderDualV1"
     public static let orderedTunnelPreference = "VPNSplitterApplicationsOrderTunnelV1"
@@ -231,8 +233,10 @@ public struct ApplicationFlowRequest: Codable, Sendable {
     public let hold: UInt32?
     public static let maximumHold: UInt32 = 2_000
     public init(session: UUID, sequence: UInt64, plan: ApplicationFlowPlan? = nil, granted: [UInt32] = [],
-                refused: [UInt32] = [], hold: UInt32? = nil, ipv6: IPv6Destinations? = nil, web: WebCandidates? = nil) {
+                refused: [UInt32] = [], hold: UInt32? = nil, ipv6: IPv6Destinations? = nil, web: WebCandidates? = nil,
+                webReference: WebCandidates.Reference? = nil) {
         self.web = web
+        self.webReference = webReference
         self.ipv6 = ipv6
         self.hold = hold
         self.refused = refused
@@ -250,6 +254,8 @@ public struct ApplicationFlowRequest: Codable, Sendable {
 
 public struct ApplicationFlowReply: Codable, Sendable {
     public let webRevision: UInt64?
+    /// Only advertised in the first verified web reply. Absent on older providers.
+    public let supportsWebReferences: Bool?
     public let webCounts: WebCounts?
     public let ipv6Revision: UInt64?
     public let ipv6Unavailable: Bool?
@@ -271,9 +277,11 @@ public struct ApplicationFlowReply: Codable, Sendable {
     public init(request: ApplicationFlowRequest, report: ExternalFlowProbeReport, sourceHits: [Int],
                 respondingFlows: [Int], unverifiedSources: Int = 0, stoppedForFailures: Bool = false,
                 requested: [UInt32] = [], released: [UInt32] = [], ipv6Unavailable: Bool = false,
-                ipv6ApplicationHits: [Int]? = nil, orderedHits: [Int]? = nil, webCounts: WebCounts? = nil) {
+                ipv6ApplicationHits: [Int]? = nil, orderedHits: [Int]? = nil, webCounts: WebCounts? = nil,
+                supportsWebReferences: Bool = false) {
         self.webCounts = webCounts
-        webRevision = webCounts == nil ? nil : request.web?.revision
+        self.supportsWebReferences = supportsWebReferences && request.sequence == 0 && request.web != nil && webCounts != nil ? true : nil
+        webRevision = webCounts == nil ? nil : request.webRevision
         self.orderedHits = orderedHits
         self.ipv6ApplicationHits = ipv6ApplicationHits
         self.ipv6Unavailable = request.ipv6 == nil ? nil : ipv6Unavailable
@@ -291,9 +299,11 @@ public struct ApplicationFlowReply: Codable, Sendable {
 
     public func verified(for request: ApplicationFlowRequest, plan: ApplicationFlowPlan) throws -> ExternalFlowProbeReport {
         _ = try report.validated()
-        guard request.web?.revision == webRevision, (webCounts != nil) == (request.web != nil),
+        guard request.web == nil || request.webReference == nil,
+              supportsWebReferences == nil || (request.sequence == 0 && request.web != nil),
+              request.webRevision == webRevision, (webCounts != nil) == (request.webRevision != nil),
               webCounts?.valid != false,
-              (webCounts?.confirmedIPv6 != nil) == (request.web != nil && request.ipv6 != nil)
+              (webCounts?.confirmedIPv6 != nil) == (request.webRevision != nil && request.ipv6 != nil)
         else { throw ApplicationFlowError.wrongSession }
         if let orderedHits {
             guard plan.order != nil, (1...256).contains(orderedHits.count),
@@ -375,15 +385,20 @@ public struct ApplicationFlowLease: Sendable {
         guard ((plan ?? request.plan)?.ipv6Tunnel != nil) == (request.ipv6 != nil) else { throw ApplicationFlowError.invalid }
         try request.ipv6?.validate(after: ipv6)
         guard let active = plan ?? request.plan,
-              expected == 0 || (web != nil) == (request.web != nil) else { throw ApplicationFlowError.invalid }
-        try request.web?.validate(after: web, plan: active)
+              expected == 0 || (web != nil) == (request.webRevision != nil) else { throw ApplicationFlowError.invalid }
+        if let reference = request.webReference {
+            guard expected > 0, request.web == nil, let web, !web.entries.isEmpty,
+                  reference == web.reference else { throw ApplicationFlowError.wrongOrder }
+        } else {
+            try request.web?.validate(after: web, plan: active)
+        }
         if expected == 0 {
             guard let plan = request.plan else { throw ApplicationFlowError.invalid }
             sources = try plan.sourceIndex()
             self.plan = plan
         } else if request.plan != nil { throw ApplicationFlowError.invalid }
         ipv6 = request.ipv6
-        web = request.web
+        if let snapshot = request.web { web = snapshot }
         expected += 1
         deadline = now.advanced(by: .seconds(10))
     }

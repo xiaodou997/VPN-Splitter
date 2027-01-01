@@ -4,6 +4,14 @@ import Foundation
 /// No authority to select a path. The extension must still confirm an exact
 /// host key and evaluate the full policy. Both processes use this Mac's uptime.
 public struct WebCandidates: Equatable, Codable, Sendable {
+    /// Identifies the immutable table in the current lease. No entry or expiry
+    /// can be added through a reference.
+    public struct Reference: Equatable, Codable, Sendable {
+        public let tunnel: UInt32
+        public let revision: UInt64
+    }
+    public var reference: Reference { .init(tunnel: tunnel, revision: revision) }
+
     /// Preserve the original numeric IPv4 encoding. A full-width hexadecimal
     /// string keeps IPv6 distinct, without rounding a JSON number to 53 bits.
     public enum Address: Hashable, Codable, Sendable {

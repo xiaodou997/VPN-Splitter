@@ -586,6 +586,7 @@ final class ApplicationSplit: ObservableObject {
                 var sequence: UInt64 = 0
                 var batch: [UInt32] = [], refused: [UInt32] = []
                 var rearmAfterReceipt = false
+                var supportsWebReferences = false
                 var reviews = ExternalReviewSchedule(interval: .seconds(1))
                 while true {
                     try Task.checkCancellation()
@@ -617,10 +618,12 @@ final class ApplicationSplit: ObservableObject {
                     let canHold = plan.scoped && sequence > 0
                     let immediate = canHold && !rearmAfterReceipt && web?.needsReceipt == true
                     let hold: UInt32 = web != nil ? 250 : watchesWildcards ? 400 : Self.hold
+                    let reference = supportsWebReferences ? web?.confirmedReference : nil
                     let request = ApplicationFlowRequest(session: id, sequence: sequence, plan: sequence == 0 ? plan : nil,
                                                          granted: batch, refused: refused,
                                                          hold: canHold && !immediate ? hold : nil,
-                                                         ipv6: snapshot, web: web?.snapshot)
+                                                         ipv6: snapshot, web: reference == nil ? web?.snapshot : nil,
+                                                         webReference: reference)
                     let asked = ContinuousClock.now
                     let response: ApplicationFlowReply
                     do { response = try await port.exchange(request) }
@@ -631,9 +634,12 @@ final class ApplicationSplit: ObservableObject {
                         throw ApplicationSplitFailure.web
                     }
                     show(try response.verified(for: request, plan: plan), response)
-                    if let web, let sent = request.web {
-                        web.acknowledge(sent)
-                        if sequence == 0 { try await web.start(routes, baseline: initial) }
+                    if let web {
+                        if let sent = request.web?.reference ?? request.webReference { web.acknowledge(sent) }
+                        if sequence == 0 {
+                            supportsWebReferences = response.supportsWebReferences == true
+                            try await web.start(routes, baseline: initial)
+                        }
                         if webQueries != web.queries { webQueries = web.queries }
                     }
                     if let snapshot, let generation, !routes.ipv6.ready {

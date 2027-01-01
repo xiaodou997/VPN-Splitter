@@ -27,7 +27,7 @@ private struct Samples {
 private func synthetic() throws {
     try applicationHosts()
     #if os(macOS)
-    try webRenewal()
+    try webRenewals()
     #endif
     for kind: ExternalSavedRuleKind in [.application, .ipCIDR, .domain, .domainSuffix, .domainKeyword] {
         let rules = (0..<64).map { index in
@@ -98,7 +98,14 @@ private func applicationHosts() throws {
 #if os(macOS)
 // Request side only, including the IPv4 eligibility pass made by the extension.
 // No NE message, path probe or real destination.
-private func webRenewal() throws {
+private func webRenewals() throws {
+    for count in [8, WebCandidates.limit] {
+        try webRenewal(count: count, grants: [])
+        try webRenewal(count: count, grants: (1...8).map { UInt32(0x02030400 + $0) })
+    }
+}
+
+private func webRenewal(count: Int, grants: [UInt32]) throws {
     let session = UUID()
     let order = try OrderedRules.encode([
         .init(kind: .domainSuffix, target: "example.org", routing: .init(.direct)),
@@ -106,7 +113,7 @@ private func webRenewal() throws {
     ], way: .except, owners: [])
     let plan = ApplicationFlowPlan(applications: [], interfaceIndex: 4, scoped: true, order: order)
     let until = WebCandidates.now + WebCandidates.lifetime
-    let entries = try (0..<WebCandidates.limit).map { i -> WebCandidates.Entry in
+    let entries = try (0..<count).map { i -> WebCandidates.Entry in
         guard let key = OrderedRules.names("h\(i / 8).example.org")?.first else { throw BenchmarkError.unexpectedResult }
         return .init(UInt32(0x08080000 + i), key: key, until: until)
     }
@@ -114,20 +121,30 @@ private func webRenewal() throws {
     try lease.accept(.init(session: session, sequence: 0, plan: plan,
                            web: .init(tunnel: 7, revision: 0, entries: [])), now: .now)
     let web = WebCandidates(tunnel: 7, revision: 1, entries: entries)
-    var samples = Samples()
-    for i in 0..<110 {
-        let request = ApplicationFlowRequest(session: session, sequence: UInt64(i + 1), hold: 250, web: web)
+    try lease.accept(.init(session: session, sequence: 1, web: web), now: .now)
+    var full = Samples(), reference = Samples()
+    var bytes = [Int: Int]()
+    // ABBA pairs use the same sequence widths. Only the unchanged table is elided.
+    for i in 0..<220 {
+        let reuse = i % 4 == 1 || i % 4 == 2
+        let request = ApplicationFlowRequest(session: session, sequence: UInt64(i + 2), granted: grants, hold: 250,
+                                             web: reuse ? nil : web, webReference: reuse ? web.reference : nil)
         let start = DispatchTime.now().uptimeNanoseconds
-        let decoded = try ApplicationFlowRequest.read(JSONEncoder().encode(request))
+        let data = try JSONEncoder().encode(request)
+        let decoded = try ApplicationFlowRequest.read(data)
         try lease.accept(decoded, now: .now)
         guard let current = lease.web, current.entries.allSatisfy({ entry in
             guard case .v4(let raw) = entry.address else { return false }
             return ExternalPlanner.publicApplicationHost(.init(rawValue: raw))
         }) else { throw BenchmarkError.unexpectedResult }
-        samples.record(since: start, iteration: i)
+        if reuse { reference.record(since: start, iteration: i / 2) }
+        else { full.record(since: start, iteration: i / 2) }
+        bytes[reuse ? 1 : 0] = data.count
         guard current == web else { throw BenchmarkError.unexpectedResult }
     }
-    samples.report("web_renewal_v4_\(entries.count)")
+    let label = "web_renewal_v4_\(entries.count) grants=\(grants.count)"
+    full.report("\(label) full bytes=\(bytes[0] ?? 0)")
+    reference.report("\(label) reference bytes=\(bytes[1] ?? 0)")
 }
 
 private func observe() throws {
@@ -148,6 +165,7 @@ private func observe() throws {
             switch Array(CommandLine.arguments.dropFirst()) {
             case []: try synthetic()
             #if os(macOS)
+            case ["--web"]: try webRenewals()
             case ["--snapshot"]: try await Task.detached { try observe() }.value
             #endif
             default: throw BenchmarkError.arguments

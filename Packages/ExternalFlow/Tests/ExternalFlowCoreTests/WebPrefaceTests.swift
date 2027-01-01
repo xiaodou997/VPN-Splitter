@@ -111,6 +111,25 @@ final class WebPrefaceTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(v4check.directRow(host, current: snapshot, now: 11), 1)
     }
 
+    func testWebReceiptAdvertisesSupportAndAnswersReferencesWithCounters() throws {
+        let counters = ProbeCounters()
+        counters.recordRulesLoaded(0, slots: 1, orderedRows: 2)
+        let plan = ApplicationFlowPlan(applications: [], interfaceIndex: 7, order: Data([1]))
+        let start = ApplicationFlowRequest(session: UUID(), sequence: 0, plan: plan,
+                                           web: .init(tunnel: 42, revision: 0, entries: []))
+        let initial = counters.reply(start)
+        XCTAssertEqual(initial.supportsWebReferences, true)
+        XCTAssertNoThrow(try initial.verified(for: start, plan: plan))
+        let table = WebCandidates(tunnel: 42, revision: 1, entries: [
+            .init(0x02030405, key: try XCTUnwrap(OrderedRules.names(host)?.first), until: WebCandidates.now + 60)])
+        let next = ApplicationFlowRequest(session: start.session, sequence: 2, webReference: table.reference)
+        let receipt = counters.reply(next)
+        XCTAssertEqual(receipt.webRevision, 1)
+        XCTAssertNotNil(receipt.webCounts)
+        XCTAssertNil(receipt.supportsWebReferences)
+        XCTAssertNoThrow(try receipt.verified(for: next, plan: plan))
+    }
+
     func testDualCountsSeparateFamilyWithoutRecordingDestinations() throws {
         let counters = ProbeCounters()
         counters.recordRulesLoaded(0, slots: 1, dualSources: 0, orderedRows: 2)
