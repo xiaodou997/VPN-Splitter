@@ -20,7 +20,7 @@ enum ApplicationSplitFailure: Error {
         switch self {
         case .web: L("网页域名识别未能启动或续期。请确认扩展已更新，或在「设置 → 高级」关闭网页域名识别后重试。")
         case .orderConflict: L("组件设置中有应用指定了跟随原 VPN。请在「设置 → 高级 → 组件」取消该指定，再按顺序分流。")
-        case .ipv6Unavailable: L("无法确认原 VPN 和物理网卡的 IPv6 路径，或扩展没有确认规则。分流已停止。可以在「设置 → 高级」关闭 IPv6 试用，再用 IPv4。")
+        case .ipv6Unavailable: L("无法确认原 VPN 和物理网卡的 IPv6 路径，或扩展没有确认规则。分流已停止。可以在「设置 → 高级」关闭 IPv6 分流，再用 IPv4。")
         case .checkRefused: L("开启前要试着直接连接 223.5.5.5，但系统正用它做 DNS，或另有程序指定了它走哪条路，所以没有开启。请换一个 DNS 后再试。")
         case .configurationRefused: L("macOS 没有添加代理配置，所以没有开启。请再开启一次，并在系统窗口里点「允许」。")
         case .removal: L("macOS 没有移除网络扩展。请重试；仍不行时重启这台 Mac 再试。")
@@ -237,15 +237,51 @@ final class ApplicationSplit: ObservableObject {
         guard phase == .idle, webRecognition != enabled else { return }
         defaults.set(enabled, forKey: Self.webKey)
         webRecognition = enabled
-        if !enabled { nextDNS = nil }
     }
     @Published private(set) var webCounts: WebCounts?
     @Published private(set) var webQueries = 0
-    @Published private(set) var nextDNS: SelectedDNS?
+    private static let dnsKey = "splitSelectedDNSByPlanV1"
+    private static let ipv6Key = "splitIPv6Enabled"
     @Published private(set) var dnsCounts: DNSCounts?
-    func chooseDNS(_ selection: SelectedDNS?) {
-        guard phase == .idle, webRecognition else { return }
-        nextDNS = selection
+    @Published private var dnsKeys: [String: [String]] {
+        didSet {
+            if dnsKeys.isEmpty { defaults.removeObject(forKey: Self.dnsKey) }
+            else { defaults.set(dnsKeys, forKey: Self.dnsKey) }
+        }
+    }
+
+    func savedDNS(for list: SplitList) -> Set<String> {
+        guard let keys = dnsKeys[list.id.uuidString], keys.count <= Wildcard.maximum else { return [] }
+        let allowed = Set(keys)
+        return SelectedDNS.choices(list).filter { name in
+            OrderedRules.names(name)?.first.map(allowed.contains) == true
+        }
+    }
+
+    func chooseDNS(_ bases: Set<String>, for list: SplitList) throws {
+        guard phase == .idle, webRecognition else { throw ExternalProfileError.busy }
+        guard !bases.isEmpty else { dnsKeys[list.id.uuidString] = nil; return }
+        let selection = try SelectedDNS(list, bases: bases)
+        let keys = selection.bases.compactMap { OrderedRules.names($0)?.first }
+        guard keys.count == bases.count else { throw ExternalProfileError.invalidRules }
+        dnsKeys[list.id.uuidString] = keys.sorted()
+    }
+
+    func pruneDNS(_ lists: SplitLists) {
+        guard !dnsKeys.isEmpty else { return }
+        let active = [lists.except] + (lists.library?.plans.filter { $0.way == .except }.map(\.list) ?? [])
+        var kept: [String: [String]] = [:]
+        for list in active {
+            let keys = savedDNS(for: list).compactMap { OrderedRules.names($0)?.first }.sorted()
+            if !keys.isEmpty { kept[list.id.uuidString] = keys }
+        }
+        if kept != dnsKeys { dnsKeys = kept }
+    }
+
+    func setIPv6(_ enabled: Bool) {
+        guard phase == .idle else { return }
+        routes.ipv6.enabled = enabled
+        defaults.set(enabled, forKey: Self.ipv6Key)
     }
     var directDNS: PhysicalDNS.Send?
     var webServices: NameServices = .system
@@ -429,6 +465,8 @@ final class ApplicationSplit: ObservableObject {
         self.regions = regions
         self.port = port
         self.defaults = defaults
+        dnsKeys = defaults.dictionary(forKey: Self.dnsKey) as? [String: [String]] ?? [:]
+        routes.ipv6.enabled = defaults.bool(forKey: Self.ipv6Key)
         webRecognition = defaults.object(forKey: Self.webKey) as? Bool ?? true
         self.changes = changes
         self.routes = routes
@@ -523,8 +561,10 @@ final class ApplicationSplit: ObservableObject {
             }
             show(review)
         }
-        let dns = nextDNS?.list == selection.sourceList && selection.way == .except ? nextDNS : nil
-        nextDNS = nil
+        let bases = webRecognition && selection.way == .except ? savedDNS(for: selection.sourceList) : []
+        let dns: SelectedDNS?
+        do { dns = bases.isEmpty ? nil : try SelectedDNS(selection.sourceList, bases: bases) }
+        catch { failed = true; reason = error; feedback = Self.message(error); return }
         self.selection = selection
         sourceHits = []
         orderedHits = nil

@@ -229,7 +229,7 @@ final class IPv6SessionTests: XCTestCase {
         product.turn(.except)
         try await house.until { product.power.state == .on }
         XCTAssertTrue(product.ipv6Active)
-        XCTAssertTrue(product.summary.detail.contains("试用"))
+        XCTAssertTrue(product.summary.detail.contains("IPv6"))
         XCTAssertFalse(product.canChangeNetworkOptions)
         XCTAssertEqual(house.base.port.destinations?.blocks, ["2400:ffff::1/128"])
         XCTAssertTrue(house.base.network.messages.isEmpty)
@@ -239,7 +239,8 @@ final class IPv6SessionTests: XCTestCase {
         XCTAssertNil(house.base.port.owner)
         let next = try House(after: house)
         try await next.saved()
-        XCTAssertFalse(next.product.tryIPv6)
+        XCTAssertTrue(next.product.tryIPv6)
+        XCTAssertFalse(next.product.ipv6Active)
     }
 }
 #endif

@@ -100,6 +100,19 @@ enum LiveFilter: CaseIterable {
     }
 }
 
+extension LiveConnection.Path {
+    var title: String {
+        switch self {
+        case .system: L("跟随原 VPN")
+        case .checking: L("核对中")
+        case .direct: L("选择直连")
+        case .tunnel: L("选择原隧道")
+        case .relay: L("扩展转发")
+        case .refused: L("已拒绝")
+        }
+    }
+}
+
 struct LiveConnectionsPanel: View {
     @ObservedObject var product: SplitProduct
     @ObservedObject var split: ApplicationSplit
@@ -111,17 +124,6 @@ struct LiveConnectionsPanel: View {
     @State private var query = ""
     @State private var sort = 0
     @State private var filter = LiveFilter.all
-
-    private func path(_ row: LiveConnection) -> String {
-        switch row.path {
-        case .system: L("跟随原 VPN")
-        case .checking: L("核对中")
-        case .direct: L("选择直连")
-        case .tunnel: L("选择原隧道")
-        case .relay: L("扩展转发")
-        case .refused: L("已拒绝")
-        }
-    }
 
     private func detail(_ row: LiveConnection) -> String {
         if let index = row.rule, let selection = split.selection, selection.order.indices.contains(index) {
@@ -154,7 +156,7 @@ struct LiveConnectionsPanel: View {
         let matching = rows.filter { row in
             guard filter.includes(row) else { return false }
             let protocolHint = row.udp443 == true ? "QUIC" : nil
-            return query.isEmpty || [row.hostname, row.source, row.region, area(row), path(row), detail(row), network(row), status(row), protocolHint]
+            return query.isEmpty || [row.hostname, row.source, row.region, area(row), row.path.title, detail(row), network(row), status(row), protocolHint]
                 .compactMap { $0 }.contains { $0.localizedCaseInsensitiveContains(query) }
         }
         switch sort {
@@ -208,7 +210,7 @@ struct LiveConnectionsPanel: View {
                 }.width(116)
                 TableColumn("分流决定 / 规则") { row in
                     VStack(alignment: .leading) {
-                        Text(path(row)).foregroundStyle(row.path == .direct ? SplitStyle.amber : SplitStyle.ink)
+                        Text(row.path.title).foregroundStyle(row.path == .direct ? SplitStyle.amber : SplitStyle.ink)
                         Text(detail(row)).foregroundStyle(.secondary)
                     }.lineLimit(1).help(detail(row))
                 }.width(min: 118, ideal: 154)
@@ -234,7 +236,7 @@ struct LiveConnectionsPanel: View {
                 if failed {
                     Text("连接观察不可用，请确认分流和扩展版本。")
                 } else if filter == .ipv6 && split.selection?.dual == false {
-                    Text("本次未开启 IPv6 分流试用，无法在这里观察 IPv6 连接。")
+                    Text("本次未开启 IPv6 分流，无法在这里观察 IPv6 连接。")
                 } else if items.isEmpty {
                     Text(connections.isEmpty ? L("等待新连接，请重新加载要排查的网页。") : L("没有符合条件的连接"))
                 }

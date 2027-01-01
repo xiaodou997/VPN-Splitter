@@ -70,13 +70,23 @@ final class ScreenTests: XCTestCase {
             try await house.until { product.current == nil && !product.tunnel.locked && power.state == .off }
         }
 
-        if only == "dns-" {
+        if only == "dns-" || only == "diagnosis-" {
+            if only == "diagnosis-" {
+                var report = try WebsiteReport("www.bilibili.com", list: .init())
+                let samples = ["www.bilibili.com", "video.bilivideo.com", "images.hdslb.com"].map {
+                    LiveConnection(source: "org.example.Browser", hostname: $0, region: "AU",
+                                   udp: true, ipv6: false, rule: nil, uncertain: false, udp443: true)
+                }
+                report.receive(samples)
+                try await draw("diagnosis-findings", WebsiteDiagnosisPanel(text: .constant(report.host), report: report,
+                    supported: true, editable: true, remaining: nil, error: nil, begin: {}, stop: {}, review: {}), width: 650)
+            }
             let group = ExternalSavedRule(kind: .geoSite, target: "bilibili-v1")
             try product.editor.add([group])
             try await house.saved()
             let list = try XCTUnwrap(product.lists.currentList(.except, source: .app))
-            product.split.chooseDNS(try SelectedDNS(list, bases: ["bilivideo.com", "hdslb.com"]))
-            try await draw("dns-chooser", DNSChooser(product: product, list: list), width: 500)
+            try product.split.chooseDNS(["bilivideo.com", "hdslb.com"], for: list)
+            try await draw(only + "chooser", DNSChooser(product: product, list: list), width: 500)
             return
         }
         if only == "geosite-" {

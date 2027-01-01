@@ -9,7 +9,7 @@ import PolicyCore
 /// cannot acknowledge an address for its successor, even with the same list.
 @MainActor
 final class IPv6SessionRoutes {
-    /// Opt-in lasts only until the application quits.
+    /// Only the preference survives a restart. Every grant belongs to one generation.
     var enabled = false
     private(set) var generation: UUID?
     private var manual = Set<String>()
@@ -23,7 +23,7 @@ final class IPv6SessionRoutes {
     var namesWithIPv6: Set<String> { Set(exact.filter { !$0.value.isEmpty }.keys) }
 
     static func participates(_ rule: ExternalSavedRule) -> Bool {
-        [.application, .domain, .domainSuffix, .region, .ipCIDR6].contains(rule.kind)
+        [.application, .domain, .domainSuffix, .geoSite, .region, .ipCIDR6].contains(rule.kind)
     }
     func begin(_ rules: [ExternalSavedRule]) throws {
         clear()

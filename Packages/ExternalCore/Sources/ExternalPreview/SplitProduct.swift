@@ -77,8 +77,8 @@ final class SplitProduct: ObservableObject {
             subscriptions.append(changes.sink { [weak self] _ in self?.objectWillChange.send(); self?.signal.poke() })
         }
         let saved = lists.onSaved
-        lists.onSaved = { [weak tunnel, weak split] in
-            if split?.nextDNS != nil { split?.chooseDNS(nil) }
+        lists.onSaved = { [weak tunnel, weak split, weak lists] in
+            if let doc = lists?.lists { split?.pruneDNS(doc) }
             saved?()
             tunnel?.programs.poke()
         }
@@ -120,7 +120,6 @@ final class SplitProduct: ObservableObject {
 
     func look(at source: SplitSource) {
         guard sources.contains(source), !removal.locked else { return }
-        if source != self.source, split.nextDNS != nil { split.chooseDNS(nil) }
         hint = nil; memory.source = source; self.source = source
     }
     /// What is on, or on its way there. One at a time.
@@ -375,7 +374,7 @@ final class SplitProduct: ObservableObject {
         set {
             guard canChangeNetworkOptions else { return }
             objectWillChange.send()
-            split.routes.ipv6.enabled = newValue
+            split.setIPv6(newValue)
             hint = nil
         }
     }
@@ -383,7 +382,7 @@ final class SplitProduct: ObservableObject {
     func ipv6Hint(for kind: SplitKind) -> String? {
         guard source == .app, ipv6Active else { return nil }
         if kind == .application { return L("只匹配已核实的应用组件。IPv6 仅处理新的 TCP 和 UDP 连接，路径不明时交给系统。") }
-        return L("IPv6 仅试用新的 TCP 和 UDP 连接。路径无法确认时，交给系统处理。")
+        return L("IPv6 仅处理新的 TCP 和 UDP 连接。路径无法确认时，交给系统处理。")
     }
     var addressPrompt: String {
         source == .app && tryIPv6 ? L("输入 IPv4、IPv6 地址或网段") : L("输入 IP 或网段，例如 192.0.2.0/24")
@@ -448,7 +447,7 @@ final class SplitProduct: ObservableObject {
         }
         if rule.kind == .ipCIDR6, rule.enabled {
             if source != .app { return .init(text: RuleInputError.ipv6Mode.message, tone: .attention) }
-            if !tryIPv6 { return .init(text: L("请在「设置 → 高级」打开 IPv6 分流试用"), tone: .attention) }
+            if !tryIPv6 { return .init(text: L("请在「设置 → 高级」打开 IPv6 分流"), tone: .attention) }
         }
         if source == .app, current == nil, rules.canReviewDefaultApp(rule) {
             return .init(text: L("与默认走法相同"))
@@ -594,7 +593,7 @@ final class SplitProduct: ObservableObject {
             }
             return later
         }
-        // A login must not silently restore an experiment with its switch reset.
+        // Dual-stack login restoration still requires separate validation.
         if endsSession { login.remember(current?.source == .app && tryIPv6 ? nil : name) }
         guard leave(go: go) else { return .terminateNow }
         if endsSession {

@@ -181,7 +181,13 @@ private struct SplitAdvanced: View {
     }
     private var dnsDetail: String {
         if split.dnsCounts != nil { return L("本次已开启。在「连接与规则」查看回答与回退次数。") }
-        if let selection = split.nextDNS { return L("下次开启时试用，已选 \(selection.bases.count) 个域名。修改方案或切换来源后重置。") }
+        if let plan = product.lists.currentList(.except, source: .app) {
+            let count = split.savedDNS(for: plan).count
+            if count > 0 {
+                return product.webRecognition ? L("已为当前 VPN 应用方案保存 \(count) 个域名。清空选择并保存即可关闭。") :
+                    L("已暂停。打开自动识别网页域名后，恢复已保存的直连 DNS 设置。")
+            }
+        }
         return L("仅用于「VPN 应用」的有序规则。先停止分流并打开网页域名识别。可为选定的直连网站尝试本地网络 DNS。")
     }
 
@@ -189,17 +195,17 @@ private struct SplitAdvanced: View {
 
     var body: some View {
         SplitSettingsGroup(name: L("VPN 应用")) {
-            SplitSettingsRow(title: L("试用 IPv6 分流"), detail: L("仅用于「VPN 应用」的默认 VPN。应用、网站、IP 和地区均可试用。先关闭分流再切换，退出后重置。未真机验证。")) {
+            SplitSettingsRow(title: L("IPv6 分流"), detail: L("仅用于「VPN 应用」的默认 VPN。应用、网站、IP 和地区均可使用。先关闭分流再切换，重启后保留设置。")) {
                 Toggle(isOn: $product.tryIPv6) { EmptyView() }.toggleStyle(SplitSwitchStyle())
-                    .disabled(!product.canChangeNetworkOptions).accessibilityLabel("试用 IPv6 分流")
+                    .disabled(!product.canChangeNetworkOptions).accessibilityLabel("IPv6 分流")
             }
             Divider()
-            SplitSettingsRow(title: L("自动识别网页域名"), detail: L("混合规则中有直连网站时，临时接收通配符的 DNS 查询，在本机核对 TCP 80 和 443 的首个请求或握手，不保存内容。可与 IPv6 试用同时开启。遇到兼容问题时，先停止分流再关闭此项。")) {
+            SplitSettingsRow(title: L("自动识别网页域名"), detail: L("混合规则中有直连网站时，临时接收通配符的 DNS 查询，在本机核对 TCP 80 和 443 的首个请求或握手，不保存内容。可与 IPv6 分流同时开启。遇到兼容问题时，先停止分流再关闭此项。")) {
                 Toggle(isOn: $product.webRecognition) { EmptyView() }.toggleStyle(SplitSwitchStyle())
                     .disabled(!product.canChangeNetworkOptions).accessibilityLabel("自动识别网页域名")
             }
             Divider()
-            SplitSettingsRow(title: L("直连 DNS 试用"), detail: dnsDetail) {
+            SplitSettingsRow(title: L("直连 DNS"), detail: dnsDetail) {
                 Button("选择域名…") { selectingDNS = true }
                     .disabled(!product.canChangeNetworkOptions || product.source != .app ||
                               !product.webRecognition || product.lists.busy)

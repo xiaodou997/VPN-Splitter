@@ -49,5 +49,11 @@ public struct GeoSite: Identifiable, Sendable {
         .init("openai-v1", "OpenAI", ["openai.com", "chatgpt.com", "oaistatic.com", "oaiusercontent.com", "sora.com"]),
         .init("google-v1", "Google", ["google.com", "googleapis.com", "googleusercontent.com", "gstatic.com"])
     ]
+    /// Exclude the multi-service collection. Ambiguous names cannot associate two sites.
+    public static func service(for host: String) -> GeoSite? {
+        let matches = all.filter { $0.id != "cn-selected-v1" && ($0.exact.contains(host) || $0.coversSuffix(host)) }
+        return matches.count == 1 ? matches.first : nil
+    }
+
     public static func find(_ id: String) -> GeoSite? { all.first { $0.id == id } }
 }

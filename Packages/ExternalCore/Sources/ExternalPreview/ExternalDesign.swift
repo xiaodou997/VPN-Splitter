@@ -104,6 +104,20 @@ struct SplitSwitchStyle: ToggleStyle {
     }
 }
 
+struct DialogActionStyle: ButtonStyle {
+    var primary = false
+    @Environment(\.isEnabled) private var enabled
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label.font(.system(size: 14, weight: .semibold))
+            .lineLimit(1).minimumScaleFactor(0.85)
+            .foregroundStyle(primary ? SplitStyle.contrast : SplitStyle.ink)
+            .frame(width: 116, height: 36)
+            .background(primary ? SplitStyle.action : SplitStyle.wash, in: .rect(cornerRadius: 10))
+            .contentShape(.rect)
+            .opacity(!enabled ? 0.48 : configuration.isPressed ? 0.78 : 1)
+    }
+}
+
 struct SplitPrimaryStyle: ButtonStyle {
     @Environment(\.isEnabled) private var enabled
     func makeBody(configuration: Configuration) -> some View {

@@ -20,7 +20,7 @@ public enum RuleInputError: Error, Equatable, Sendable {
         case .ipv6Limit: SplitLanguage.current.text("最多同时打开 64 条手填的 IPv6 地址或网段。")
         case .ipv6Range: SplitLanguage.current.text("请填写公网 IPv6 地址，或 /64 到 /128 的公网 IPv6 网段。")
         case .ipv6Mode: SplitLanguage.current.text("手填的 IPv6 地址目前只用于「VPN 应用」的默认 VPN。请先关掉这类条目。")
-        case .ipv6Disabled: SplitLanguage.current.text("清单中有 IPv6 地址。请在「设置 → 高级」打开 IPv6 分流试用，或先关掉这些条目。")
+        case .ipv6Disabled: SplitLanguage.current.text("清单中有 IPv6 地址。请在「设置 → 高级」打开 IPv6 分流，或先关掉这些条目。")
         case .regionRange: SplitLanguage.current.text("这份配置文件只允许一部分地址走 VPN，所以不能选地区。请改为添加网站或 IP。")
         case .tooMany: String(format: SplitLanguage.current.text("每份清单最多 %@ 项。"), String(describing: SplitList.maximumRules))
         case .empty: SplitLanguage.current.text("没有找到可以添加的内容。")

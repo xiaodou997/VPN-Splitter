@@ -9,7 +9,7 @@ import ExternalCore
 struct SplitHome: View {
     private enum Sheet: Identifiable {
         case applications(ApplicationAudit)
-        case compose(ExternalSavedRule?, SplitKind), suggested(RuleDraft, String), simulate(SimulationInput), plan, fallback, overview, importing(ExternalRuleTransfer.Incoming)
+        case compose(ExternalSavedRule?, SplitKind), suggested(RuleDraft, String), simulate(SimulationInput), plan, fallback, overview, diagnosis, importing(ExternalRuleTransfer.Incoming)
         case connect(URL?), account(ProfileDraft, connects: Bool), connections, question, help, removal
         var id: String {
             switch self {
@@ -20,6 +20,7 @@ struct SplitHome: View {
             case .plan: "plan"
             case .fallback: "fallback"
             case .overview: "overview"
+            case .diagnosis: "diagnosis"
             case .importing: "importing"
             case .connect: "connect"
             case .account(let draft, _): "account" + draft.id.uuidString
@@ -201,6 +202,7 @@ struct SplitHome: View {
                     if batchList == nil {
                         Menu {
                             Button("查网站走哪条路…", systemImage: "magnifyingglass") { handle(.question) }
+                            Button("网站诊断…", systemImage: "waveform.path.ecg") { sheet = .diagnosis }
                             Button("连接与规则…", systemImage: "list.bullet") { handle(.overview) }
                             Button("帮助", systemImage: "questionmark.circle") { sheet = .help }
                             Divider()
@@ -503,6 +505,7 @@ struct SplitHome: View {
         case .plan: RulePlanManager(product: product)
         case .fallback: RulePlanManager(product: product, changingFallback: true)
         case .overview: RuleOverview(product: product)
+        case .diagnosis: WebsiteDiagnosisView(product: product, split: product.split)
         case .importing(let incoming):
             RuleImportSheet(product: product, incoming: incoming)
         case .connect(let file): ConnectionImportSheet(product: product, dropped: file)

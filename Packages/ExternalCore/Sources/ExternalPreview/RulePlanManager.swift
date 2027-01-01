@@ -148,6 +148,7 @@ struct RulePlanManager: View {
 
 struct RuleOverview: View {
     @State private var observing = false
+    @State private var diagnosing = false
     @ObservedObject var product: SplitProduct
     @Environment(\.dismiss) private var dismiss
 
@@ -169,7 +170,7 @@ struct RuleOverview: View {
                 }
             }
             if product.source == .app, let dns = product.split.dnsCounts {
-                Text(L("直连 DNS 试用 · 本地回答 \(dns.local) 次，回退 \(dns.fallback) 次，沿用原解析 \(dns.original) 次。"))
+                Text(L("直连 DNS · 本地回答 \(dns.local) 次，回退 \(dns.fallback) 次，沿用原解析 \(dns.original) 次。"))
                     .font(.callout.monospacedDigit()).fixedSize(horizontal: false, vertical: true)
             }
             if product.webApplies, let stats = product.split.webCounts {
@@ -190,13 +191,16 @@ struct RuleOverview: View {
                 .font(.callout).foregroundStyle(SplitStyle.muted).fixedSize(horizontal: false, vertical: true)
             HStack {
                 if product.source == .app, product.split.liveSession != nil {
-                    Button("实时连接…", systemImage: "waveform.path.ecg") { observing = true }
-                        .buttonStyle(RuleToolStyle())
+                    Button("实时连接…") { observing = true }.buttonStyle(DialogActionStyle())
+                    Button("网站诊断…") { diagnosing = true }.buttonStyle(DialogActionStyle())
                 }
                 Spacer()
-                Button("完成") { dismiss() }.buttonStyle(SplitPrimaryStyle()).keyboardShortcut(.defaultAction)
+                Button("完成") { dismiss() }.buttonStyle(DialogActionStyle(primary: true)).keyboardShortcut(.defaultAction)
             }
         }.frame(width: 420).padding(24).background(SplitStyle.paper)
+        .sheet(isPresented: $diagnosing) {
+            WebsiteDiagnosisView(product: product, split: product.split)
+        }
         .sheet(isPresented: $observing) {
             LiveConnectionsView(product: product, split: product.split)
         }

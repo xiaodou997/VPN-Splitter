@@ -30,10 +30,10 @@ extension SplitProduct {
         }
         if effect.ordered {
             if effect.rules.contains(where: { $0.kind == .geoSite || $0.kind == .domain || $0.kind == .domainSuffix }) {
-                return way == .except ? L("从上到下，首条匹配生效。试用时若缺少域名且影响判断，保留原路径。") :
-                    L("从上到下，首条匹配生效。试用时若缺少域名且影响判断，可能拒绝连接。")
+                return way == .except ? L("从上到下，首条匹配生效。若缺少域名且影响判断，保留原路径。") :
+                    L("从上到下，首条匹配生效。若缺少域名且影响判断，可能拒绝连接。")
             }
-            return L("从上到下，首条匹配生效。仅试用新的 TCP 和 UDP 连接，实际出口待验证。")
+            return L("从上到下，首条匹配生效。仅处理新的 TCP 和 UDP 连接。")
         }
         return L("从上往下，首条匹配的规则生效。拖动规则可调整优先级。")
     }
@@ -151,7 +151,7 @@ extension SplitProduct {
         if !ip.isEmpty {
             if let v4 = try? IPv4Address(ip) { facts.ipv4 = v4; facts.region = regions?.code(v4) }
             else if let v6 = try? IPv6Address(ip) {
-                if source == .app && !tryIPv6 { return RuleTrace(L("未开启 IPv6 试用，IPv6 仍按系统选路。")) }
+                if source == .app && !tryIPv6 { return RuleTrace(L("未开启 IPv6 分流，IPv6 仍按系统选路。")) }
                 facts.ipv6 = v6; facts.region = regions?.code(v6)
             } else { throw RuleInputError.invalid(ip) }
         }

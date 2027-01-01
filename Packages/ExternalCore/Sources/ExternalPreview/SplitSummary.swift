@@ -42,7 +42,7 @@ struct SplitSummary: Equatable {
     static func ordered(_ count: Int, direct: Int, ready: Bool, external: Bool, dual: Bool) -> Self {
         let coverage = external && !dual ? "IPv4" : "TCP / UDP"
         return .init(title: ready ? L("分流已开启") : L("规则尚未生效"),
-                     detail: ready ? L("已下发 \(count) 条规则 · \(coverage) 试用") : L("请检查分流权限和当前连接"),
+                     detail: ready ? L("已下发 \(count) 条规则 · \(coverage)") : L("请检查分流权限和当前连接"),
                      tone: ready ? .on : .attention, vpn: ready ? L("\(count - direct) 条走 VPN 的规则") : L("待确认"),
                      direct: ready ? L("\(direct) 条直连规则") : L("待确认"))
     }
@@ -84,7 +84,7 @@ struct SplitSummary: Equatable {
             return on(way, count, L("正在打开"), effect.applications || effect.regions ? L("通常几秒钟。macOS 询问代理配置时，请点「允许」，只需要一次") : L("正在核对网络，通常几秒钟"), .busy)
         case .on:
             if dual {
-                return .init(title: way.name, detail: L("已下发 \(count) 项规则，IPv6 试用中"), tone: .on,
+                return .init(title: way.name, detail: L("已下发 \(count) 项规则，IPv6 已开启"), tone: .on,
                              vpn: L("其他流量跟随系统"), direct: selected(count))
             }
             return .init(title: way.name, detail: L("选中的 \(count) 项直连，仅分流 IPv4"), tone: .on,
