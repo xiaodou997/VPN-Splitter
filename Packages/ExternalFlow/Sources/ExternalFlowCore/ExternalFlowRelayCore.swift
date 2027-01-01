@@ -182,6 +182,14 @@ public actor ExternalFlowRelayRegistry {
     private var active = 0
     public init(limits: ExternalFlowRelayLimits = .default) { self.limits = limits }
 
+    /// Keep the slot through cleanup, including cancellation and early returns.
+    /// The nonisolated body can suspend without blocking other admissions.
+    package func withSlot(_ relay: @Sendable () async -> Void) async throws {
+        try admit()
+        defer { release() }
+        await relay()
+    }
+
     public func admit() throws {
         guard active < limits.maxConcurrent else { throw AdmitError.limitReached }
         active += 1

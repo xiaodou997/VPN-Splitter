@@ -52,7 +52,8 @@ class ExternalFlowContracts(unittest.TestCase):
                       'ExternalFlowUDPLinkFactory', 'idleExpired']:
             self.assertIn(token, udp_core)
         # UDP relays share the gate and the single concurrency registry.
-        self.assertGreaterEqual(provider.count('registry.admit()'), 2)
+        self.assertEqual(provider.count('registry.withSlot'), 2)
+        self.assertNotIn('Task { await registry.release()', provider)
         # No payload persistence or logging anywhere in the data plane.
         for token in ['FileHandle', 'print(', 'NSLog', 'os_log', 'write(to:', 'payload']:
             self.assertNotIn(token, provider)

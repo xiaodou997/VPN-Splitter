@@ -309,6 +309,55 @@ final class ExternalFlowRelayCoreTests: XCTestCase {
         XCTAssertFalse(pressure)
     }
 
+    func testLimitDoesNotRunBodyOrReleaseSomeoneElsesSlot() async throws {
+        let registry = ExternalFlowRelayRegistry(limits: .init(maxConcurrent: 1, chunkBytes: 1024, idleTimeout: 1))
+        try await registry.withSlot {
+            do {
+                try await registry.withSlot { XCTFail("Full registry admitted a second relay") }
+                XCTFail("Missing refusal")
+            } catch {
+                XCTAssertEqual(error as? ExternalFlowRelayRegistry.AdmitError, .limitReached)
+            }
+            let count = await registry.activeCount
+            XCTAssertEqual(count, 1)
+        }
+        try await registry.withSlot {}
+        let count = await registry.activeCount
+        XCTAssertEqual(count, 0)
+    }
+
+    func testCancelledRelaysGiveSlotsBackBeforeReturning() async throws {
+        let registry = ExternalFlowRelayRegistry()
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            for _ in 0..<128 {
+                group.addTask {
+                    try await registry.withSlot {
+                        withUnsafeCurrentTask { $0?.cancel() }
+                        await Task.yield()
+                        XCTAssertTrue(Task.isCancelled)
+                    }
+                }
+            }
+            try await group.waitForAll()
+        }
+        let count = await registry.activeCount
+        XCTAssertEqual(count, 0)
+    }
+
+    func testLastSlotCanBeReusedAtEveryReturn() async throws {
+        let registry = ExternalFlowRelayRegistry()
+        let limit = ExternalFlowRelayLimits.default.maxConcurrent
+        for _ in 1..<limit { try await registry.admit() }
+        for _ in 0..<128 {
+            try await registry.withSlot {
+                let count = await registry.activeCount
+                XCTAssertEqual(count, limit)
+            }
+            let count = await registry.activeCount
+            XCTAssertEqual(count, limit - 1)
+        }
+    }
+
     func testRegistryAdmitsUpToLimit() async {
         let registry = ExternalFlowRelayRegistry(limits: .init(maxConcurrent: 2, chunkBytes: 1024, idleTimeout: 1))
         try? await registry.admit(); try? await registry.admit()

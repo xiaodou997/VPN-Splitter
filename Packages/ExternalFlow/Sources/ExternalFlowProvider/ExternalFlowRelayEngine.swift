@@ -265,7 +265,7 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
         return true
     }
 
-    private struct Admission {
+    private struct Admission: Sendable {
         let policy: ExternalFlowPolicy?
         let paused: Bool
         let interface: NWInterface?
@@ -426,7 +426,18 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
         if ticket.application && fate == .refuse { Self.refuse(flow); return true }
         let id = UUID()
         let box = FlowBox(flow: flow)
-        Task { [self] in await run(box.flow, interface: interface, id: id, counters: counters, ticket: ticket, region: region) }
+        Task { [self] in
+            do {
+                try await registry.withSlot {
+                    await self.run(box.flow, interface: interface, id: id, counters: counters,
+                                   ticket: ticket, region: region)
+                }
+            } catch {
+                if ticket.check != nil { counters.webDecision(.unavailable) }
+                counters.recordRelayRefusedLimit()
+                Self.refuse(box.flow)
+            }
+        }
         return true
     }
 
@@ -474,7 +485,17 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
         if fate == .refuse { Self.close(flow); return true }
         let id = UUID()
         let box = UDPFlowBox(flow: flow)
-        Task { [self] in await runUDP(box.flow, interface: interface, id: id, counters: counters, ticket: ticket, region: region) }
+        Task { [self] in
+            do {
+                try await registry.withSlot {
+                    await self.runUDP(box.flow, interface: interface, id: id, counters: counters,
+                                      ticket: ticket, region: region)
+                }
+            } catch {
+                counters.recordRelayUDPRefusedLimit()
+                Self.close(box.flow)
+            }
+        }
         return true
     }
 
@@ -493,13 +514,6 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
 
     private func run(_ flow: NEAppProxyTCPFlow, interface: NWInterface, id: UUID,
                      counters: ProbeCounters, ticket: Admission, region: Int?) async {
-        do { try await registry.admit() }
-        catch {
-            if ticket.check != nil { counters.webDecision(.unavailable) }
-            counters.recordRelayRefusedLimit()
-            Self.refuse(flow)
-            return
-        }
         counters.recordRelayStarted(id: id)
         let local = TCPFlowPipe(flow: flow)
         // This flow only acquires a route for this exact endpoint.
@@ -519,7 +533,6 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
                 $0.relays.removeValue(forKey: id)
                 $0.flows6.remove(id)
             }
-            Task { await registry.release() }
             local.shut()
         }
         do {
@@ -628,19 +641,12 @@ final class ExternalFlowRelayEngine: @unchecked Sendable {
 
     private func runUDP(_ flow: NEAppProxyUDPFlow, interface: NWInterface, id: UUID,
                         counters: ProbeCounters, ticket: Admission, region: Int?) async {
-        do { try await registry.admit() }
-        catch {
-            counters.recordRelayUDPRefusedLimit()
-            Self.close(flow)
-            return
-        }
         counters.recordRelayUDPStarted(id: id)
         var outcome = ExternalFlowRelayOutcome.failed
         defer {
             counters.recordRelayUDPEnded(outcome, id: id)
             settle(counters, ticket, interface)
             state.withLock { _ = $0.udpRelays.removeValue(forKey: id); $0.flows6.remove(id) }
-            Task { await registry.release() }
             Self.close(flow)
         }
         do {
