@@ -13,6 +13,9 @@ let package = Package(
             linkerSettings: [.linkedFramework("SystemConfiguration", .when(platforms: [.macOS]))]),
         .executableTarget(name: "ExternalPreview", dependencies: ["ExternalCore", "PolicyCore", "ExternalControl", "ExternalFlowWire", "AppCore", "ProviderConfiguration"],
             linkerSettings: [.linkedFramework("SystemConfiguration", .when(platforms: [.macOS]))]),
+        // Isolated experiment. Neither the product nor preview links this provider.
+        .target(name: "GuardPrototype", dependencies: ["ExternalCore", "PolicyCore"]),
+        .testTarget(name: "GuardPrototypeTests", dependencies: ["GuardPrototype", "ExternalCore"]),
         .testTarget(name: "ExternalPreviewTests", dependencies: ["ExternalPreview", "ExternalCore", "AppCore", "PolicyCore", "ProviderConfiguration", "ExternalFlowWire"]),
         .testTarget(name: "ExternalCoreTests", dependencies: ["ExternalCore", "PolicyCore"])
     ], swiftLanguageModes: [.v6]

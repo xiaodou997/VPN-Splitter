@@ -234,3 +234,38 @@ final class SplitListStoreTests: XCTestCase, @unchecked Sendable {
         await fails(.invalidDocument) { _ = try await store.load() }
     }
 }
+
+extension SplitListStoreTests {
+    func testPrototypeLocksSurviveRestartAndNeverDowngradeInProduction() async throws {
+        let root = try temporary()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = SplitListStore(prototypeDirectory: folder(root))
+        let normal = SplitListStore(directory: folder(root))
+        let row = ExternalSavedRule(target: "203.0.113.7/32")
+        var doc = SplitLists(only: .init(rules: [row]))
+        try doc.only.setLocked(true, ruleID: row.id, way: .only)
+        doc.only.rules[0].routing = .init(.direct)
+        doc.only.rules[0].enabled = false
+        let requested = doc
+        await fails(.unsupportedVersion) { _ = try await normal.save(requested, expectedRevision: nil) }
+        let first = try await store.save(doc, expectedRevision: nil)
+        XCTAssertEqual(first.format, SplitLists.guardedSchema)
+        await fails(.unsupportedVersion) { _ = try await normal.load() }
+        let reloaded = try await SplitListStore(prototypeDirectory: folder(root)).load()
+        XCTAssertEqual(reloaded, first)
+        XCTAssertTrue(reloaded.only.isLocked(row.id))
+        var copy = reloaded.only.duplicate()
+        XCTAssertNotEqual(copy.id, first.only.id)
+        XCTAssertTrue(try copy.validated().isLocked(row.id))
+        copy.rules.removeAll()
+        copy.rules.append(row)
+        XCTAssertFalse(copy.isLocked(row.id))
+        XCTAssertTrue(reloaded.only.isLocked(row.id))
+        doc = reloaded
+        try doc.only.setLocked(false, ruleID: row.id, way: .only)
+        let unlocked = try await store.save(doc, expectedRevision: first.revision)
+        XCTAssertEqual(unlocked.format, SplitLists.orderedSchema)
+        let ordinary = try await normal.load()
+        XCTAssertEqual(ordinary, unlocked)
+    }
+}

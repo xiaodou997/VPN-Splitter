@@ -6,6 +6,12 @@ struct DisconnectProtection: Codable, Equatable, Sendable {
     let planID: UUID
     private(set) var locked: Set<UUID> = []
 
+    mutating func retainRules(in rows: [ExternalSavedRule]) {
+        locked.formIntersection(rows.map { $0.id })
+    }
+
+    func copied(to id: UUID) -> Self { Self(planID: id, locked: locked) }
+
     enum SelectionError: Error { case wrongPlan, missingRule, notProxy, unsupported }
     enum Requirement: Equatable {
         case inactive, requireProtectedPath, refuseUnsupported

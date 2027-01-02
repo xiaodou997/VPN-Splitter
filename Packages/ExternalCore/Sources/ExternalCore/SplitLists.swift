@@ -15,7 +15,28 @@ public struct SplitList: Codable, Equatable, Sendable {
     public static let maximumRules = 256
     /// The chosen components of the applications are remembered under it.
     public let id: UUID
-    public var rules: [ExternalSavedRule]
+    public var rules: [ExternalSavedRule] {
+        didSet {
+            guard protection != nil else { return }
+            protection?.retainRules(in: rules)
+            if protection?.locked.isEmpty == true { protection = nil }
+        }
+    }
+    private var protection: DisconnectProtection?
+    var hasLocks: Bool { protection != nil }
+    package func isLocked(_ id: UUID) -> Bool { protection?.locked.contains(id) == true }
+
+    package mutating func setLocked(_ value: Bool, ruleID: UUID, way: SplitWay) throws {
+        var choice = protection ?? DisconnectProtection(planID: id)
+        try choice.setLocked(value, ruleID: ruleID, in: self, way: way)
+        protection = choice.locked.isEmpty ? nil : choice
+    }
+
+    package func duplicate() -> Self {
+        var result = Self(rules: rules)
+        result.protection = protection?.copied(to: result.id)
+        return result
+    }
     public init(id: UUID = UUID(), rules: [ExternalSavedRule] = []) { self.id = id; self.rules = rules }
 
     public var enabledRules: [ExternalSavedRule] { rules.filter(\.enabled) }
@@ -37,6 +58,12 @@ public struct SplitList: Codable, Equatable, Sendable {
     public func validated() throws -> Self {
         guard rules.count <= Self.maximumRules else { throw ExternalProfileError.limitExceeded }
         guard Set(rules.map(\.id)).count == rules.count else { throw ExternalProfileError.invalidDocument }
+        if let protection {
+            guard protection.planID == id, !protection.locked.isEmpty,
+                  protection.locked.isSubset(of: Set(rules.map { $0.id })) else {
+                throw ExternalProfileError.invalidDocument
+            }
+        }
         for rule in rules {
             guard Self.accepts(rule), try rule.validated() == rule else { throw ExternalProfileError.invalidRules }
         }
@@ -69,6 +96,7 @@ public struct SplitLists: Codable, Equatable, Sendable, CustomStringConvertible,
     }
     public var library: Library?
     public static let schema = "split-lists-v1"
+    static let guardedSchema = "split-lists-v3"
     public static let orderedSchema = "split-lists-v2"
     public let format: String
     public var revision: UUID?
@@ -76,7 +104,11 @@ public struct SplitLists: Codable, Equatable, Sendable, CustomStringConvertible,
     public var only: SplitList
     public init(revision: UUID? = nil, except: SplitList = .init(), only: SplitList = .init(), library: Library? = nil) {
         self.library = library
-        format = library != nil || (except.rules + only.rules).contains { $0.routing != nil || $0.kind == .geoSite } ? Self.orderedSchema : Self.schema
+        if except.hasLocks || only.hasLocks || library?.plans.contains(where: { $0.list.hasLocks }) == true {
+            format = Self.guardedSchema
+        } else {
+            format = library != nil || (except.rules + only.rules).contains { $0.routing != nil || $0.kind == .geoSite } ? Self.orderedSchema : Self.schema
+        }
         self.revision = revision; self.except = except; self.only = only
     }
     public subscript(way: SplitWay) -> SplitList {
@@ -85,7 +117,7 @@ public struct SplitLists: Codable, Equatable, Sendable, CustomStringConvertible,
     }
     public func saved(_ way: SplitWay) -> SavedSplitList? { revision.map { .init(way: way, revision: $0, list: self[way]) } }
     public func validated() throws -> Self {
-        guard format == Self.schema || format == Self.orderedSchema else { throw ExternalProfileError.unsupportedVersion }
+        guard format == Self.schema || format == Self.orderedSchema || format == Self.guardedSchema else { throw ExternalProfileError.unsupportedVersion }
         guard except.id != only.id else { throw ExternalProfileError.invalidDocument }
         if let library {
             var ids: Set<UUID> = [except.id, only.id]
@@ -122,24 +154,34 @@ public actor SplitListStore {
     public nonisolated let directory: URL
     private let folder: PrivateFolder
     private let earlier: EarlierLists?
+    private let allowGuardPrototype: Bool
     /// Before the first save. It stays the same, so that nothing looks like a change.
     private let empty = SplitLists()
     static let fileName = "lists.json"
 
     /// `earlier`: the lists of the versions before 3.0. They are read once and stay as they are.
     public init(directory: URL, earlier: EarlierLists? = nil) {
+        allowGuardPrototype = false
         self.directory = directory; self.earlier = earlier
         folder = PrivateFolder(directory)
     }
+    // Explicitly separate from all production callers until enforcement is available.
+    init(prototypeDirectory directory: URL) {
+        allowGuardPrototype = true
+        self.directory = directory
+        earlier = nil
+        folder = PrivateFolder(directory)
+    }
     public func load() throws -> SplitLists {
-        if let lists = try folder.locked(Self.read) { return lists }
+        if let lists = try folder.locked(read) { return lists }
         guard let earlier, let first = try earlier.merged() else { return empty }
         return try save(first, expectedRevision: nil)
     }
     public func save(_ candidate: SplitLists, expectedRevision: UUID?) throws -> SplitLists {
         var next = try candidate.validated()
+        guard allowGuardPrototype || next.format != SplitLists.guardedSchema else { throw ExternalProfileError.unsupportedVersion }
         return try folder.locked { files in
-            let current = try Self.read(files)
+            let current = try read(files)
             guard current?.revision == expectedRevision else { throw ExternalProfileError.staleRevision }
             next.revision = UUID()
             let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
@@ -147,17 +189,18 @@ public actor SplitListStore {
             guard data.count <= PrivateFolder.maximumBytes else { throw ExternalProfileError.limitExceeded }
             try files.replace(Self.fileName, with: data) {
                 // Other programs of the same user that ignore the lock are not kept out, only noticed.
-                guard try Self.read(files) == current else { throw ExternalProfileError.staleRevision }
+                guard try read(files) == current else { throw ExternalProfileError.staleRevision }
             }
-            guard (try? Self.read(files)) == next else { throw ExternalProfileError.saveUncertain }
+            guard (try? read(files)) == next else { throw ExternalProfileError.saveUncertain }
             return next
         }
     }
-    private static func read(_ files: PrivateFolder.Open) throws -> SplitLists? {
-        guard let data = try files.read(fileName) else { return nil }
+    private nonisolated func read(_ files: PrivateFolder.Open) throws -> SplitLists? {
+        guard let data = try files.read(Self.fileName) else { return nil }
         let lists: SplitLists
         do { lists = try JSONDecoder().decode(SplitLists.self, from: data) } catch { throw ExternalProfileError.invalidDocument }
         guard lists.revision != nil else { throw ExternalProfileError.invalidDocument }
+        guard allowGuardPrototype || lists.format != SplitLists.guardedSchema else { throw ExternalProfileError.unsupportedVersion }
         let checked = try lists.validated()
         guard checked.format == lists.format else { throw ExternalProfileError.invalidDocument }
         return checked

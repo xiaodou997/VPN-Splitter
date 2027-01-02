@@ -37,7 +37,13 @@ class ExternalContracts(unittest.TestCase):
                                         (ROOT / 'Packages/ProviderConfiguration').resolve()})
         core = next(t for t in package['targets'] if t['name'] == 'ExternalCore')
         self.assertEqual(core['dependencies'], [{'byName': ['PolicyCore', None]}])
-        self.assertEqual({t['name'] for t in package['targets']}, {'ExternalCore', 'ExternalPreview', 'ExternalCoreTests', 'ExternalPreviewTests'})
+        self.assertEqual({t['name'] for t in package['targets']}, {'ExternalCore', 'ExternalPreview', 'ExternalCoreTests', 'ExternalPreviewTests',
+                                                                          'GuardPrototype', 'GuardPrototypeTests'})
+        for item in package['products']:
+            self.assertNotIn('GuardPrototype', item['targets'])
+        for target in package['targets']:
+            if target['name'] != 'GuardPrototypeTests':
+                self.assertNotIn('GuardPrototype', json.dumps(target['dependencies']))
         source = (PACKAGE / 'Sources/ExternalCore/ExternalPreview.swift').read_text()
         self.assertIn('IPv4PolicyCompiler.compile(', source)
         self.assertIn('defaultAction: .vpn', source)
