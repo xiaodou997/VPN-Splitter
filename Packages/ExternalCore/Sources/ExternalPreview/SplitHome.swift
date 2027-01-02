@@ -50,6 +50,7 @@ struct SplitHome: View {
     @State private var targeted = false
     private var suggestion: RuleSuggestion? { RuleSuggestion.parse(query, for: product) }
 
+    private var hasGuard: Bool { SplitGuard.visible && product.source == .app }
     private var editor: RuleListEditor { product.editor }
     private var editable: Bool { product.editable && !transferring }
     private func shown(_ rules: [ExternalSavedRule]) -> [ExternalSavedRule] {
@@ -72,6 +73,9 @@ struct SplitHome: View {
                         .background(SplitStyle.paper)
                 }
                 messages.background(SplitStyle.paper)
+                if hasGuard {
+                    GuardBanner(model: product.protection) { settings(.general) }
+                }
                 if product.needsFile { chooser } else {
                     header
                     ScrollViewReader { proxy in
@@ -245,7 +249,7 @@ struct SplitHome: View {
                 Text(problem).font(.callout).foregroundStyle(SplitStyle.amber).fixedSize(horizontal: false, vertical: true)
                     .padding(.vertical, 6).background(SplitStyle.paper)
             }
-            if !product.rules.isEmpty { RuleHeadings() }
+            if !product.rules.isEmpty { RuleHeadings(guards: hasGuard) }
         }
     }
 
@@ -322,7 +326,16 @@ struct SplitHome: View {
                             remove: { removing = rule }, change: { policy in attempt { try editor.set(policy, for: rule) } },
                             move: { offset in
                                 if rules.indices.contains(i + offset) { moveRule(rule.id, to: rules[i + offset].id) }
-                            }, test: { sheet = .simulate(.init(rule: rule)) })
+                            }, test: { sheet = .simulate(.init(rule: rule)) },
+                            guardState: hasGuard ? product.protection.row(rule) : nil,
+                            toggleLock: {
+                                attempt {
+                                    try product.lists.editPlan(.except, source: .app) { list in
+                                        guard list.rules.contains(rule) else { throw ExternalProfileError.staleRevision }
+                                        try list.setLocked(!list.isLocked(rule.id), ruleID: rule.id, way: .except)
+                                    }
+                                }
+                            })
                             .disabled(!editable)
                             .dropDestination(for: String.self) { items, _ in
                                 guard editable, batchList == nil, query.isEmpty, items.count == 1,
@@ -358,6 +371,7 @@ struct SplitHome: View {
                             }.buttonStyle(.plain).help("复制当前规则并调整未匹配走法")
                         }
                     }.foregroundStyle(SplitStyle.muted).frame(width: RuleColumns.policy)
+                    if hasGuard { Color.clear.frame(width: RuleColumns.protection, height: 1) }
                     Color.clear.frame(width: RuleColumns.actions, height: 1)
                 }.font(.system(size: 13, weight: .semibold)).frame(height: 43)
             }

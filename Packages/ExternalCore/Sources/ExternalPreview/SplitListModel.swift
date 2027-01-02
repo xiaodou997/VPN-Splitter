@@ -19,6 +19,8 @@ final class SplitListModel: ObservableObject {
     @Published private(set) var failure: String?
     /// Something new is on disk.
     var onSaved: (() -> Void)?
+    var autoLock: () -> Bool = { false }
+    var approve: ((SplitLists, SplitLists) -> Bool)?
     private let store: SplitListStore?
     private var saved: SplitLists?
     private struct Change {
@@ -59,7 +61,7 @@ final class SplitListModel: ObservableObject {
 
     func undo(_ way: SplitWay, source: SplitSource) throws {
         guard let change = lastChange, canUndo(way, source: source) else { throw ExternalProfileError.staleRevision }
-        try edit(way, source: source) { $0 = change.before.rules }
+        try editPlan(way, source: source) { $0 = change.before }
         lastChange = nil
     }
 
@@ -88,13 +90,25 @@ final class SplitListModel: ObservableObject {
 
     /// One complete action. Nothing changes when `body` throws or the result is no valid list.
     func edit(_ way: SplitWay, source: SplitSource = .app, _ body: (inout [ExternalSavedRule]) throws -> Void) throws {
+        try editPlan(way, source: source) { list in
+            let existing = Set(list.rules.map { $0.id })
+            try body(&list.rules)
+            if source == .app, autoLock() {
+                for row in list.rules where !existing.contains(row.id) && row.guardCandidate && row.policy(way) == .vpn {
+                    try list.setLocked(true, ruleID: row.id, way: way)
+                }
+            }
+        }
+    }
+
+    func editPlan(_ way: SplitWay, source: SplitSource, _ body: (inout SplitList) throws -> Void) throws {
         let before = currentList(way, source: source)
         try update { next in
             if let chosen = next.selected(source.rawValue, way), var library = next.library,
                let index = library.plans.firstIndex(where: { $0.id == chosen.id }) {
-                try body(&library.plans[index].list.rules)
+                try body(&library.plans[index].list)
                 next.library = library
-            } else { try body(&next[way].rules) }
+            } else { try body(&next[way]) }
         }
         if let before, let after = currentList(way, source: source), before != after {
             lastChange = Change(source: source, way: way, before: before, after: after)
@@ -104,7 +118,9 @@ final class SplitListModel: ObservableObject {
         guard var next = lists else { throw ExternalProfileError.readFailed }
         try body(&next)
         next = try next.validated()
-        guard next != lists else { return }
+        guard let previous = lists, next != previous else { return }
+        guard approve?(previous, next) != false else { return }
+        guard previous == lists else { throw ExternalProfileError.staleRevision }
         lastChange = nil
         lists = next; failure = nil
         save()

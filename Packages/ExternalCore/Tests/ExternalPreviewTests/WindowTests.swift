@@ -59,8 +59,11 @@ final class WindowTests: XCTestCase {
         }
     }
 
+    // Measured at the default text size. The guard banner precedes the toolbar.
+    private var guardHeight: CGFloat { SplitGuard.visible ? 31 : 0 }
+
     func testThreePolicySegmentsChangeOnlyTheirOwnRow() async throws {
-        let house = try House(); defer { house.cleanup() }
+        let house = try House(guardStore: true); defer { house.cleanup() }
         try await house.saved()
         let product = house.product
         try product.editor.add("1.2.3.4\n9.9.9.9")
@@ -72,8 +75,9 @@ final class WindowTests: XCTestCase {
         window.contentView = NSHostingView(rootView: SplitHome(product: product))
         window.orderBack(nil); defer { window.close() }
         try await Task.sleep(for: .milliseconds(350))
-        let right = rect.width - RuleColumns.margin - RuleColumns.actions - RuleColumns.gap
-        let top = 58 + SplitHero.height + 56 + 30
+        let lockRight = rect.width - RuleColumns.margin - RuleColumns.actions - RuleColumns.gap
+        let right = lockRight - (SplitGuard.visible ? RuleColumns.protection + RuleColumns.gap : 0)
+        let top = 58 + SplitHero.height + guardHeight + 56 + 30
         func select(_ segment: Int) async throws {
             let x = right - RuleColumns.policy + (CGFloat(segment) + 0.5) * RuleColumns.policy / 3
             try await click(window, NSPoint(x: x, y: rect.height - top - RuleColumns.row / 2))
@@ -83,17 +87,28 @@ final class WindowTests: XCTestCase {
         }
         try await select(1)
         XCTAssertEqual(product.rules[0].policy(.except), .vpn)
+        let lockPoint = NSPoint(x: lockRight - RuleColumns.protection / 2, y: rect.height - top - RuleColumns.row / 2)
+        try await click(window, lockPoint)
+        try await house.saved()
+        XCTAssertTrue(product.protection.list?.isLocked(original[0].id) == true)
+        XCTAssertFalse(product.protection.list?.isLocked(original[1].id) == true)
+        XCTAssertEqual(product.rules[0].policy(.except), .vpn)
         try await select(2)
         XCTAssertEqual(product.rules[0].policy(.except), .off)
         XCTAssertEqual(product.rules[0].path(.except), .vpn)
         try await select(0)
         XCTAssertEqual(product.rules, original)
+        XCTAssertTrue(product.protection.list?.isLocked(original[0].id) == true)
+        XCTAssertEqual(product.protection.count, 0)
+        try await click(window, lockPoint)
+        try await house.saved()
+        XCTAssertFalse(product.protection.list?.isLocked(original[0].id) == true)
         XCTAssertNil(window.attachedSheet)
         XCTAssertNil(product.current)
 
         // An ordinary click opens the offline sheet without touching either rule.
         let reordered = product.rules
-        try await click(window, NSPoint(x: rect.width - RuleColumns.margin - 163, y: rect.height - 178))
+        try await click(window, NSPoint(x: rect.width - RuleColumns.margin - 163, y: rect.height - 178 - guardHeight))
         let sheet = try XCTUnwrap(window.attachedSheet)
         window.endSheet(sheet)
         XCTAssertEqual(product.rules, reordered)
@@ -113,7 +128,7 @@ final class WindowTests: XCTestCase {
         window.contentView = NSHostingView(rootView: SplitHome(product: product))
         window.orderBack(nil); defer { window.close() }
         try await Task.sleep(for: .milliseconds(350))
-        try await click(window, NSPoint(x: 155, y: rect.height - 260), clicks: 2)
+        try await click(window, NSPoint(x: 155, y: rect.height - 260 - guardHeight), clicks: 2)
         window.endSheet(try XCTUnwrap(window.attachedSheet))
         XCTAssertEqual(product.rules, before)
         XCTAssertNil(product.current)

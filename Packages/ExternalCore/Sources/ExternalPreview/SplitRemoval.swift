@@ -58,7 +58,7 @@ final class SplitRemoval: ObservableObject {
     enum Step: CaseIterable { case session, configurations, networkExtension, service, data }
     enum State: Equatable { case waiting, running, done, afterRestart, kept, failed(String) }
     enum Phase { case idle, running, stopped, finished }
-    enum Failure: Error { case stillOn, routes, data }
+    enum Failure: Error { case stillOn, routes, data, guardConfiguration }
 
     /// True from a part that is gone only after a restart.
     typealias Work = @MainActor (Step) async throws -> Bool
@@ -90,7 +90,7 @@ final class SplitRemoval: ObservableObject {
                     complete = false
                     states[step] = .failed(Self.message(step, error))
                     // Without a confirmed end the service is still needed. A refusal is an answer.
-                    if step == .session || error as? ApplicationSplitFailure == .cancelled { break }
+                    if step == .session || error as? Failure == .guardConfiguration || error as? ApplicationSplitFailure == .cancelled { break }
                 }
             }
             phase = complete ? .finished : .stopped
@@ -108,6 +108,7 @@ final class SplitRemoval: ObservableObject {
         case (.session, Failure.stillOn): L("还没有停下来。请等一会儿再重试。")
         case (.session, Failure.routes), (.session, ApplicationSplitFailure.leftover): L("还不能确认临时设置已经撤销，所以后面的都没有动。请重启这台 Mac 再重试。")
         case (.session, _): L("还不能确认临时设置已经撤销，所以后面的都没有动。\(SiteSplit.message(error))")
+        case (.configurations, Failure.guardConfiguration): L("未确认过滤配置已移除。已保留扩展和清单，请在断线保护中重试。")
         case (.configurations, _): L("没有移除成功。请重试，或在「系统设置 → VPN」里移除名称带 VPN Splitter 的配置。")
         case (.networkExtension, ApplicationSplitFailure.cancelled): L("你取消了系统的确认，后面的都没有动。")
         case (.networkExtension, ApplicationSplitFailure.restricted): L("这台 Mac 的系统策略不允许移除它。请联系管理员。")
@@ -121,7 +122,7 @@ final class SplitRemoval: ObservableObject {
 extension SplitRemoval {
     /// The parts of the product. `patience` is counted in tenths of a second.
     convenience init(split: ApplicationSplit, sites: SiteSplit, power: SplitSwitch, tunnel: ManagedConnection,
-                     connections: ConnectionLibrary, login: LoginStart, alerts: StopAlerts, data: SplitData?, patience: Int = 900) {
+                     connections: ConnectionLibrary, login: LoginStart, alerts: StopAlerts, data: SplitData?, protection: SplitGuard? = nil, patience: Int = 900) {
         self.init { step in
             switch step {
             case .session:
@@ -137,6 +138,7 @@ extension SplitRemoval {
                 try await split.routes.audit()
                 guard split.routes.isClean else { throw Failure.routes }
             case .configurations:
+                do { try await protection?.uninstall() } catch { throw Failure.guardConfiguration }
                 // Each has its own; one that fails does not keep the other.
                 var failure: (any Error)?
                 do { try await split.removeConfiguration() } catch { failure = error }

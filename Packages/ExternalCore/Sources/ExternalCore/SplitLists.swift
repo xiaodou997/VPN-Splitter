@@ -24,15 +24,15 @@ public struct SplitList: Codable, Equatable, Sendable {
     }
     private var protection: DisconnectProtection?
     var hasLocks: Bool { protection != nil }
-    package func isLocked(_ id: UUID) -> Bool { protection?.locked.contains(id) == true }
+    public func isLocked(_ id: UUID) -> Bool { protection?.locked.contains(id) == true }
 
-    package mutating func setLocked(_ value: Bool, ruleID: UUID, way: SplitWay) throws {
+    public mutating func setLocked(_ value: Bool, ruleID: UUID, way: SplitWay) throws {
         var choice = protection ?? DisconnectProtection(planID: id)
         try choice.setLocked(value, ruleID: ruleID, in: self, way: way)
         protection = choice.locked.isEmpty ? nil : choice
     }
 
-    package func duplicate() -> Self {
+    public func duplicate() -> Self {
         var result = Self(rules: rules)
         result.protection = protection?.copied(to: result.id)
         return result
@@ -155,18 +155,22 @@ public actor SplitListStore {
     private let folder: PrivateFolder
     private let earlier: EarlierLists?
     private let allowGuardPrototype: Bool
+    private let candidateCopy: Bool
+    private nonisolated var filename: String { candidateCopy ? "guard-lists.json" : Self.fileName }
     /// Before the first save. It stays the same, so that nothing looks like a change.
     private let empty = SplitLists()
     static let fileName = "lists.json"
 
     /// `earlier`: the lists of the versions before 3.0. They are read once and stay as they are.
     public init(directory: URL, earlier: EarlierLists? = nil) {
+        candidateCopy = false
         allowGuardPrototype = false
         self.directory = directory; self.earlier = earlier
         folder = PrivateFolder(directory)
     }
     // Explicitly separate from all production callers until enforcement is available.
-    init(prototypeDirectory directory: URL) {
+    public init(prototypeDirectory directory: URL, candidateCopy: Bool = false) {
+        self.candidateCopy = candidateCopy
         allowGuardPrototype = true
         self.directory = directory
         earlier = nil
@@ -187,7 +191,7 @@ public actor SplitListStore {
             let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
             guard let data = try? encoder.encode(next) else { throw ExternalProfileError.writeFailed }
             guard data.count <= PrivateFolder.maximumBytes else { throw ExternalProfileError.limitExceeded }
-            try files.replace(Self.fileName, with: data) {
+            try files.replace(filename, with: data) {
                 // Other programs of the same user that ignore the lock are not kept out, only noticed.
                 guard try read(files) == current else { throw ExternalProfileError.staleRevision }
             }
@@ -196,7 +200,8 @@ public actor SplitListStore {
         }
     }
     private nonisolated func read(_ files: PrivateFolder.Open) throws -> SplitLists? {
-        guard let data = try files.read(Self.fileName) else { return nil }
+        // A signed trial starts from the current list and saves only to its own copy.
+        guard let data = try files.read(filename) ?? (candidateCopy ? files.read(Self.fileName) : nil) else { return nil }
         let lists: SplitLists
         do { lists = try JSONDecoder().decode(SplitLists.self, from: data) } catch { throw ExternalProfileError.invalidDocument }
         guard lists.revision != nil else { throw ExternalProfileError.invalidDocument }

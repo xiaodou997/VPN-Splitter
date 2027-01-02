@@ -269,3 +269,25 @@ extension SplitListStoreTests {
         XCTAssertEqual(ordinary, unlocked)
     }
 }
+
+extension SplitListStoreTests {
+    func testCandidateNeverOverwritesOrdinaryLists() async throws {
+        let root = try temporary()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let normal = SplitListStore(directory: folder(root))
+        let first = try await normal.save(sample(), expectedRevision: nil)
+        let original = try Data(contentsOf: file(root))
+        let trial = SplitListStore(prototypeDirectory: folder(root), candidateCopy: true)
+        var doc = try await trial.load()
+        XCTAssertEqual(doc, first)
+        let row = ExternalSavedRule(target: "203.0.113.9/32", routing: .init(.vpn))
+        doc.except.rules.append(row)
+        try doc.except.setLocked(true, ruleID: row.id, way: .except)
+        let next = try await trial.save(doc, expectedRevision: first.revision)
+        XCTAssertEqual(try Data(contentsOf: file(root)), original)
+        let copy = try await trial.load()
+        XCTAssertEqual(next, copy)
+        let old = try await normal.load()
+        XCTAssertEqual(old, first)
+    }
+}

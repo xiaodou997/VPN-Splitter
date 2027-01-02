@@ -5,6 +5,42 @@ import XCTest
 @testable import ExternalPreview
 
 @MainActor final class RuleInteractionTests: XCTestCase {
+    func testGuardPrelockCopyPauseAndUndoAcrossLaunch() async throws {
+        let house = try House(guardStore: true)
+        defer { house.cleanup() }
+        try await house.saved()
+        let p = house.product
+        p.protection.automatic = true
+        let row = ExternalSavedRule(target: "203.0.113.1/32", routing: .init(.vpn))
+        try p.editor.add([row])
+        try await house.saved()
+        XCTAssertEqual(p.protection.count, 1)
+        XCTAssertEqual(p.protection.row(row), .suspended)
+        try p.editor.set(.direct, for: row)
+        try await house.saved()
+        XCTAssertEqual(p.protection.count, 0)
+        XCTAssertTrue(p.protection.list?.isLocked(row.id) == true)
+        try p.editor.set(.off, for: p.rules[0])
+        try await house.saved()
+        try p.editor.set(.vpn, for: p.rules[0])
+        try await house.saved()
+        XCTAssertEqual(p.protection.count, 1)
+        try p.duplicatePlan("Guard copy", way: .except, empty: false)
+        try await house.saved()
+        XCTAssertEqual(p.protection.count, 1)
+        try p.editor.remove(p.rules[0])
+        try await house.saved()
+        XCTAssertEqual(p.protection.count, 0)
+        try p.lists.undo(.except, source: .app)
+        try await house.saved()
+        XCTAssertEqual(p.protection.count, 1)
+        let restored = try House(after: house, guardStore: true)
+        try await restored.saved()
+        XCTAssertEqual(restored.product.protection.count, 1)
+        XCTAssertTrue(restored.product.protection.automatic)
+        XCTAssertFalse(SplitGuard.native)
+    }
+
     func testCoverageFollowsUnsavedEditsReorderingUndoAndPlanSelection() async throws {
         let house = try House(); defer { house.cleanup() }
         try await house.saved()

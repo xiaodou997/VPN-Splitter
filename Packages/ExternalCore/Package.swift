@@ -4,7 +4,8 @@ import PackageDescription
 
 let package = Package(
     name: "ExternalCore", platforms: [.macOS("26.0")],
-    products: [.library(name: "ExternalCore", targets: ["ExternalCore"]),
+    products: [.library(name: "GuardPrototype", targets: ["GuardPrototype"]),
+               .library(name: "ExternalCore", targets: ["ExternalCore"]),
                .executable(name: "VPNExternalPreview", targets: ["ExternalPreview"])],
     dependencies: [.package(path: "../PolicyCore"), .package(path: "../ExternalControl"), .package(path: "../ExternalFlowWire"), .package(path: "../AppCore"),
                    .package(path: "../ProviderConfiguration")],

@@ -2,6 +2,9 @@
 import Foundation
 import NetworkExtension
 import ExternalFlowProvider
+#if VPN_GUARD_CANDIDATE
+import GuardPrototype
+#endif
 #if VPNSPLITTER_PACKET_FLOW_RUNTIME
 import ProviderConfiguration
 #endif
@@ -15,6 +18,10 @@ if getrlimit(RLIMIT_NOFILE, &files) == 0, files.rlim_cur < 4_096 {
 }
 autoreleasepool {
     _ = ExternalTransparentProbeProvider.self // Keep provider metadata linked for Info.plist lookup.
+    #if VPN_GUARD_CANDIDATE
+    _ = GuardDataProvider.self
+    _ = GuardPacketProvider.self
+    #endif
     NEProvider.startSystemExtensionMode()
 }
 #if VPNSPLITTER_PACKET_FLOW_RUNTIME
@@ -27,6 +34,9 @@ Task { @MainActor in
         }
     }
     do {
+        #if VPN_GUARD_CANDIDATE
+        ManagedExtensionRuntime.guardExchange = { GuardGate.shared.exchange($0, uid: $1) }
+        #endif
         try ManagedExtensionRuntime.install()
         PacketTunnelProvider.log.notice("MANAGED_XPC_LISTENER_READY")
     } catch {

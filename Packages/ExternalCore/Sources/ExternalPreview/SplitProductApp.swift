@@ -174,6 +174,9 @@ struct SplitMenu: View {
                 }.frame(maxWidth: .infinity, alignment: .leading)
                 SessionSwitch(product: product, size: 28)
             }
+            if SplitGuard.visible, product.protection.master {
+                Text(product.protection.summary).font(.caption).foregroundStyle(SplitStyle.muted)
+            }
             if !product.needsFile {
                 let enabled = product.rules.filter(\.enabled)
                 Divider().padding(.vertical, 10)

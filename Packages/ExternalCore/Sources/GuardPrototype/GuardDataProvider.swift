@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #if os(macOS)
+import ExternalCore
 import Network
 import NetworkExtension
 import Synchronization
@@ -42,29 +43,34 @@ extension DisconnectedFilter.Destination {
     }
 }
 
-/// Not registered with macOS. This lab provider has no connected/allow-all switch.
-final class GuardDataProvider: NEFilterDataProvider {
-    private let active = Mutex<DisconnectedFilter?>(nil)
+/// Candidate only. The packet filter must be running in this same process.
+public final class GuardDataProvider: NEFilterDataProvider {
+    private let instance = UUID()
 
-    override func startFilter(completionHandler: @escaping (Error?) -> Void) {
-        do {
-            guard let data = filterConfiguration.vendorConfiguration?["guardSnapshot"] as? Data else {
-                throw DisconnectedFilter.Failure.invalid
-            }
-            let snapshot = try DisconnectedFilter(data)
-            active.withLock { $0 = snapshot }
-            completionHandler(nil)
-        } catch {
-            completionHandler(DisconnectedFilter.Failure.invalid)
-        }
+    public override func startFilter(completionHandler: @escaping (Error?) -> Void) {
+        GuardGate.shared.start(filterConfiguration, socket: true, instance: instance, completion: completionHandler)
     }
 
-    override func handleNewFlow(_ flow: NEFilterFlow) -> NEFilterNewFlowVerdict {
+    public override func stopFilter(with reason: NEProviderStopReason, completionHandler: @escaping () -> Void) {
+        GuardGate.shared.stop(socket: true, instance: instance)
+        completionHandler()
+    }
+
+    public override func handleNewFlow(_ flow: NEFilterFlow) -> NEFilterNewFlowVerdict {
         if flow.direction == .inbound { return .allow() }
         guard flow.direction == .outbound, let socket = flow as? NEFilterSocketFlow,
-              let filter = active.withLock({ $0 }) else { return .drop() }
-        let source = filter.needsSource ? DisconnectedFilter.Identity.verified(flow.sourceAppAuditToken) : nil
-        return filter.blocks(.init(endpoint: socket.remoteFlowEndpoint), source: source) ? .drop() : .allow()
+              let policy = GuardGate.shared.socketPolicy(instance) else { return .drop() }
+        let source = policy.filter.needsSource ? DisconnectedFilter.Identity.verified(flow.sourceAppAuditToken) : nil
+        let dest = DisconnectedFilter.Destination(endpoint: socket.remoteFlowEndpoint)
+        switch policy.filter.decision(dest, source: source) {
+        case .pass: return .allow()
+        case .reject: return .drop()
+        case .protect:
+            guard case .ipv4 = dest else { return .drop() }
+            var port: UInt16?
+            if case .hostPort(_, let local) = socket.localFlowEndpoint { port = local.rawValue }
+            return GuardGate.shared.admit(policy.id, proto: socket.socketProtocol, port: port) ? .allow() : .drop()
+        }
     }
 }
 #endif

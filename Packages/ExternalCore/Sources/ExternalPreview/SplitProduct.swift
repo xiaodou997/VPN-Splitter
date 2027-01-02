@@ -28,6 +28,7 @@ final class SplitProduct: ObservableObject {
     let tunnel: ManagedConnection
     let connections: ConnectionLibrary
     let lists: SplitListModel
+    let protection: SplitGuard
     let removal: SplitRemoval
     let login: LoginStart
     /// For the time when nobody looks at it.
@@ -71,17 +72,21 @@ final class SplitProduct: ObservableObject {
         self.login = login; self.alerts = alerts; self.sources = sources; self.works = works; self.regions = regions; self.pace = pace
         memory = SplitMemory(defaults: defaults)
         source = memory.source.flatMap { sources.contains($0) ? $0 : nil } ?? .app
-        removal = SplitRemoval(split: split, sites: sites, power: power, tunnel: tunnel, connections: connections, login: login, alerts: alerts, data: data)
-        for changes in [split.objectWillChange, sites.objectWillChange, power.objectWillChange, tunnel.objectWillChange, tunnel.programs.objectWillChange,
+        let guardModel = SplitGuard(defaults: defaults)
+        protection = guardModel
+        removal = SplitRemoval(split: split, sites: sites, power: power, tunnel: tunnel, connections: connections, login: login, alerts: alerts, data: data, protection: guardModel)
+        for changes in [protection.objectWillChange, split.objectWillChange, sites.objectWillChange, power.objectWillChange, tunnel.objectWillChange, tunnel.programs.objectWillChange,
                         connections.objectWillChange, lists.objectWillChange, removal.objectWillChange, login.objectWillChange, alerts.objectWillChange] {
             subscriptions.append(changes.sink { [weak self] _ in self?.objectWillChange.send(); self?.signal.poke() })
         }
         let saved = lists.onSaved
-        lists.onSaved = { [weak tunnel, weak split, weak lists] in
+        lists.onSaved = { [weak tunnel, weak split, weak lists, weak guardModel] in
+            guardModel?.refresh()
             if let doc = lists?.lists { split?.pruneDNS(doc) }
             saved?()
             tunnel?.programs.poke()
         }
+        protection.attach(self)
         followStops()
         adoptEarlierChoice()
     }
@@ -89,7 +94,8 @@ final class SplitProduct: ObservableObject {
         let split = ApplicationSplit(), sites = SiteSplit(routes: split.routes), files = ManagedConnection.files()
         let connections = ConnectionLibrary(drafts: ConnectionDrafts(directory: SplitData.drafts()), files: files)
         let store = SplitData.lists().map { directory in
-            SplitListStore(directory: directory, earlier: EarlierLists(external: directory, connections: connections.drafts.directory,
+            if SplitGuard.visible { return SplitListStore(prototypeDirectory: directory, candidateCopy: SplitGuard.native) }
+            return SplitListStore(directory: directory, earlier: EarlierLists(external: directory, connections: connections.drafts.directory,
                                                                        current: SplitMemory(defaults: .standard).earlier))
         }
         let lists = SplitListModel(store: store), works = ApplicationSplit.available
@@ -162,6 +168,9 @@ final class SplitProduct: ObservableObject {
     }
     /// Nil when a press on it means something else than an explanation.
     func obstacle(_ position: SplitPosition) -> String? {
+        if position != .off, source != .app, protection.master, protection.count > 0 {
+            return L("试用仅支持 VPN 应用。请先关闭断线保护再切换连接。")
+        }
         if source == .app, position == .only {
             return L("VPN 应用只支持「\(SplitWay.except.name)」。要用「\(SplitWay.only.name)」，请换成 OpenVPN 或 WireGuard。")
         }

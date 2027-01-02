@@ -7,7 +7,7 @@ MODE=${1:-doctor}
 if [[ $# -gt 0 ]]; then shift; fi
 usage() {
     cat <<'TEXT'
-用法：/bin/bash dev.sh [doctor [app|engine]|run|test|engine [--fetch]|engine-flow [--fetch]|engine-test|provider-test|packet-flow-test|provider-build [--fetch] [--sign]|provider-runtime-test|external-run|external-build|external-test|external-executor-build|external-execution-test|external-flow-signing-preflight [--team-id TEAM]|external-flow-build [--applications [--wireguard [--openvpn] [--fetch]]] [--sign --identity NAME --team-id TEAM --app-profile NAME --extension-profile NAME]|external-flow-test|openvpn-engine-build [--fetch]|openvpn-test]
+用法：/bin/bash dev.sh [doctor [app|engine]|run|test|engine [--fetch]|engine-flow [--fetch]|engine-test|provider-test|packet-flow-test|provider-build [--fetch] [--sign]|provider-runtime-test|external-run|external-build|external-test|external-executor-build|external-execution-test|external-flow-signing-preflight [--team-id TEAM]|external-flow-build [--applications [--wireguard [--openvpn] [--guard] [--fetch]]] [--sign --identity NAME --team-id TEAM --app-profile NAME --extension-profile NAME]|external-flow-test|openvpn-engine-build [--fetch]|openvpn-test]
   doctor          只读检查，一次列出全部环境问题；默认检查界面开发环境
   doctor engine   检查原生引擎构建环境，包括 Go；不下载、不构建
   run             构建并打开 LocalDev；不需要 Go，不连接 VPN
@@ -26,7 +26,7 @@ usage() {
   external-executor-build 仅编译有限前台路由执行器，不运行、不提权、不安装 Helper
   external-execution-test 运行有限执行/撤销与持久化标记离线回归，不修改网络
   external-flow-signing-preflight 只读列出 Developer ID identity 与匹配 Flow Probe 的 provisioning profile 候选
-  external-flow-build 加 --applications 构建 VPN Splitter、网络扩展与内嵌路由服务；再加 --wireguard 编入 WireGuard 连接（需要 Go），再加 --openvpn 编入 OpenVPN 连接；首次用 --fetch 下载固定依赖；默认 unsigned；--sign 显式 Developer ID 签名；永不安装/激活
+  external-flow-build 加 --applications 构建 VPN Splitter、网络扩展与内嵌路由服务；再加 --wireguard 编入 WireGuard 连接（需要 Go），再加 --openvpn 编入 OpenVPN 连接；--guard 仅用于隔离验证断线保护；首次用 --fetch 下载固定依赖；默认 unsigned；--sign 显式 Developer ID 签名；永不安装/激活
   external-flow-test 规则 first-match、wire、签名合同离线回归；不激活 Network Extension
   openvpn-engine-build 编译固定版本的 OpenVPN 核心与本机测试服务端；首次用 --fetch 下载；不安装
   openvpn-test    OpenVPN 离线合同、扩展会话与真实协议回归；只用本机 127.0.0.1，不修改网络

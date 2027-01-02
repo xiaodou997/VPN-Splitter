@@ -57,7 +57,7 @@ final class ScreenTests: XCTestCase {
                 bundleIdentifier: nil, location: URL(fileURLWithPath: "/synthetic/app\(i).app"),
                 verifiedCode: Data(repeating: UInt8(i+1), count: 20))
         }
-        let house = try House(externalApps: only == "29-" ? forkApps : [ApplicationFixture.app]); defer { house.cleanup() }
+        let house = try House(guardStore: only == "guard-", externalApps: only == "29-" ? forkApps : [ApplicationFixture.app]); defer { house.cleanup() }
         let product = house.product, port = house.vpn, power = product.power
         let preferences = SplitPreferences(store: house.base.defaults)
         try await house.saved()
@@ -70,6 +70,17 @@ final class ScreenTests: XCTestCase {
             try await house.until { product.current == nil && !product.tunnel.locked && power.state == .off }
         }
 
+        if only == "guard-" {
+            product.protection.automatic = true
+            try product.editor.add([.init(target: "203.0.113.0/24", routing: .init(.vpn))])
+            product.protection.automatic = false
+            try product.editor.add([.init(target: "192.0.2.4/32", routing: .init(.vpn)), .init(target: "198.51.100.0/24"),
+                                    .init(kind: .domain, target: "example.org", routing: .init(.vpn))])
+            try await house.saved()
+            try await draw("guard-home", SplitHome(product: product), width: 880, height: 610)
+            try await draw("guard-settings", SplitSettings(product: product, preferences: preferences), width: 580, height: 520)
+            return
+        }
         if only == "dns-" || only == "diagnosis-" {
             if only == "diagnosis-" {
                 var report = try WebsiteReport("www.bilibili.com", list: .init())

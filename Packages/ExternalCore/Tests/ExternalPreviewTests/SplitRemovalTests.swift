@@ -232,3 +232,20 @@ final class SplitRemovalTests: XCTestCase {
 
 private enum RouteServiceErrorForTests: Error { case value }
 #endif
+
+#if os(macOS)
+extension SplitRemovalTests {
+    @MainActor func testGuardRemovalFailurePreservesExtensionAndRecoveryData() async throws {
+        var seen: [SplitRemoval.Step] = []
+        let removal = SplitRemoval { step in
+            seen.append(step)
+            if step == .configurations { throw SplitRemoval.Failure.guardConfiguration }
+            return false
+        }
+        removal.start(erasing: true)
+        for _ in 0..<100 where removal.phase == .running { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertEqual(seen, [.session, .configurations])
+        XCTAssertTrue(removal.phase == .stopped)
+    }
+}
+#endif

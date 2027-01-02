@@ -103,15 +103,17 @@ extension SplitProduct {
             throw ExternalProfileError.staleRevision
         }
         let way = original?.way ?? self.way
-        let copy: [ExternalSavedRule] = empty ? [] : (original?.list.rules ?? rules).map { row in
+        var duplicate = empty ? SplitList() : (original?.list ?? lists.currentList(way, source: source) ?? SplitList()).duplicate()
+        let copy: [ExternalSavedRule] = duplicate.rules.map { row in
             var item = row
             if way != target { item.routing = .init(row.path(way), application: row.routing?.application) }
             return item
         }
+        duplicate.rules = copy
         try checkForPlan(copy, way: target)
         try lists.update { doc in
             var library = doc.library ?? .init()
-            let new = SplitLists.Plan(name, way: target, list: SplitList(rules: copy))
+            let new = SplitLists.Plan(name, way: target, list: duplicate)
             library.plans.append(new)
             library.choices[source.rawValue + "." + target.rawValue] = new.id
             doc.library = library

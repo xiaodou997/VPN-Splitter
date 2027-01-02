@@ -15,6 +15,8 @@ struct SplitStop: Equatable {
         .init(source: source, title: L("VPN 已断开"), text: (clean ? L("现在直接连接，不走 VPN。") : L("有些设置可能没有撤销，上网可能不正常。")) + more)
     }
     /// What went around the VPN of another application.
+    static var guardFailed: Self { .init(source: .app, title: L("断线保护"), text: L("无法确认保护，连接可能直连")) }
+    static var guardBlocked: Self { .init(source: .app, title: L("VPN 路径不可用"), text: L("试用中，过滤器已确认阻断策略")) }
     static var split: Self { .init(source: .app, title: L("分流已停止"), text: L("清单里的项目现在跟随原来的 VPN。") + more) }
     static var recovery: Self { .init(source: .app, title: L("分流没有正常关闭"), text: L("可能还留有临时设置。点这里检查并清理。")) }
     /// `what` ended, everything else goes on.

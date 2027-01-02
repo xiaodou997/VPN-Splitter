@@ -41,12 +41,14 @@ def parse_args(argv: list[str] | None = None):
     parser.add_argument("--openvpn", action="store_true",
                         help="Also build the OpenVPN core into the packet tunnel (see tools/openvpn)")
     parser.add_argument("--fetch", action="store_true", help="Allow the pinned WireGuard and OpenVPN downloads")
+    parser.add_argument("--guard", action="store_true", help="Opt in to the experimental socket and packet filters")
     parser.add_argument("--sign", action="store_true")
     parser.add_argument("--identity")
     parser.add_argument("--team-id")
     parser.add_argument("--app-profile")
     parser.add_argument("--extension-profile")
     args = parser.parse_args(argv)
+    if args.guard and not args.wireguard: parser.error("--guard requires --wireguard")
     if args.wireguard and not args.applications: parser.error("--wireguard requires --applications")
     if args.openvpn and not args.wireguard: parser.error("--openvpn requires --wireguard")
     if args.fetch and not args.wireguard: parser.error("--fetch requires --wireguard")
@@ -93,7 +95,7 @@ def codesign_entitlements(path: Path) -> dict:
             return plistlib.loads(data[start:end + len(b"</plist>")])
     raise ValueError("codesign-entitlements")
 
-def verify_signed(path: Path, *, identifier: str, team: str, app: bool, wireguard: bool = False) -> None:
+def verify_signed(path: Path, *, identifier: str, team: str, app: bool, wireguard: bool = False, guard: bool = False) -> None:
     run_checked(["/usr/bin/codesign", "--verify", "--strict", "--verbose=2", str(path)])
     fields = codesign_fields(path)
     if fields["identifier"] != identifier or fields["team"] != team:
@@ -102,7 +104,7 @@ def verify_signed(path: Path, *, identifier: str, team: str, app: bool, wireguar
         raise ValueError("developer-id-runtime-timestamp")
     entitlements = codesign_entitlements(path)
     values = entitlements.get("com.apple.developer.networking.networkextension")
-    expected = network_extensions(wireguard)
+    expected = network_extensions(wireguard, guard)
     if values != expected or entitlements.get("com.apple.security.get-task-allow"):
         raise ValueError("networkextension-entitlement")
     profile = path / "Contents/embedded.provisionprofile"
@@ -170,7 +172,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.wireguard: build_engine(run, args.fetch)
         if args.openvpn: build_openvpn(run, args.fetch)
         project = generate(ROOT, run, applications=args.applications, signed=args.sign,
-                           wireguard=args.wireguard, openvpn=args.openvpn, team=args.team_id)
+                           wireguard=args.wireguard, openvpn=args.openvpn, team=args.team_id, guard=args.guard)
         configuration = "DeveloperID" if args.sign else "Release"
         log_path = run / "build.log"
         command = ["/usr/bin/xcodebuild", "-project", str(project), "-target", "VPN-Splitter-FlowProbe",
@@ -219,12 +221,19 @@ def main(argv: list[str] | None = None) -> int:
         if ("ExternalFlowProbe.PacketTunnelProvider" if args.wireguard else None) != \
                 classes.get("com.apple.networkextension.packet-tunnel"):
             raise ValueError("tunnel-provider-class")
+        for suffix, symbol in [("data", "GuardDataProvider"), ("packet", "GuardPacketProvider")]:
+            if classes.get("com.apple.networkextension.filter-" + suffix) != ("GuardPrototype." + symbol if args.guard else None):
+                raise ValueError("guard-provider-class")
         executable = info.get("CFBundleExecutable")
         if not isinstance(executable, str) or Path(executable).name != executable: raise ValueError("executable")
         binary = extension / "Contents/MacOS" / executable
         if binary.is_symlink() or not binary.is_file(): raise ValueError("binary")
         if output(["/usr/bin/xcrun", "lipo", "-archs", str(binary)]) != "arm64": raise ValueError("arch")
 
+        if args.guard:
+            symbols = output(["/usr/bin/xcrun", "nm", "-U", str(binary)])
+            if not all(item in symbols for item in ("GuardDataProvider", "GuardPacketProvider")):
+                raise ValueError("guard-provider-symbol")
         if args.wireguard:
             from packet_flow_assets import require_packet_flow_symbols
             require_packet_flow_symbols(output(["/usr/bin/xcrun", "nm", "-gU", str(binary)]))
@@ -233,6 +242,8 @@ def main(argv: list[str] | None = None) -> int:
             if not {"_splitter_ovpn_" + name for name in ("start", "open", "send", "submit", "stop")} <= defined: raise ValueError("openvpn-core")
         app_info = plistlib.loads((app / "Contents/Info.plist").read_bytes())
         if app_info.get("CFBundleIdentifier") != APP_ID: raise ValueError("app-bundle-id")
+        if any(p.get("VPNGuardCandidate") != (True if args.guard else None) for p in (app_info, info)):
+            raise ValueError("guard-mode")
         marker = ("Product1" if args.sign else "Unsigned") if args.applications else None
         if any(p.get("VPNApplicationSplit") != marker for p in (app_info, info)):
             raise ValueError("application-mode")
@@ -254,8 +265,8 @@ def main(argv: list[str] | None = None) -> int:
                     embedded.is_symlink() or not os.access(embedded, os.X_OK) or embedded.read_bytes() != agent.read_bytes()):
                 raise ValueError("application-service-mismatch")
         if args.sign:
-            verify_signed(extension, identifier=EXT_ID, team=args.team_id, app=False, wireguard=args.wireguard)
-            verify_signed(app, identifier=APP_ID, team=args.team_id, app=True, wireguard=args.wireguard)
+            verify_signed(extension, identifier=EXT_ID, team=args.team_id, app=False, wireguard=args.wireguard, guard=args.guard)
+            verify_signed(app, identifier=APP_ID, team=args.team_id, app=True, wireguard=args.wireguard, guard=args.guard)
 
         if args.applications:
             if args.sign:
@@ -282,6 +293,7 @@ def main(argv: list[str] | None = None) -> int:
             "system_acceptance=NOT_RUN\n"
             "provider_roundtrip=NOT_RUN\n"
             f"flow_copying={'TCP_UDP_APPLICATION' if args.applications else 'TCP_UDP_TRIAL'}\n"
+            f"guard={'CANDIDATE_NOT_ACTIVATED' if args.guard else 'NOT_BUILT'}\n"
             f"wireguard={'COMPILED' if args.wireguard else 'NOT_BUILT'}\n"
             f"openvpn={'COMPILED' if args.openvpn else 'NOT_BUILT'}\n"
             f"extension_sha256={digest}\n"

@@ -42,6 +42,7 @@ struct SplitSettings: View {
     }
 
     @ViewBuilder private var general: some View {
+        if SplitGuard.visible { GuardSettings(model: product.protection).disabled(product.removal.locked) }
         SplitSettingsGroup(name: L("窗口")) {
             SplitSettingsRow(title: L("语言"), detail: L("仅更改 VPN Splitter 的显示语言。")) {
                 Picker("语言", selection: $preferences.language) {

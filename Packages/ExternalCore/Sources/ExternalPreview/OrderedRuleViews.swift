@@ -55,17 +55,20 @@ enum RuleColumns {
     static let order: CGFloat = 48
     static let type: CGFloat = 106
     static let policy: CGFloat = 224
+    static let protection: CGFloat = 66
     static let actions: CGFloat = 56
     static let row: CGFloat = 48
 }
 
 struct RuleHeadings: View {
+    var guards = false
     var body: some View {
         HStack(spacing: RuleColumns.gap) {
             Text("顺序").frame(width: RuleColumns.order)
             Text("规则").frame(maxWidth: .infinity, alignment: .leading)
             Text("类型").frame(width: RuleColumns.type, alignment: .leading)
             Text("策略").frame(width: RuleColumns.policy)
+            if guards { Text("断线保护").frame(width: RuleColumns.protection) }
             Text("操作").frame(width: RuleColumns.actions)
         }.font(.system(size: 12, weight: .medium)).foregroundStyle(SplitStyle.muted)
             .frame(height: 30).background(SplitStyle.background, in: .rect(cornerRadius: 7))
@@ -143,6 +146,8 @@ struct OrderedRuleRow: View {
     let change: (RulePolicy) -> Void
     let move: (Int) -> Void
     let test: () -> Void
+    var guardState: GuardRowState? = nil
+    var toggleLock: () -> Void = {}
     @State private var hovering = false
     @State private var hoveringMenu = false
 
@@ -162,6 +167,10 @@ struct OrderedRuleRow: View {
             leading
             PolicySelector(selection: policy, select: change)
                 .frame(width: RuleColumns.policy).disabled(selected != nil)
+            if let guardState {
+                GuardTag(state: guardState, action: toggleLock)
+                    .frame(width: RuleColumns.protection).disabled(selected != nil)
+            }
             actions.frame(width: RuleColumns.actions)
         }.frame(minHeight: RuleColumns.row).contentShape(.rect)
             .background(hovering || selected == true ? SplitStyle.wash : .clear, in: .rect(cornerRadius: 8))

@@ -7,6 +7,7 @@ import Darwin
 // Only bounded NSData and fixed error codes cross XPC. No arbitrary object graph,
 // file path, shell command, Keychain lookup method, or serialized listener endpoint.
 @objc protocol ManagedCredentialXPC {
+    func protection(_ message: Data, reply: @escaping @Sendable (Data?, String?) -> Void)
     func hello(reply: @escaping @Sendable (Data?, String?) -> Void)
     /// A ManagedRunReport. The name is older than its second half and part of the interface.
     func handshake(reply: @escaping @Sendable (Data?, String?) -> Void)
@@ -82,6 +83,14 @@ private final class ManagedXPCExport: NSObject, ManagedCredentialXPC, @unchecked
     let alive: ManagedXPCLiveness
     init(id: UUID, uid: UInt32, broker: ManagedDeliveryBroker, alive: ManagedXPCLiveness) {
         self.id = id; self.uid = uid; self.broker = broker; self.alive = alive
+    }
+    func protection(_ message: Data, reply: @escaping @Sendable (Data?, String?) -> Void) {
+        guard message.count <= 512 else { reply(nil, ManagedTransferError.invalidMessage.rawValue); return }
+        Task { @MainActor in
+            guard alive.isLive(), let result = ManagedExtensionRuntime.guardExchange?(message, uid),
+                  result.count <= 512 else { reply(nil, ManagedTransferError.unavailable.rawValue); return }
+            reply(result, nil)
+        }
     }
     func hello(reply: @escaping @Sendable (Data?, String?) -> Void) {
         Task { @MainActor in
@@ -184,6 +193,7 @@ private final class ManagedXPCListener: NSObject, NSXPCListenerDelegate, @unchec
 @MainActor
 public final class ManagedExtensionRuntime {
     public private(set) static var shared: ManagedExtensionRuntime?
+    public static var guardExchange: (@Sendable (Data, UInt32) -> Data?)?
     private let broker = ManagedDeliveryBroker()
     private var listener: ManagedXPCListener?
     private init() {}
@@ -234,7 +244,7 @@ final class ManagedReply<Value: Sendable> {
 
 @available(macOS 26.0, *)
 @MainActor
-final class ManagedXPCClient {
+public final class ManagedXPCClient {
     private let connection: NSXPCConnection
     private var pending: ManagedReply<Data>?
     private var closed = false
@@ -253,6 +263,16 @@ final class ManagedXPCClient {
         let challenge = try ManagedDeliveryChallenge(data: data)
         guard challenge.ownerUID == ownerUID else { close(); throw ManagedTransferError.invalidIdentity }
         return challenge
+    }
+    public static func protection(_ message: Data) async throws -> Data {
+        guard message.count <= 512 else { throw ManagedTransferError.invalidMessage }
+        let client = ManagedXPCClient(identity: try ManagedNativeIdentity.current(provider: false))
+        defer { client.close() }
+        let response = try await client.call { proxy, reply in proxy.protection(message, reply: reply) }
+        guard client.connection.effectiveUserIdentifier == 0, response == message else {
+            throw ManagedTransferError.invalidIdentity
+        }
+        return response
     }
     func report() async throws -> ManagedRunReport {
         try ManagedRunReport(await call { proxy, done in proxy.handshake(reply: done) })

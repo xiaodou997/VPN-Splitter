@@ -29,8 +29,8 @@ TUNNEL_SOURCES = ("apps/macos/PacketTunnel/PacketTunnelProvider.swift",
                   "integrations/wireguard/ManagedPacketFlowSession.swift")
 OPENVPN_SOURCES = ("integrations/openvpn/OpenVPNEngine.swift", "integrations/openvpn/ManagedOpenVPNSession.swift")
 
-def network_extensions(wireguard):
-    return [PROXY, TUNNEL] if wireguard else [PROXY]
+def network_extensions(wireguard, guard=False):
+    return ([PROXY, TUNNEL] if wireguard else [PROXY]) + (["content-filter-provider-systemextension"] if guard else [])
 
 def tunnel_group(team):
     """macOS groups with the team prefix need no entry in the provisioning profile."""
@@ -45,7 +45,8 @@ def service_plist():
                 [APP_ID]}
 
 def generate(root: Path, run: Path, generator=None, *, applications=False, signed=False,
-             wireguard=False, openvpn=False, team=None) -> Path:
+             wireguard=False, openvpn=False, team=None, guard=False) -> Path:
+    if guard and not wireguard: raise ValueError("E_GUARD_NEEDS_MANAGED_XPC")
     if wireguard and not applications:
         raise ValueError("E_FLOW_WIREGUARD_NEEDS_APPLICATIONS")
     if openvpn and not wireguard: # Both protocols share one provider and its delivery.
@@ -109,11 +110,18 @@ def generate(root: Path, run: Path, generator=None, *, applications=False, signe
         ext_info["NetworkExtension"]["NEProviderClasses"]["com.apple.networkextension.packet-tunnel"] = \
             "ExternalFlowProbe.PacketTunnelProvider"
         ext_info["NetworkExtension"]["NEMachServiceName"] = group + ".credentials"
+    if guard:
+        for info in (app_info, ext_info):
+            info["VPNGuardCandidate"] = True
+            info["NSSystemExtensionUsageDescription"] = "让所选流量通过 VPN，并在 VPN 断开时试验阻止直连。"
+        ext_info["NetworkExtension"]["NEProviderClasses"].update({
+            "com.apple.networkextension.filter-data": "GuardPrototype.GuardDataProvider",
+            "com.apple.networkextension.filter-packet": "GuardPrototype.GuardPacketProvider"})
     app_plist = folder / "app-Info.plist"; app_plist.write_bytes(plistlib.dumps(app_info))
     ext_plist = folder / "extension-Info.plist"; ext_plist.write_bytes(plistlib.dumps(ext_info))
-    app_rights = {"com.apple.developer.networking.networkextension": network_extensions(wireguard),
+    app_rights = {"com.apple.developer.networking.networkextension": network_extensions(wireguard, guard),
                   "com.apple.developer.system-extension.install": True}
-    ext_rights = {"com.apple.developer.networking.networkextension": network_extensions(wireguard),
+    ext_rights = {"com.apple.developer.networking.networkextension": network_extensions(wireguard, guard),
                   "com.apple.security.app-sandbox": True, "com.apple.security.network.client": True}
     if wireguard:
         for rights in (app_rights, ext_rights):
@@ -237,6 +245,11 @@ def generate(root: Path, run: Path, generator=None, *, applications=False, signe
                 objects[gen.ident("tunnel.frameworks")]["files"].append(
                     add("tunnel." + product + ".link", isa="PBXBuildFile", productRef=dep))
 
+    if guard:
+        dep = add("guard.dep", isa="XCSwiftPackageProductDependency",
+                  package=ident("ExternalCore.package"), productName="GuardPrototype")
+        objects[gen.ident("tunnel.target")]["packageProductDependencies"].append(dep)
+        objects[gen.ident("tunnel.frameworks")]["files"].append(add("guard.link", isa="PBXBuildFile", productRef=dep))
     app_product = objects[gen.ident("app.product")]
     app_product["path"] = "VPN-Splitter-FlowProbe.app"
     ext_product = objects[gen.ident("tunnel.product")]
@@ -276,6 +289,8 @@ def generate(root: Path, run: Path, generator=None, *, applications=False, signe
             ext["OTHER_LDFLAGS"] = ["$(inherited)", "-L" + str(run / "lib"), "-force_load", str(run / "lib/libwg-go.a"),
                                     "-lresolv", "-framework", "Security", "-framework", "CoreFoundation",
                                     "-framework", "SystemConfiguration"]
+        if guard:
+            ext["SWIFT_ACTIVE_COMPILATION_CONDITIONS"].append("VPN_GUARD_CANDIDATE")
         if openvpn:
             ext["SWIFT_ACTIVE_COMPILATION_CONDITIONS"].append("VPNSPLITTER_OPENVPN_RUNTIME")
             ext["SWIFT_INCLUDE_PATHS"] = ["$(inherited)", str(run / "openvpn")]

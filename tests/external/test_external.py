@@ -40,7 +40,8 @@ class ExternalContracts(unittest.TestCase):
         self.assertEqual({t['name'] for t in package['targets']}, {'ExternalCore', 'ExternalPreview', 'ExternalCoreTests', 'ExternalPreviewTests',
                                                                           'GuardPrototype', 'GuardPrototypeTests'})
         for item in package['products']:
-            self.assertNotIn('GuardPrototype', item['targets'])
+            if item['name'] != 'GuardPrototype':
+                self.assertNotIn('GuardPrototype', item['targets'])
         for target in package['targets']:
             if target['name'] != 'GuardPrototypeTests':
                 self.assertNotIn('GuardPrototype', json.dumps(target['dependencies']))
